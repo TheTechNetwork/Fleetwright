@@ -59,6 +59,7 @@ import { MEMBER_ID_RE, MAX_INSTRUCTIONS } from './members.js';
 import { TASK_ID_RE, TASK_BRANCH_RE, TASK_REPO_RE } from './tasks.js';
 import { ENGINES_PARAM_RE, ENGINES_OFF_RE, PROVIDERS_OFF_RE } from './engines.js';
 import { TREE_ID_RE, TREE_PARENT_RE, SPAWN_MAX_DEPTH } from './spawn.js';
+import { ALLOW_KINDS, ALLOW_SCOPES, ALLOW_SITE_RE } from './egress.js';
 
 /** A device's P-256 signature over an intent as WebCrypto makes one: r || s, 64 bytes, base64url (intent-signature.js). */
 export const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
@@ -681,8 +682,22 @@ export const PVESETUP_STEPS = Object.freeze([
 // but to whoever administers the box, keeps it in memory only, and leaves it
 // out of the operator's view; and the coordinator keeps it only from a box
 // that speaks 30. No verb or parameter changes.
+//
+// v31, 15 Dec 2026: A SITE ALLOWED FROM A PHONE (docs/egress.md, "Allowing a
+// site from the phone"). `egressallow` puts one site on, or takes it off, the
+// lists a box's proxies read: for the asking person's own sessions there
+// (`scope: me`), or for everybody's (`machine`), over HTTPS or plain HTTP. It
+// widens a sandbox, so a box takes it only signed by the person asking, on
+// their phone, for that one request: never under a delegation, which no
+// grant may name it in, and never on the coordinator's word, even where the
+// box takes other work unsigned. The box applies it by having each affected
+// proxy read its lists again, so running sessions reach the site within
+// seconds and keep their tunnels. Health gains `egressAllowed`, what is
+// allowed that way (egress.js allowedShape), shown as `egressSeen` is. A new
+// verb with required parameters, so a box under 31 is never sent it
+// (buildIntent refuses) and the coordinator says to update it.
 /** @type {number} */
-export const PROTOCOL_VERSION = 30;
+export const PROTOCOL_VERSION = 31;
 
 /** The first protocol whose boxes check a signature or a grant made for their fleet, and are told it. */
 export const FLEET_PROTOCOL = 27;
@@ -1782,6 +1797,60 @@ export const VERBS = Object.freeze({
       'Add or remove an admin this box pins for reboot, upgrade, update, changing its release channel or session image, ' +
       'and restoring somebody else\u2019s work. ' +
       'Only a pinned admin may, with their own signature; the first is pinned on the box by whoever runs it.',
+  },
+  // A SITE ALLOWED FROM A PHONE (v31, docs/egress.md "Allowing a site from
+  // the phone"), or taken off again: one name, over HTTPS or plain HTTP, for
+  // the asking person's sessions on one box or for everybody's there.
+  //
+  // SIGNED, AND ONLY SIGNED. It widens what a sandboxed session can reach,
+  // which is the one thing a prompt injection wants, so a box takes it only
+  // with the asking person's own signature for this request, whatever its
+  // mode: never under a delegation (NEVER_DELEGATED_VERBS), which is the
+  // coordinator holding a standing permission, and never on the coordinator's
+  // word. `machine` is whoever administers the box, and on a box that pins
+  // its admins one of them (pinned-admins.js); `me` is anybody the box runs
+  // sessions for. Named, never placed: the coordinator refuses it without a
+  // box, and refuses a tag.
+  //
+  // A NAME, NEVER AN ADDRESS: lowercase, with a dot and a top level of
+  // letters (egress.js ALLOW_SITE_RE), so nothing on the box's own network.
+  egressallow: {
+    params: {
+      site: {
+        type: 'text',
+        required: true,
+        max: 253,
+        pattern: ALLOW_SITE_RE,
+        shapeName: 'a site’s name, like example.com',
+        since: 31,
+        describe: 'The site, by name and never by address, lowercase: example.com. The name is matched whole: allowing example.com does not allow www.example.com.',
+      },
+      kind: {
+        type: 'enum',
+        required: true,
+        values: [...ALLOW_KINDS],
+        since: 31,
+        describe: 'https lets sessions open a tunnel to the site on port 443; http lets them send it plain HTTP on port 80.',
+      },
+      scope: {
+        type: 'enum',
+        required: true,
+        values: [...ALLOW_SCOPES],
+        since: 31,
+        describe: 'me allows it for your own sessions on this box; machine for everybody\u2019s, which only whoever administers the box may.',
+      },
+      op: {
+        type: 'enum',
+        required: true,
+        values: ['add', 'remove'],
+        since: 31,
+        describe: 'add allows it; remove takes it off again and closes any connection to it that is open.',
+      },
+    },
+    mutating: true,
+    summary:
+      'Allow a site for the sessions on one box, or stop allowing it: for your own sessions, or for everybody\u2019s on a box you run. ' +
+      'Taken only signed, from the phone of the person asking.',
   },
   answer: {
     params: {

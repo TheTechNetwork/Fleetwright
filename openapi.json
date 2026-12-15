@@ -668,6 +668,93 @@
                   }
                 }
               },
+              "egressAllowed": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "Protocol 31: the sites allowed from a phone on this machine (`egressallow`), for everybody's sessions (`machine`) and for each person's own (`people`), over HTTPS and plain HTTP. Whoever administers the machine is shown every entry with `who`; a person the machine may act for is shown the machine's list and their own entry; anybody else `machine: null` and no entry. Never in the operator's view, never stored, never in an event. `null` is cannot tell, never nothing allowed: a machine older than 31, or one that could not read its record, which is also a machine that cannot be asked to allow a site.",
+                "properties": {
+                  "machine": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "description": "Allowed for every person's sessions on the machine. `null`: not shown to this person, or cannot tell.",
+                    "properties": {
+                      "https": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                          "type": "string",
+                          "description": "A lower-case hostname, matched whole: never an address."
+                        },
+                        "description": "Over HTTPS: a tunnel to port 443."
+                      },
+                      "http": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                          "type": "string",
+                          "description": "A lower-case hostname, matched whole: never an address."
+                        },
+                        "description": "Over plain HTTP, to port 80."
+                      }
+                    }
+                  },
+                  "people": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "owner",
+                        "https",
+                        "http"
+                      ],
+                      "properties": {
+                        "owner": {
+                          "type": "string",
+                          "pattern": "^(person\\.[0-9a-f]{16}|box)$",
+                          "description": "Whose sessions, as in `egressSeen`. Never the address."
+                        },
+                        "who": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Added by the coordinator, for whoever administers the machine: the address this fleet has for `owner`, or null."
+                        },
+                        "you": {
+                          "type": "boolean",
+                          "description": "Added by the coordinator: whether this entry is the asker's own."
+                        },
+                        "https": {
+                          "type": "array",
+                          "maxItems": 32,
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Allowed for their sessions over HTTPS."
+                        },
+                        "http": {
+                          "type": "array",
+                          "maxItems": 32,
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Allowed for their sessions over plain HTTP."
+                        },
+                        "more": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Allowed for them and not in this report, which is kept under 64 KiB."
+                        }
+                      }
+                    }
+                  }
+                }
+              },
               "engineSignins": {
                 "type": "array",
                 "description": "Which members are signed in to which engine on this machine, as it was told by `enginesignin` (protocol 22). Shown only for members the asker may act for (ones they manage or may start a session as, their own included; every one for an admin), and only from a machine that may act for the asker. From protocol 25 also the asker's own sign-ins, made with no member named: an entry with `owner` instead of `member`, shown to that one person alone, the admin included, and only from a machine that may act for them, so every such entry a person is shown is their own. ABSENT IS CANNOT TELL, never nobody: a machine older than protocol 22, or one that could not read its own record. An empty list is an answer. A sign-in pasted into the vault is not here: no machine was told it works.",
@@ -3107,6 +3194,7 @@
                       "forget",
                       "forgetperson",
                       "forgetfleet",
+                      "egressallow",
                       "health",
                       "labels",
                       "link",

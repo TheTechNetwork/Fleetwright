@@ -76,6 +76,7 @@ const BASELINE = Object.freeze({
   boxengines: { engines: 25, providers: 25, spawnEngines: 26 },
   relocate: { move: 28 },
   forgetfleet: { fleet: 29, farewell: 29 },
+  egressallow: { site: 31, kind: 31, scope: 31, op: 31 },
 });
 
 /** @param {import('../src/fleet/protocol/intents.js').ParamSpec} ps */

@@ -87,6 +87,21 @@ export const COORDINATOR_UNSIGNED_VERBS = Object.freeze(['forgetperson', 'vmlogi
 export const MCP_UNDELEGATED_VERBS = Object.freeze(['exchange', 'update']);
 
 /**
+ * The verbs no delegation may carry, whoever made it: a grant that names one
+ * is not a grant (grantShape), so no phone makes one, the coordinator keeps
+ * none, and a box refuses whatever arrives under it.
+ *
+ * `pinadmin` changes who a box takes its reboots and updates from, and
+ * `egressallow` (protocol 31) widens what a sandboxed session may reach,
+ * which is what a prompt injection would ask for first. A delegation is the
+ * coordinator holding a standing permission to send a verb in somebody's
+ * name; neither is one to hold. Each is taken with the asking person's own
+ * signature for that one request (pinned-admins.js decidePin, sidecar.js
+ * #egressAllow), and the box says so when one comes any other way.
+ */
+export const NEVER_DELEGATED_VERBS = Object.freeze(['pinadmin', 'egressallow']);
+
+/**
  * Whether a box that enforces refuses this verb unless a person signed it.
  *
  * @param {string} verb
@@ -108,6 +123,9 @@ export function needsSignature(verb) {
 export function takenOnlySigned(intent) {
   const p = intent.params ?? {};
   if (intent.verb === 'enginesignin') return true;
+  // Signed only, never delegated (NEVER_DELEGATED_VERBS): a box refuses it
+  // unsigned whatever its mode.
+  if (intent.verb === 'egressallow') return true;
   return intent.verb === 'start' && (p.member !== undefined || p.tree !== undefined || p.treeDepth !== undefined || p.treeParent !== undefined);
 }
 
@@ -230,6 +248,10 @@ export function grantShape(raw) {
   const verbs = Array.isArray(g.verbs) ? g.verbs : null;
   if (!verbs || !verbs.length || verbs.length > DELEGATION_LIMITS.verbs) return null;
   if (verbs.some((/** @type {unknown} */ v) => typeof v !== 'string' || !Object.hasOwn(VERBS, v) || !needsSignature(/** @type {string} */ (v)))) return null;
+  // A verb nothing may be delegated (NEVER_DELEGATED_VERBS): refused whole,
+  // as a grant with any other verb it cannot carry is, rather than read as
+  // the narrower grant nobody signed.
+  if (verbs.some((/** @type {string} */ v) => NEVER_DELEGATED_VERBS.includes(v))) return null;
   const hosts = Array.isArray(g.hosts) ? g.hosts : null;
   if (!hosts || !hosts.length || hosts.length > DELEGATION_LIMITS.hosts) return null;
   if (!(hosts.length === 1 && hosts[0] === '*') && hosts.some((/** @type {unknown} */ h) => typeof h !== 'string' || !DELEGATION_HOST_RE.test(h))) return null;

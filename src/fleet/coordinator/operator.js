@@ -360,13 +360,15 @@ export function operatorEvents(events) {
  * hostname is what somebody's session asked for, and can carry a secret it
  * leaked. The operator sees whether the machine is limited and nothing of
  * where its sessions went (docs/security.md, the G entry for egressSeen).
+ * Nor which sites a phone allowed there (`egressAllowed`, protocol 31), for
+ * the same reason: a name somebody allowed says where their work goes.
  *
  * @param {{ protocol?: number, hosts?: any[], devices?: number, events?: any[] }} snapshot
  */
 export function operatorView(snapshot) {
   const hosts = (Array.isArray(snapshot?.hosts) ? snapshot.hosts : []).map((h) => {
     if (!h?.health || typeof h.health !== 'object') return h;
-    const { browse: _browse, egressSeen: _seen, sessions, bin, ...health } = h.health;
+    const { browse: _browse, egressSeen: _seen, egressAllowed: _allowed, sessions, bin, ...health } = h.health;
     return {
       ...h,
       health: {
