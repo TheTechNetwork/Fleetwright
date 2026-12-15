@@ -62,6 +62,10 @@ test('the verb set is exactly what is documented', () => {
     // or everybody's there, taken only signed (docs/egress.md). Its four
     // parameters are required and new, so a box under 31 is never sent it.
     'egressallow',
+    // v33: whether a box's sessions may reach the box's own network, one
+    // switch only its admin may turn, signed (docs/egress.md). `to` is
+    // required and new, so a box under 33 is never sent it.
+    'egresslan',
     // A runner ended before its minutes run out, by cancelling its Actions run
     // with the owner's own GitHub connection (v23, docs/runner-central.md).
     // A new verb, versioned as enginesignin is, so an older box is refused by
@@ -330,7 +334,8 @@ test('only state-changing verbs are marked mutating', () => {
     // files/readfile are reads and are deliberately absent.
     // egressallow changes what a box's proxies let through; a retry must not
     // answer "already allowed" for the change it just made.
-    ['answer', 'boxengines', 'channel', 'connect', 'copyfile', 'deletefile', 'egressallow', 'endrunner', 'enginesignin', 'exchange', 'forget', 'forgetfleet', 'forgetperson', 'labels', 'link', 'pinadmin', 'provision', 'purge', 'reboot', 'relocate', 'renew', 'restore', 'resume', 'sandbox', 'setuptoken', 'start', 'stop', 'unlink', 'update', 'upgrade', 'vmctl', 'writefile', 'xoact', 'xosetup'],
+    // egresslan the same, for the machine's own network.
+    ['answer', 'boxengines', 'channel', 'connect', 'copyfile', 'deletefile', 'egressallow', 'egresslan', 'endrunner', 'enginesignin', 'exchange', 'forget', 'forgetfleet', 'forgetperson', 'labels', 'link', 'pinadmin', 'provision', 'purge', 'reboot', 'relocate', 'renew', 'restore', 'resume', 'sandbox', 'setuptoken', 'start', 'stop', 'unlink', 'update', 'upgrade', 'vmctl', 'writefile', 'xoact', 'xosetup'],
   );
   for (const readOnly of ['list', 'status', 'peek', 'health', 'files', 'readfile']) {
     assert.equal(isMutating(readOnly), false, `${readOnly} must not be mutating`);

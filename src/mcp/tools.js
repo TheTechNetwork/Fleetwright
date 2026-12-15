@@ -53,8 +53,10 @@ export const COORDINATOR_ONLY = Object.freeze(['mint', 'forgetperson', 'vmlogin'
  * a box takes it only signed on the asking person's phone, never under the
  * delegation an MCP client acts on: a tool would only ever be refused, and
  * an agent asking to widen its own sandbox is what the signature is for.
+ * `egresslan` (protocol 33) the same: it lets every session on a box reach
+ * that box's own network, on its admin's signature alone.
  */
-export const APP_ONLY = Object.freeze(['relocate', 'egressallow']);
+export const APP_ONLY = Object.freeze(['relocate', 'egressallow', 'egresslan']);
 
 /** @type {string[]} */
 export const DEFAULT_DENY = ([

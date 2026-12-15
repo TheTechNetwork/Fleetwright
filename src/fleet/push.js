@@ -107,11 +107,12 @@ const ANSWER_FIELDS = Object.freeze(['promptId', 'promptKind', 'answers']);
 /**
  * The fields of a notification that name a site a session was refused
  * (`session.egress-blocked`, protocol 31): a hostname is what somebody's
- * session asked for, and can carry a secret it leaked in a subdomain. Sealed,
+ * session asked for, and can carry a secret it leaked in a subdomain; and
+ * why (`siteWhy: lan`, protocol 33), which says where that name led. Sealed,
  * or not sent, like the answer fields; the body that names it is swapped for
  * `clearBody` beside them (envelopeFor).
  */
-const SITE_FIELDS = Object.freeze(['site', 'siteKind', 'more']);
+const SITE_FIELDS = Object.freeze(['site', 'siteKind', 'siteWhy', 'more']);
 
 /**
  * The category a notification names beside its envelope, or nothing.

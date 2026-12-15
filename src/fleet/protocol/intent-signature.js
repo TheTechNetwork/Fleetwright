@@ -91,15 +91,16 @@ export const MCP_UNDELEGATED_VERBS = Object.freeze(['exchange', 'update']);
  * is not a grant (grantShape), so no phone makes one, the coordinator keeps
  * none, and a box refuses whatever arrives under it.
  *
- * `pinadmin` changes who a box takes its reboots and updates from, and
+ * `pinadmin` changes who a box takes its reboots and updates from,
  * `egressallow` (protocol 31) widens what a sandboxed session may reach,
- * which is what a prompt injection would ask for first. A delegation is the
- * coordinator holding a standing permission to send a verb in somebody's
- * name; neither is one to hold. Each is taken with the asking person's own
+ * which is what a prompt injection would ask for first, and `egresslan`
+ * (protocol 33) lets every session on a box reach that box's own network.
+ * A delegation is the coordinator holding a standing permission to send a
+ * verb in somebody's name; none of these is one to hold. Each is taken with the asking person's own
  * signature for that one request (pinned-admins.js decidePin, sidecar.js
  * #egressAllow), and the box says so when one comes any other way.
  */
-export const NEVER_DELEGATED_VERBS = Object.freeze(['pinadmin', 'egressallow']);
+export const NEVER_DELEGATED_VERBS = Object.freeze(['pinadmin', 'egressallow', 'egresslan']);
 
 /**
  * Whether a box that enforces refuses this verb unless a person signed it.
@@ -126,6 +127,8 @@ export function takenOnlySigned(intent) {
   // Signed only, never delegated (NEVER_DELEGATED_VERBS): a box refuses it
   // unsigned whatever its mode.
   if (intent.verb === 'egressallow') return true;
+  // The machine's own network (v33), on the same terms.
+  if (intent.verb === 'egresslan') return true;
   return intent.verb === 'start' && (p.member !== undefined || p.tree !== undefined || p.treeDepth !== undefined || p.treeParent !== undefined);
 }
 

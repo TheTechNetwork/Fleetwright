@@ -59,7 +59,7 @@ import { MEMBER_ID_RE, MAX_INSTRUCTIONS } from './members.js';
 import { TASK_ID_RE, TASK_BRANCH_RE, TASK_REPO_RE } from './tasks.js';
 import { ENGINES_PARAM_RE, ENGINES_OFF_RE, PROVIDERS_OFF_RE } from './engines.js';
 import { TREE_ID_RE, TREE_PARENT_RE, SPAWN_MAX_DEPTH } from './spawn.js';
-import { ALLOW_KINDS, ALLOW_SCOPES, ALLOW_SITE_RE } from './egress.js';
+import { ALLOW_KINDS, ALLOW_SCOPES, ALLOW_SITE_RE, LAN_SWITCH } from './egress.js';
 
 /** A device's P-256 signature over an intent as WebCrypto makes one: r || s, 64 bytes, base64url (intent-signature.js). */
 export const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
@@ -696,8 +696,25 @@ export const PVESETUP_STEPS = Object.freeze([
 // allowed that way (egress.js allowedShape), shown as `egressSeen` is. A new
 // verb with required parameters, so a box under 31 is never sent it
 // (buildIntent refuses) and the coordinator says to update it.
+//
+// v33, 15 Dec 2026: THE MACHINE'S OWN NETWORK, REFUSED UNLESS ITS ADMIN SAYS
+// (docs/egress.md, "The machine's own network"). 32 is the lasting machine's
+// (docs/hypervisors.md), a round of its own merged beside this one. A box on
+// 33 refuses a proxied connection to an address on its own network (the
+// private ranges, carrier-grade NAT, IPv6's unique local addresses) after
+// the name is looked up, with the check that holds against DNS rebinding, so
+// a site allowed from a phone whose name answers the person's router reaches
+// nothing. `egresslan { to: on|off }` is the one switch a machine has for it,
+// "Sessions may reach this network": taken only signed by whoever
+// administers the box, on their phone for that one request, never under a
+// delegation (NEVER_DELEGATED_VERBS) and never through MCP (APP_ONLY), and
+// on a box that pins its admins only from one of them. Health gains
+// `egressLan`, the switch (egress.js lanShape); a refusal for it says `lan`
+// (SEEN_WHY), and `session.egress-blocked` gains `siteWhy: lan` beside the
+// site. A new verb with a required parameter, so a box under 33 is never
+// sent it (buildIntent refuses) and the coordinator says to update it.
 /** @type {number} */
-export const PROTOCOL_VERSION = 31;
+export const PROTOCOL_VERSION = 33;
 
 /** The first protocol whose boxes check a signature or a grant made for their fleet, and are told it. */
 export const FLEET_PROTOCOL = 27;
@@ -1851,6 +1868,41 @@ export const VERBS = Object.freeze({
     summary:
       'Allow a site for the sessions on one box, or stop allowing it: for your own sessions, or for everybody\u2019s on a box you run. ' +
       'Taken only signed, from the phone of the person asking.',
+  },
+  // WHETHER A MACHINE'S SESSIONS MAY REACH ITS OWN NETWORK (v33,
+  // docs/egress.md "The machine's own network"): the one switch, off unless
+  // its admin turns it on.
+  //
+  // SIGNED, AND ONLY SIGNED, as `egressallow` is and for the same reason: it
+  // widens what every sandboxed session on the box may reach, and the box's
+  // own network is the router, the NAS and every other machine on it, which
+  // is what a prompt injection would ask for once it had a site. A box takes
+  // it only with the signature of whoever administers it, made on their
+  // phone for this request, whatever its mode; never under a delegation
+  // (NEVER_DELEGATED_VERBS), never through MCP (APP_ONLY), and on a box that
+  // pins its admins only from one of them (pinned-admins.js isBoxWide).
+  // Named, never placed.
+  //
+  // A NEW VERB, NOT A FIFTH PARAMETER OF `egressallow`, whose four are
+  // required and name a site: a switch with no site would have had to send a
+  // made-up one, or make all four optional and send them to boxes on 31 and
+  // 32, which would refuse it in words about a site. What it shares with
+  // `egressallow` is everything else: the gate in the coordinator, the
+  // sidecar's rule on the signature, and the reload of every proxy in place.
+  egresslan: {
+    params: {
+      to: {
+        type: 'enum',
+        required: true,
+        values: [...LAN_SWITCH],
+        since: 33,
+        describe: 'on lets every session on this box reach the box\u2019s own network (its LAN, carrier-grade NAT and Tailscale addresses, IPv6 unique local addresses) through its proxy; off refuses them, which is how a box starts, and closes any connection to one that is open.',
+      },
+    },
+    mutating: true,
+    summary:
+      'Let the sessions on one box reach that box\u2019s own network through their proxy, or stop letting them. ' +
+      'Only whoever administers the box may, and only signed, from their own phone.',
   },
   answer: {
     params: {
