@@ -278,6 +278,15 @@ val Tone.now: Color
  * the same app. `primary` is the accent and nothing else is: Material would
  * happily use it for a selected state, which is the "never a state" rule this
  * palette is built on.
+ *
+ * `surfaceContainerHigh` IS THE CARD, because it is a dialog's ground. Left
+ * unset it was Material's own lavender grey (#2b2930 dark, #ece6f0 light),
+ * a colour from no palette here, and every question the app asks in a
+ * dialog drew its Cancel and its Allow in the accent on it: 4.37:1 in dark
+ * and 4.24:1 in light, under the 4.5:1 text needs. Found by
+ * EgressAllowScreenTest reading the pixels of Allow's question in both
+ * themes. On the card the accent is 5.56:1 and 5.20:1, `bad` 6.61:1 and
+ * 5.80:1.
  */
 private fun scheme(isDark: Boolean) = if (isDark) {
     darkColorScheme(
@@ -290,6 +299,7 @@ private fun scheme(isDark: Boolean) = if (isDark) {
         surface = Design.Palette.card.color(true),
         onSurface = Design.Palette.ink.color(true),
         surfaceVariant = Design.Palette.inner.color(true),
+        surfaceContainerHigh = Design.Palette.card.color(true),
         onSurfaceVariant = Design.Palette.inkDim.color(true),
         error = Design.Palette.bad.color(true),
         outline = Design.Palette.inkDim.color(true),
@@ -306,6 +316,7 @@ private fun scheme(isDark: Boolean) = if (isDark) {
         surface = Design.Palette.card.color(false),
         onSurface = Design.Palette.ink.color(false),
         surfaceVariant = Design.Palette.inner.color(false),
+        surfaceContainerHigh = Design.Palette.card.color(false),
         onSurfaceVariant = Design.Palette.inkDim.color(false),
         error = Design.Palette.bad.color(false),
         outline = Design.Palette.inkDim.color(false),
