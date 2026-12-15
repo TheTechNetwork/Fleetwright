@@ -90,6 +90,40 @@ test('a second spend with another key is refused, said, and the first host is ta
   assert.equal((await c.enrolJoin({ token, publicJwk: await key() })).status, 403);
 });
 
+test('two spends at once, with two keys, admit no machine for good: one is refused as a copy and the host is taken out', async () => {
+  // A Durable Object does not serialise across an await, and redeem hashes
+  // the secret before it deletes the token: two presentations arriving
+  // together both read the waiting token, both passed, and the second key
+  // re-keyed the host the first had just been admitted under. Arriving
+  // together is the strongest evidence there is of a copy, so it is treated
+  // as a second spend a moment later is: refused, said, and undone.
+  const { c } = core();
+  const { token } = (await mint(c, { hostId: 'build-3' })).body;
+  const keys = [await key(), await key()];
+  const answers = await Promise.all(keys.map((publicJwk) => c.enrolJoin({ token, publicJwk })));
+  const codes = answers.map((a) => a.body.error?.code ?? 'ok').sort();
+  assert.ok(codes.includes('token_reused'), `neither spend was refused as a copy: ${codes.join(', ')}`);
+  assert.ok(codes.filter((x) => x === 'ok').length <= 1, `the token admitted ${codes.filter((x) => x === 'ok').length} machines`);
+  const host = c.hostIds.get('build-3');
+  assert.ok(host, 'no host was ever enrolled');
+  assert.ok(keys.some((k) => k.x === host.publicJwk.x), 'the host holds neither key');
+  assert.ok(host.revokedAt, 'the host a contested token admitted is still in the fleet');
+  assert.ok(c.recentEvents(SAM).some((e) => e.event === 'host.refused' && e.hostId === 'build-3'), 'the copy was not said');
+  // Nor does either key get in afterwards.
+  for (const publicJwk of keys) assert.equal((await c.enrolJoin({ token, publicJwk })).status, 403);
+});
+
+test('the same key twice at once is one machine: it is admitted, and never taken out as its own copy', async () => {
+  const { c } = core();
+  const { token } = (await mint(c, { hostId: 'build-3' })).body;
+  const mine = await key();
+  const answers = await Promise.all([c.enrolJoin({ token, publicJwk: mine }), c.enrolJoin({ token, publicJwk: mine })]);
+  const codes = answers.map((a) => a.body.error?.code ?? 'ok');
+  assert.ok(codes.includes('ok'), `the machine was not admitted: ${codes.join(', ')}`);
+  assert.ok(codes.every((x) => x === 'ok' || x === 'in_progress'), codes.join(', '));
+  assert.equal(c.hostIds.get('build-3')?.revokedAt, null, 'a machine asking twice was taken out as a copy of itself');
+});
+
 test('a token presented with another name is refused and left unspent; a name in the fleet cannot be minted', async () => {
   const { c } = core();
   const { token } = (await mint(c, { hostId: 'build-3' })).body;

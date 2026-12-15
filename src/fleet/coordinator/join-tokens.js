@@ -96,7 +96,12 @@ export const JOIN_TTL_BAD = `A join token lasts a whole number of hours, from 1 
  */
 
 /**
- * @typedef {{ id: string, secretHash: string, hostId: string, actor: string|null, spentAt: number, expiresAt: number }} SpentJoin
+ * @typedef {{ id: string, secretHash: string, hostId: string, actor: string|null, spentAt: number, expiresAt: number,
+ *   key?: { x: string, y: string }, contested?: boolean }} SpentJoin
+ *   `key` and `contested` live in memory only, for the moment between a spend
+ *   and the host it admits being written: the key it was spent with, and
+ *   whether another presentation arrived in that moment. Neither is stored,
+ *   since nothing is in that moment across an eviction.
  */
 
 export class JoinTokens {
@@ -192,12 +197,20 @@ export class JoinTokens {
    * downstream must not leave the token spendable, because the safe failure
    * is "make another" and the unsafe one is "try it again".
    *
+   * ONE SPEND EVEN WHEN TWO ARRIVE TOGETHER. peek reads the waiting token
+   * and then awaits the hash, and a Durable Object takes the next request
+   * across that await: two presentations of one token both read it, both
+   * compared true, and both were handed it, so one token admitted two keys.
+   * Whether it is still waiting is asked again after the await, with none
+   * before the delete, and the call that lost finds it spent (spentFor).
+   *
    * @param {unknown} token
+   * @param {{ key?: { x: string, y: string } }} [opts]  the key it is spent with
    * @returns {Promise<JoinToken|null>}
    */
-  async redeem(token) {
+  async redeem(token, { key } = {}) {
     const found = await this.peek(token);
-    if (!found) return null;
+    if (!found || this.tokens.get(found.id) !== found) return null;
     this.tokens.delete(found.id);
     while (this.spent.size >= MAX_SPENT) {
       const oldest = this.spent.keys().next().value;
@@ -205,7 +218,7 @@ export class JoinTokens {
       this.spent.delete(oldest);
     }
     const { id, secretHash, hostId, actor, expiresAt } = found;
-    this.spent.set(id, { id, secretHash, hostId, actor, spentAt: this.now(), expiresAt });
+    this.spent.set(id, { id, secretHash, hostId, actor, spentAt: this.now(), expiresAt, ...(key ? { key: { x: key.x, y: key.y } } : {}) });
     return found;
   }
 
@@ -262,7 +275,7 @@ export class JoinTokens {
    */
   serialise() {
     this.#sweep();
-    return [...this.tokens.values(), ...[...this.spent.values()].map((t) => ({ ...t, spent: true }))];
+    return [...this.tokens.values(), ...[...this.spent.values()].map(({ key, contested, ...t }) => ({ ...t, spent: true }))];
   }
 
   /** @param {unknown} entries */

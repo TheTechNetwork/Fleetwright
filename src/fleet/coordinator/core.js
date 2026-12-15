@@ -3786,8 +3786,13 @@ export class CoordinatorCore {
     if (!key || key.kty !== 'EC' || key.crv !== 'P-256' || !key.x || !key.y || key.d) {
       return { status: 400, body: { ok: false, error: { code: 'bad_request' }, text: 'expected a P-256 public key, and only its public half' } };
     }
-    const token = await this.joinTokens.redeem(presented);
-    if (!token) return refuse();
+    const token = await this.joinTokens.redeem(presented, { key });
+    if (!token) {
+      // LOST A RACE to another presentation of the same token, which spent
+      // it in the await: answered exactly as a presentation a moment later is.
+      const spent = await this.joinTokens.spentFor(presented);
+      return spent ? this.#joinTokenSpentTwice(spent, key) : refuse();
+    }
     if (this.hostIds.get(token.hostId)) {
       this.joinTokens.unspend(token.id);
       return { status: 409, body: { ok: false, error: { code: 'name_taken' }, text: `${token.hostId} joined the fleet another way since this token was made, so it is spent. Make another for a new name.` } };
@@ -3800,6 +3805,14 @@ export class CoordinatorCore {
       this.joinTokens.unspend(token.id);
       const full = 'code' in result ? result.code : null;
       return { status: full ? 507 : 400, body: { ok: false, error: { code: full ?? 'bad_request' }, text: result.error } };
+    }
+    // A COPY ARRIVED WHILE THIS ONE WAS BEING WRITTEN (#joinTokenSpentTwice
+    // found no host yet to take out): it is taken out now, and this answer
+    // is the copy's, because nothing tells which of the two was the machine.
+    const spent = this.joinTokens.spent.get(token.id);
+    if (spent?.contested) {
+      delete spent.contested;
+      return this.#joinTokenSpentTwice(spent, null);
     }
     this.record({
       event: 'host.enrolled',
@@ -3824,14 +3837,24 @@ export class CoordinatorCore {
    * back, and it is answered as it was the first time. Its key is public, so
    * somebody else presenting it gains a name they cannot sign as.
    *
-   * @param {{ id: string, hostId: string, actor: string|null }} spent
-   * @param {any} publicJwk
+   * @param {import('./join-tokens.js').SpentJoin} spent
+   * @param {any} publicJwk  null for the spend that won, answering for a copy
    * @returns {{ status: number, body: Record<string, any>, revoked?: string }}
    */
   #joinTokenSpentTwice(spent, publicJwk) {
     const enrolled = this.hostIds.get(spent.hostId);
-    if (enrolled && !enrolled.revokedAt && enrolled.publicJwk?.x === publicJwk?.x && enrolled.publicJwk?.y === publicJwk?.y) {
+    if (publicJwk && enrolled && !enrolled.revokedAt && enrolled.publicJwk?.x === publicJwk?.x && enrolled.publicJwk?.y === publicJwk?.y) {
       return { status: 200, body: { ok: true, hostId: spent.hostId, fingerprint: enrolled.fingerprint, text: `Enrolled ${spent.hostId}.` } };
+    }
+    // STILL BEING WRITTEN: the spend that won has not admitted its host yet.
+    // The same key is that machine asking again, told to ask once more; any
+    // other key marks the spend contested, and the winner takes its own host
+    // out the moment it is written (enrolJoin).
+    if (publicJwk && !enrolled && spent.key) {
+      if (spent.key.x === publicJwk.x && spent.key.y === publicJwk.y) {
+        return { status: 409, body: { ok: false, error: { code: 'in_progress' }, text: `${spent.hostId} is joining with this key now. Ask again in a moment.` } };
+      }
+      spent.contested = true;
     }
     const removed = this.revokeHost(spent.hostId);
     const who = spent.actor || 'a credential with no address';
