@@ -328,13 +328,13 @@ jobs:
       # with the runtime. The release is the one mac-host.yml, ephemeral-mac.yml
       # and sandbox/Containerfile pin, read with Renovate's own patterns, so a
       # Renovate bump of Claude Code is checked on its own pull request. It
-      # runs that release in tmux, makes it draw its trust, /cd and Bash
-      # permission dialogs, and fails when a screen is one the fleet would miss
-      # or misread, or one it claims to answer and cannot. The two it cannot
-      # draw without a login (Remote Control's trust line, resume) are warnings
-      # on every run, never a silent pass. No credential and nothing to bill:
-      # the model is a stub on 127.0.0.1, and the run is in a network namespace
-      # of its own where unshare can make one (docs/ci.md says which).
+      # runs that release in tmux, makes it draw its trust, /cd, worktree and
+      # Bash permission dialogs, and fails when a screen is one the fleet would
+      # miss or misread, or one it claims to answer and cannot. The two it
+      # cannot draw without a login (Remote Control's trust line, resume) are
+      # warnings on every run, never a silent pass. No credential and nothing
+      # to bill: the model is a stub on 127.0.0.1, and the run is in a network
+      # namespace of its own, which the step before this one makes possible.
       #
       # 150 TO 200 MB, ON EVERY RUN. `npm pack --ignore-scripts` fetches only the
       # linux-x64 package and runs no postinstall, and that package IS the
@@ -343,6 +343,16 @@ jobs:
       # Claude Code release, which is when this check matters. Drawing the
       # dialogs takes about ten seconds once it is on disk; the bound is for a
       # CLI that hangs, which is a failure, not a wait.
+      #
+      # A NETWORK OF ITS OWN. ubuntu-26.04 turns on AppArmor's
+      # kernel.apparmor_restrict_unprivileged_userns, and with it `unshare
+      # --user` fails ("write failed /proc/self/uid_map: Operation not
+      # permitted"), so the check ran with the runner's network and a dead
+      # proxy in front of it rather than with none. Off for this runner only,
+      # which is thrown away with the job; the check's first line says
+      # "Network: none" when it worked.
+      - name: Let the dialog check make a network namespace
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Pinned Claude Code dialogs
         timeout-minutes: 10
         run: node scripts/claude-dialog-check.mjs

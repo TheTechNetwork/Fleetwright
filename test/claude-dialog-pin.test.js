@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { DIALOGS, screenProblems, unlistedTrustQuestions } from '../src/fleet/host/claude-dialogs.js';
+import { AWAITING_RE } from '../src/fleet/host/watcher.js';
 import { claudeCodeVersion, PINNED_IN } from '../scripts/claude-dialog-check.mjs';
 
 const tmux = spawnSync('tmux', ['-V']).status === 0;
@@ -31,6 +32,7 @@ const DRAWN = {
   'the workspace trust dialog': fixture('trust'),
   "/cd's move-directory dialog": fixture('cd-move'),
   "/cd's project-settings dialog": fixture('cd-settings'),
+  'the worktree dialog': fixture('worktree'),
   'the Bash permission dialog': fixture('bash'),
 };
 
@@ -83,6 +85,17 @@ test('a dialog that is not on the screen fails, and says what is', () => {
   assert.match(problems[0], /Change directory\?/);
 });
 
+test('a retitled worktree dialog fails, because its title is the only thing the watcher knows it by', () => {
+  // Its question is /cd's, which AWAITING_RE does not key on, and the hook
+  // last said working when EnterWorktree began. Retitled, a session held on
+  // it would read as working with a person needed, and nothing would say so.
+  const retitled = DRAWN['the worktree dialog'].replace('Claude Code wants to use a worktree of:', 'Use a worktree of this repository?');
+  assert.doesNotMatch(retitled, AWAITING_RE);
+  const { problems } = screenProblems(dialog('the worktree dialog'), retitled);
+  assert.equal(problems.length, 1, problems.join('\n'));
+  assert.match(problems[0], /“Claude Code wants to use a worktree of:”\) is not on the screen[^]*Use a worktree of this repository\?/);
+});
+
 test('a dialog the fleet answers with a digit, drawn without digits, fails', () => {
   const hidden = DRAWN['the Bash permission dialog'].replace(/^(\s*❯?\s*)\d\. /gm, '$1');
   assert.notEqual(hidden, DRAWN['the Bash permission dialog']);
@@ -107,7 +120,8 @@ test('a trust question in the binary that no screen and no listed dialog says fa
 /**
  * A `claude` that draws what 2.1.346 drew, from the fixtures beside it, the
  * way the real one gets there: the trust dialog in a folder its config does
- * not trust, and from its prompt, the /cd dialogs and the Bash one.
+ * not trust, and from its prompt, the /cd dialogs, the worktree one and the
+ * Bash one.
  *
  * @param {string} dir
  * @param {{ trust?: string, quitAt?: string, words?: string[] }} [how]
@@ -117,6 +131,7 @@ function standIn(dir, how = {}) {
   writeFileSync(path.join(dir, 'trust.txt'), how.trust ?? DRAWN['the workspace trust dialog']);
   writeFileSync(path.join(dir, 'cd-move.txt'), DRAWN["/cd's move-directory dialog"]);
   writeFileSync(path.join(dir, 'cd-settings.txt'), DRAWN["/cd's project-settings dialog"]);
+  writeFileSync(path.join(dir, 'worktree.txt'), DRAWN['the worktree dialog']);
   writeFileSync(path.join(dir, 'bash.txt'), DRAWN['the Bash permission dialog']);
   writeFileSync(path.join(dir, 'prompt.txt'), ' Claude Code, a stand-in\n\n' + '─'.repeat(80) + '\n❯ \n' + '─'.repeat(80) + '\n');
   const bin = path.join(dir, 'claude');
@@ -137,6 +152,7 @@ while IFS= read -rsn1 c; do
     '') case "$line" in
           "/cd "*) t="\${line#/cd }"
                    if [ -f "$t/.claude/settings.json" ]; then ${how.quitAt === 'cd-settings' ? 'exit 3' : 'draw cd-settings'}; else draw cd-move; fi ;;
+          "Use the worktree at "*) draw worktree ;;
           *) draw bash ;;
         esac
         line= ;;
