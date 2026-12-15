@@ -54,6 +54,12 @@ struct ListRow: View {
     let rest: String
     /// What VoiceOver reads; name, state and rest when nil.
     var spoken: String?
+    /// True for a name that is the thing's identity and has to be read
+    /// whole, a site's: the name and line two take the lines they need
+    /// rather than ending in an ellipsis. `objects.githubusercontent.com` at
+    /// the largest text size was `objects.githu…`, which every host under
+    /// that name also is. The same as Android (Rows.kt).
+    var wraps = false
     /// Opens the row's page.
     let action: () -> Void
 
@@ -77,8 +83,9 @@ struct ListRow: View {
                 Text(name)
                     .fleetType(monospacedName ? rowNameMono : .bodyStrong)
                     .foregroundStyle(Design.Palette.ink)
-                    .lineLimit(1)
+                    .lineLimit(wraps ? nil : 1)
                     .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: wraps)
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     // The words crossfade into the next ones.
                     Text(state)
@@ -91,8 +98,9 @@ struct ListRow: View {
                     }
                 }
                 .fleetType(.micro)
-                .lineLimit(1)
+                .lineLimit(wraps ? nil : 1)
                 .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: wraps)
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right")
