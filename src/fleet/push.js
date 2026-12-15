@@ -20,6 +20,10 @@
  * @typedef {object} PushMessage
  * @property {string} title
  * @property {string} body
+ * @property {string} [clearBody]  what a phone with no push key is told
+ *   instead of `body`, when `body` names something only a sealed message may
+ *   carry: a site a session was refused (protocol 31), which can carry a
+ *   secret it leaked. Without it a keyless phone is told `body`.
  * @property {Record<string, string>} [data]
  * @property {string} [category]  this notification can be answered, and this
  *   names which two answers. See the category comment in the APNs payload.
@@ -101,6 +105,15 @@ export const PROMPT_CATEGORY = 'fleet.prompt';
 const ANSWER_FIELDS = Object.freeze(['promptId', 'promptKind', 'answers']);
 
 /**
+ * The fields of a notification that name a site a session was refused
+ * (`session.egress-blocked`, protocol 31): a hostname is what somebody's
+ * session asked for, and can carry a secret it leaked in a subdomain. Sealed,
+ * or not sent, like the answer fields; the body that names it is swapped for
+ * `clearBody` beside them (envelopeFor).
+ */
+const SITE_FIELDS = Object.freeze(['site', 'siteKind', 'more']);
+
+/**
  * The category a notification names beside its envelope, or nothing.
  *
  * AN ANSWER CATEGORY ONLY BESIDE A SEAL. The category is what makes iOS draw
@@ -146,7 +159,7 @@ export const PUSH_TTL_S = 3600;
  * fleet needs a person, open the app.
  *
  * @param {{ pushKey?: string }} device
- * @param {{ title: string, body: string, data?: Record<string, string>, category?: string }} message
+ * @param {{ title: string, body: string, clearBody?: string, data?: Record<string, string>, category?: string }} message
  * @returns {Promise<{ encrypted: boolean, title: string, body: string, data: Record<string, string> }>}
  */
 export async function envelopeFor(device, message, { now = () => Date.now() } = {}) {
@@ -170,7 +183,11 @@ export async function envelopeFor(device, message, { now = () => Date.now() } = 
   // answer category goes the same way, in the senders (clearCategory).
   if (!device.pushKey) {
     for (const field of ANSWER_FIELDS) delete data[field];
-    return { encrypted: false, title: message.title, body: message.body, data };
+    // NOR A SITE A SESSION WAS REFUSED, which is somebody's metadata and can
+    // carry a secret (SITE_FIELDS): the phone is told that one was, and the
+    // app, which asks the fleet over its own connection, says which.
+    for (const field of SITE_FIELDS) delete data[field];
+    return { encrypted: false, title: message.title, body: message.clearBody ?? message.body, data };
   }
   // THE CATEGORY IS SEALED AS WELL, and it still rides in the clear beside
   // the envelope. The clear copy has to stay: iOS picks the buttons from
@@ -215,7 +232,7 @@ export async function envelopeFor(device, message, { now = () => Date.now() } = 
 export function logPusher(logger) {
   return {
     async send(devices, message) {
-      logger.info(`push (not configured, would send to ${devices.length}): ${message.title} — ${message.body}`);
+      logger.info(`push (not configured, would send to ${devices.length}): ${message.title} — ${message.clearBody ?? message.body}`);
       return { sent: 0, dead: [] };
     },
     async activity(tokens, update) {

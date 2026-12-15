@@ -23,7 +23,7 @@ import { PROTOCOL_VERSION, PROTOCOL_MIN } from '../protocol/intents.js';
 import { HOLDER_ID_RE } from '../protocol/holder-join.js';
 import { ENGINE_IDS, API_PROVIDER_IDS, decodeEngines } from '../protocol/engines.js';
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, TREE_PARENT_RE } from '../protocol/spawn.js';
-import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS, EGRESS_SEEN_PROTOCOL, seenShape } from '../protocol/egress.js';
+import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS, EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, seenShape, allowedShape } from '../protocol/egress.js';
 import { believedCreator } from './hosts.js';
 import { LABEL_RE, oneLine } from '../../core/text.js';
 
@@ -161,6 +161,10 @@ export function poolMachineReason(host) {
  *   `admins` or `default`
  * @property {string|null} [egressWhy]  beside `open` that nobody chose, why:
  *   `docker`, `args` or `machines`
+ * @property {import('../protocol/egress.js').AllowedReport|null} [egressAllowed]
+ *   protocol 31: the sites allowed from a phone here, for everybody and for
+ *   each person, held to allowedShape; null where it cannot be read. Absent
+ *   from a box under 31, and never stored (egressFacts).
  * @property {import('../protocol/egress.js').SeenReport|null} [egressSeen]
  *   protocol 30: the sites this machine's sessions reached, per person, held
  *   to seenShape; null where it cannot be read. Absent from a box under 30,
@@ -419,6 +423,11 @@ function egressFacts(health) {
   // registry is written to storage, and an event never carries it.
   if ('egressSeen' in health) {
     out.egressSeen = Number(health.protocol) >= EGRESS_SEEN_PROTOCOL ? seenShape(health.egressSeen) : undefined;
+  }
+  // AND WHAT IS ALLOWED FROM A PHONE (protocol 31), on the same terms: only
+  // from a box that speaks 31, held to allowedShape, in memory only.
+  if ('egressAllowed' in health) {
+    out.egressAllowed = Number(health.protocol) >= EGRESS_ALLOW_PROTOCOL ? allowedShape(health.egressAllowed) : undefined;
   }
   return out;
 }

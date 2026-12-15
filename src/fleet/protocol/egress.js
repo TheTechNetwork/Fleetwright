@@ -118,8 +118,13 @@ export const SEEN_WOULD = Object.freeze(/** @type {const} */ (['unlisted', 'port
  *   env       this machine's own FLEETWRIGHT_SANDBOX_EGRESS_ALLOW, or
  *             _ALLOW_HTTP for plain HTTP
  *   engine    the sites of the engines the person's sessions here run
- *   machine   reserved for protocol 31: allowed for every person here from a phone
- *   me        reserved for protocol 31: allowed for this person here from a phone
+ *   machine   allowed from a phone for every person's sessions here (protocol 31)
+ *   me        allowed from a phone for this person's sessions here (protocol 31)
+ *
+ * A site on more than one list is said by the first that holds it of
+ * `required`, `default`, `env`, `machine` and `me`, so one a phone also
+ * allowed and that would stay allowed without it is said as what keeps it;
+ * `engine` is what else a person's list holds.
  */
 export const ALLOWED_BY = Object.freeze(/** @type {const} */ (['required', 'default', 'env', 'engine', 'machine', 'me']));
 
@@ -311,4 +316,149 @@ export function trimSeen(seen, { each = SEEN_SITES_EACH, max = SEEN_SITES_MAX, b
  * @property {boolean|null} recording  whether this machine's proxies record what they are asked for
  * @property {number|null} readAt  when the hub last read them
  * @property {SeenPerson[]} people
+ */
+
+// ── Sites allowed from a phone (protocol 31, docs/egress.md) ───────────────
+//
+// A PERSON WHO SEES A SITE BLOCKED CAN ALLOW IT, from the phone, with
+// `egressallow`: for their own sessions on that machine (`me`), or, if they
+// run the machine, for everybody's (`machine`). The box writes it down beside
+// its own lists, puts it on each affected person's proxy list, and has the
+// proxy read its lists again (SIGHUP), so a session already running reaches
+// the site within seconds and keeps every tunnel it has open; taking a site
+// off closes the tunnels to it.
+//
+// IT WIDENS A SANDBOX, so it is taken only with the asking person's own
+// signature, made on their phone for this one request: never under a
+// delegation (intent-signature.js NEVER_DELEGATED_VERBS), never from the
+// coordinator's word alone, even on a box that otherwise takes unsigned work
+// (sidecar.js). A NAME, never an address: a list holds names, matched whole,
+// and a name that leads to an address the proxy never connects to is still
+// refused (sandbox/egress/proxy.mjs).
+//
+// WHAT A BOX REPORTS of it, `egressAllowed` in health: the sites allowed for
+// everybody here and each person's own, held to allowedShape on every side.
+// The coordinator shows each person the machine's and their own, and every
+// entry only to whoever administers the box (core.js egressAllowedBy), as it
+// does the sites reached.
+
+/** The first protocol whose boxes take `egressallow`, and report `egressAllowed`. */
+export const EGRESS_ALLOW_PROTOCOL = 31;
+
+/** Over which a site is allowed: a tunnel to port 443, or plain HTTP to port 80. */
+export const ALLOW_KINDS = Object.freeze(/** @type {const} */ (['https', 'http']));
+
+/** For whom: every person's sessions on the machine, or the asking person's own. */
+export const ALLOW_SCOPES = Object.freeze(/** @type {const} */ (['machine', 'me']));
+
+/** The most sites a machine allows for everybody from a phone, of each kind. */
+export const MACHINE_ALLOWED_MAX = 64;
+/** The most sites a machine allows for one person from a phone, of each kind. */
+export const PERSON_ALLOWED_MAX = 32;
+/** The most `egressAllowed` may weigh as JSON, beside `egressSeen` in the 512 KiB health frame. */
+export const ALLOWED_BYTES_MAX = 64 * 1024;
+
+/**
+ * A site as one is allowed: a hostname, lowercase, with a dot and a top
+ * level made of letters, so never an address and never a bare name the box
+ * would look up on its own network. The proxy's lists hold the same shape
+ * (src/core/egress.js HOST_RE), matched whole.
+ */
+export const ALLOW_SITE_RE = HOSTNAME_RE;
+
+/**
+ * A site that may be allowed, lowercased, or null.
+ * @param {unknown} v
+ */
+export function allowSite(v) {
+  if (typeof v !== 'string') return null;
+  const s = v.trim().toLowerCase();
+  return ALLOW_SITE_RE.test(s) ? s : null;
+}
+
+/**
+ * One list of allowed sites held to its shape: hostnames only, each once,
+ * in order, at most `max`. Anything else in it is dropped, never guessed at.
+ * @param {unknown} raw @param {number} max
+ * @returns {string[]}
+ */
+function allowList(raw, max) {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set();
+  for (const v of raw) {
+    const s = typeof v === 'string' && ALLOW_SITE_RE.test(v) ? v : null;
+    if (s) out.add(s);
+    if (out.size >= max) break;
+  }
+  return [...out];
+}
+
+/**
+ * A machine's `egressAllowed` as every side keeps it, or null.
+ *
+ * NULL IS CANNOT TELL (C-5): from a hub that said null (it cannot read its
+ * record), one that said something that is not this, and one too old to
+ * say. `machine` null within it is the same for the machine's own list: a
+ * coordinator shows that to somebody it does not show the list to, and a
+ * phone says it does not know rather than that nothing is allowed.
+ *
+ * WHAT IT KEEPS: the sites allowed for everybody (`machine`) and each
+ * person's (`people`, `owner` as in egressSeen), over HTTPS and over plain
+ * HTTP, at most MACHINE_ALLOWED_MAX and PERSON_ALLOWED_MAX of each and
+ * SEEN_PEOPLE_MAX people, and no more than ALLOWED_BYTES_MAX in all: past
+ * that the largest person's lists are cut and the number cut is `more` on
+ * their entry, which a phone says. `who` and `you` are the coordinator's to
+ * write and are never kept from a box.
+ *
+ * @param {unknown} raw
+ * @returns {AllowedReport|null}
+ */
+export function allowedShape(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = /** @type {any} */ (raw);
+  const m = r.machine;
+  const machine = m && typeof m === 'object' && !Array.isArray(m)
+    ? { https: allowList(m.https, MACHINE_ALLOWED_MAX), http: allowList(m.http, MACHINE_ALLOWED_MAX) }
+    : null;
+  /** @type {AllowedPerson[]} */
+  const people = [];
+  const owners = new Set();
+  for (const p of Array.isArray(r.people) ? r.people.slice(0, SEEN_PEOPLE_MAX) : []) {
+    if (!p || typeof p !== 'object' || typeof p.owner !== 'string' || !OWNER_RE.test(p.owner) || owners.has(p.owner)) continue;
+    owners.add(p.owner);
+    people.push({
+      owner: p.owner,
+      https: allowList(p.https, PERSON_ALLOWED_MAX),
+      http: allowList(p.http, PERSON_ALLOWED_MAX),
+      more: count(p.more) ?? 0,
+    });
+  }
+  const out = { machine, people };
+  // Over the bound, the largest entry gives up a quarter of its sites at a
+  // time, counted, so one person's list does not empty everybody's.
+  const size = (/** @type {AllowedPerson} */ p) => p.https.length + p.http.length;
+  while (people.length && JSON.stringify(out).length > ALLOWED_BYTES_MAX) {
+    const p = people.reduce((a, b) => (size(b) > size(a) ? b : a));
+    const n = size(p);
+    if (!n) break;
+    const keep = Math.floor(n * 0.75);
+    const https = Math.min(p.https.length, keep);
+    p.more += n - keep;
+    p.https = p.https.slice(0, https);
+    p.http = p.http.slice(0, keep - https);
+  }
+  return out;
+}
+
+/**
+ * @typedef {object} AllowedPerson
+ * @property {string} owner  `person.<tag>` or `box`
+ * @property {string[]} https  sites allowed for their sessions over HTTPS
+ * @property {string[]} http  and over plain HTTP
+ * @property {number} more  sites allowed for them and not in this report
+ */
+/**
+ * @typedef {object} AllowedReport
+ * @property {{ https: string[], http: string[] }|null} machine  allowed for everybody here; null is not shown, or cannot tell
+ * @property {AllowedPerson[]} people
  */

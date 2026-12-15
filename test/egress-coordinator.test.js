@@ -19,7 +19,9 @@ import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
 import { admit } from './helpers/enrolled-hosts.js';
 import { personOwner } from '../src/fleet/coordinator/owner-tag.js';
 import { operatorView } from '../src/fleet/coordinator/operator.js';
-import { EGRESS_SEEN_PROTOCOL } from '../src/fleet/protocol/egress.js';
+import { EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, PERSON_ALLOWED_MAX } from '../src/fleet/protocol/egress.js';
+import { delegationShape, grantShape } from '../src/fleet/protocol/intent-signature.js';
+import { envelopeFor } from '../src/fleet/push.js';
 
 const eli = { email: 'eli@example.com', admin: true };
 
@@ -198,4 +200,189 @@ test('a box’s health asked of it directly is shaped for the asker as the store
   const answer = await core.dispatch({ verb: 'health', params: {}, actor: alice.email, requester: alice, preferHost: 'ops' });
   assert.equal(answer.ok, true, answer.text);
   assert.deepEqual(answer.health.egressSeen.people.map((/** @type {any} */ p) => p.owner), [personOwner(alice.email)]);
+});
+
+// ── Sites allowed from a phone (protocol 31, egressallow, egressAllowed) ────
+//
+// It widens what a sandboxed session reaches, so the coordinator sends it to
+// one named box, from somebody that box would take it from, signed, and
+// never under a delegation; and shows what is allowed as it shows the sites
+// reached. The box's half (it applies it, and refuses it unsigned whatever
+// its mode) is test/egress-allow.test.js.
+
+const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+const SIG = 'A'.repeat(86);
+const KID = 'a'.repeat(64);
+
+/** What a box reports as allowed: a site for everybody, and alice's and bob's own. */
+const allowedReport = () => ({
+  machine: { https: ['pypi.org'], http: ['deb.debian.org'] },
+  people: [
+    { owner: personOwner(alice.email), https: ['alice-private.example.com'], http: [], more: 0 },
+    { owner: personOwner(bob.email), https: ['bob-only.example.com'], http: [], more: 0 },
+  ],
+});
+
+/**
+ * The fleet's own box `ops`, which acts for anybody; `bobs`, which bob
+ * enrolled for himself; and `old`, a box from before 31. Every intent a box
+ * is sent is kept, and answered ok.
+ * @param {Record<string, unknown>} [over]
+ */
+async function allowFleet(over = {}) {
+  const core = new CoordinatorCore({ logger: quiet });
+  core.invites.add(alice.email, { invitedBy: eli.email });
+  core.invites.add(bob.email, { invitedBy: eli.email });
+  /** @type {Array<{ hostId: string, intent: any }>} */
+  const sent = [];
+  const base = { hub: { reachable: true }, protocol: PROTOCOL_VERSION, maxSessions: 5, running: 0, free: 5, labels: [], sandboxed: true, loggedIn: true, claudeAccounts: 1, sessions: [], egress: 'allowlist', egressAllowed: allowedReport(), ...over };
+  for (const [hostId, enrolledBy, protocol] of /** @type {Array<[string, string|null, number]>} */ ([['ops', null, PROTOCOL_VERSION], ['bobs', bob.email, PROTOCOL_VERSION], ['old', null, EGRESS_ALLOW_PROTOCOL - 1]])) {
+    await admit(core, hostId, {
+      enrolledBy,
+      send: (/** @type {any} */ intent) => {
+        sent.push({ hostId, intent });
+        queueMicrotask(() => core.onHostMessage(hostId, { kind: 'reply', id: intent.id, ok: true, text: 'Allowed.' }));
+      },
+    });
+    core.registry.recordHealth(hostId, /** @type {any} */ ({ ...base, protocol }));
+  }
+  /** What `who` sees of `hostId`'s egressAllowed. @param {any} who @param {string} hostId */
+  const allowed = (who, hostId) => core.snapshot(who).hosts.find((/** @type {any} */ h) => h.hostId === hostId)?.health?.egressAllowed;
+  /**
+   * `who` asks `hostId` to allow a site, signed unless told otherwise.
+   * @param {any} who @param {string|undefined} hostId @param {Record<string, unknown>} [params] @param {Record<string, unknown>} [more]
+   */
+  const ask = (who, hostId, params = {}, more = {}) =>
+    core.dispatch({
+      verb: 'egressallow', params: { site: 'pypi.org', kind: 'https', scope: 'me', op: 'add', ...params },
+      actor: who?.email, requester: who, ...(hostId ? { preferHost: hostId } : {}),
+      id: `allow-${Math.random().toString(36).slice(2, 12)}`, sig: SIG, kid: KID, issuedAt: Date.now(), ...more,
+    });
+  return { core, sent, allowed, ask };
+}
+
+test('what a box allowed from a phone is shown as the sites reached are: the machine’s and your own, and all of it to whoever runs the box', async () => {
+  const { allowed } = await allowFleet();
+  // The fleet's admin sees every entry, each named.
+  const all = allowed(eli, 'ops');
+  assert.deepEqual(all.machine, { https: ['pypi.org'], http: ['deb.debian.org'] });
+  assert.deepEqual(all.people.map((/** @type {any} */ p) => [p.who, p.you]), [[alice.email, false], [bob.email, false]]);
+  // Alice, on a box that acts for her: the machine's list and her own.
+  const hers = allowed(alice, 'ops');
+  assert.deepEqual(hers.machine, { https: ['pypi.org'], http: ['deb.debian.org'] });
+  assert.deepEqual(hers.people, [{ owner: personOwner(alice.email), https: ['alice-private.example.com'], http: [], more: 0, who: null, you: true }]);
+  // On bob's own box she is shown nothing of it, and told so as not shown, never as nothing allowed.
+  assert.deepEqual(allowed(alice, 'bobs'), { machine: null, people: [] });
+  // Bob runs his own box, and is shown all of it.
+  assert.equal(allowed(bob, 'bobs').people.length, 2);
+  // A box under 31 has made no such report, whatever it sent: Unknown.
+  assert.equal(allowed(eli, 'old'), null);
+});
+
+test('egressAllowed is held to its shape: names only, each once, within the limits, and null stays null', async () => {
+  const odd = await allowFleet({
+    egressAllowed: {
+      machine: { https: ['ok.example.com', '10.0.0.1', 'UPPER.example.com', 'ok.example.com', 7], http: 'deb.debian.org' },
+      people: [
+        { owner: personOwner(alice.email), https: Array.from({ length: PERSON_ALLOWED_MAX + 5 }, (_, i) => `s${i}.example.com`), http: ['localhost'], who: 'mallory@example.com', you: true },
+        { owner: 'alice@example.com', https: ['by-address.example.com'], http: [] },
+      ],
+    },
+  });
+  const said = odd.allowed(eli, 'ops');
+  assert.deepEqual(said.machine, { https: ['ok.example.com'], http: [] });
+  assert.equal(said.people.length, 1, 'an owner that is an address, not a tag, is dropped');
+  assert.equal(said.people[0].https.length, PERSON_ALLOWED_MAX);
+  assert.deepEqual(said.people[0].http, [], 'a bare name is not a site anybody allows');
+  assert.equal(said.people[0].who, alice.email, 'who is the coordinator’s word, never the box’s');
+  const unsaid = await allowFleet({ egressAllowed: null });
+  assert.equal(unsaid.allowed(eli, 'ops'), null);
+});
+
+test('the operator’s view and the events ring carry no site allowed from a phone, nor the one asked for', async () => {
+  const { core, ask } = await allowFleet();
+  assert.equal((await ask(eli, 'ops', { site: 'asked-for.example.com', scope: 'machine' })).ok, true);
+  const look = operatorView(core.snapshot(null));
+  for (const h of look.hosts) assert.equal('egressAllowed' in (h.health ?? {}), false, h.hostId);
+  assert.doesNotMatch(JSON.stringify(look), /pypi|alice-private/);
+  assert.match(JSON.stringify(core.events), /asked for egressallow/, 'the ask is in the audit, as an ask');
+  assert.doesNotMatch(JSON.stringify(core.events), /asked-for|pypi|alice-private/);
+});
+
+test('allowing a site goes to one named box from somebody it would take it from, signed, and is refused in words otherwise', async () => {
+  const { sent, ask } = await allowFleet();
+  // No box: a site is allowed on one machine at a time, and nothing is chosen for the person.
+  const nowhere = await ask(alice, undefined);
+  assert.equal(nowhere.error?.code, 'bad_params');
+  // A box from before 31 is told to update, and sent nothing.
+  const old = await ask(eli, 'old', { scope: 'machine' });
+  assert.equal(old.error?.code, 'host_outdated');
+  assert.match(old.text, /^old runs a release from before a site could be allowed from a phone\. Update fleetwright on it/);
+  // For everybody: only whoever runs the box. Alice does not run the fleet's box.
+  const notHers = await ask(alice, 'ops', { scope: 'machine' });
+  assert.equal(notHers.error?.code, 'not_admin');
+  assert.match(notHers.text, /You can allow it for your own sessions there\.$/);
+  // For herself, on a box that does not act for her: nothing of hers to allow it for.
+  const elsewhere = await ask(alice, 'bobs');
+  assert.deepEqual(elsewhere.error, { code: 'host_unavailable', why: 'not_yours' });
+  // Unsigned, from anybody: refused here, before a box refuses it.
+  const unsigned = await ask(eli, 'ops', { scope: 'machine' }, { sig: undefined, kid: undefined, issuedAt: undefined });
+  assert.equal(unsigned.error?.code, 'signature_required');
+  // An address is never a site.
+  assert.equal((await ask(alice, 'ops', { site: '93.184.216.34' })).error?.code, 'bad_params');
+  assert.deepEqual(sent, [], 'none of those reached a box');
+
+  // What goes: alice for herself on the fleet's box, bob for everybody on his own.
+  assert.equal((await ask(alice, 'ops')).ok, true);
+  assert.equal((await ask(bob, 'bobs', { scope: 'machine' })).ok, true);
+  assert.deepEqual(sent.map((s) => [s.hostId, s.intent.verb, s.intent.params.scope, typeof s.intent.sig]), [['ops', 'egressallow', 'me', 'string'], ['bobs', 'egressallow', 'machine', 'string']]);
+});
+
+test('a site allowed from a phone is never carried under a delegation, and no grant may name it', async () => {
+  const { sent, ask, core } = await allowFleet();
+  // A signature that does not hold for this box (made for another) is taken
+  // off on the way, and the request is then refused rather than sent bare or
+  // under whatever grant the person holds.
+  const elsewhere = await ask(eli, 'ops', { scope: 'machine' }, { signedOver: { id: 'other', actor: eli.email, host: 'bobs', params: {} } });
+  assert.equal(elsewhere.error?.code, 'signature_required');
+  assert.match(elsewhere.text, /is not what was signed for it/);
+  assert.deepEqual(sent, []);
+  // No grant names it, so none is kept, carried or taken by a box; pinadmin likewise.
+  const grant = { v: 1, id: 'g'.repeat(20), actor: eli.email, verbs: ['stop', 'egressallow'], hosts: ['*'], match: {}, issuedAt: Date.now(), expires: Date.now() + 60_000 };
+  assert.equal(grantShape(grant), null);
+  assert.equal(grantShape({ ...grant, verbs: ['pinadmin'] }), null);
+  assert.ok(grantShape({ ...grant, verbs: ['stop'] }), 'the same grant without it is one');
+  assert.equal(delegationShape({ grant, sig: SIG, kid: KID }), null);
+  assert.equal(core.keepDelegation(eli.email, { grant, sig: SIG, kid: KID }).ok, false);
+});
+
+test('a session refused a site buzzes its person with the site under the seal, and the feed never names it', async () => {
+  const pushed = /** @type {any[]} */ ([]);
+  const core = new CoordinatorCore({ logger: quiet, push: { send: async (/** @type {any} */ d, /** @type {any} */ m) => { pushed.push({ devices: d, message: m }); } } });
+  core.devices.set('phone', { token: 't', platform: 'ios', actor: 'fleet:eli@example.com' });
+  for (const [hostId, protocol] of /** @type {Array<[string, number]>} */ ([['box', PROTOCOL_VERSION], ['old', EGRESS_ALLOW_PROTOCOL - 1]])) {
+    core.registry.connect(hostId, () => {});
+    core.registry.recordHealth(hostId, /** @type {any} */ ({ hub: { reachable: true }, protocol, sandboxed: true, sessions: [{ name: 's1', status: 'running' }] }));
+  }
+  const says = (/** @type {string} */ hostId, /** @type {any} */ e) => core.onHostMessage(hostId, { kind: 'event', event: 'session.egress-blocked', name: 's1', ...e });
+  await says('box', { site: 'leaky-secret.example.com', siteKind: 'https', more: 2, text: 'leaky-secret.example.com was refused' });
+  assert.equal(pushed.length, 1);
+  const { message } = pushed[0];
+  assert.equal(message.title, 's1 on box');
+  assert.equal(message.body, 'was refused leaky-secret.example.com and 2 more sites not on the list of sites it may reach');
+  assert.equal(message.clearBody, 'was refused a site that is not on the list of sites it may reach');
+  assert.deepEqual([message.data.event, message.data.site, message.data.siteKind, message.data.more], ['session.egress-blocked', 'leaky-secret.example.com', 'https', '2']);
+  // The feed has the fact in the coordinator's words, and nothing the box wrote.
+  const event = core.recentEvents(null).find((/** @type {any} */ e) => e.event === 'session.egress-blocked');
+  assert.equal(event?.text, 'was refused a site that is not on the list of sites it may reach');
+  assert.doesNotMatch(JSON.stringify(core.events), /leaky-secret/);
+  // A phone with no push key is told that, and is sent nothing that names the site.
+  const wire = await envelopeFor({}, message);
+  assert.equal(wire.body, message.clearBody);
+  assert.doesNotMatch(JSON.stringify(wire), /leaky-secret/);
+  // A box under 31, or one naming an address or nothing, says nothing at all.
+  await says('old', { site: 'other.example.com', siteKind: 'https' });
+  await says('box', { site: '10.0.0.1', siteKind: 'https' });
+  await says('box', { siteKind: 'https' });
+  assert.equal(pushed.length, 1);
 });

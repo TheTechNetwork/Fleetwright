@@ -22,7 +22,7 @@ import { NAME_RE as SESSION_NAME_RE } from '../../core/names.js';
 import { oneLine } from '../../core/text.js';
 import { RC_URL_RE } from '../../core/pane.js';
 import { place, mayActOn } from './scheduler.js';
-import { actorEmail, delegationShape, intentSigningInput, needsSignature, takenOnlySigned, MCP_UNDELEGATED_VERBS } from '../protocol/intent-signature.js';
+import { actorEmail, delegationShape, intentSigningInput, needsSignature, takenOnlySigned, MCP_UNDELEGATED_VERBS, NEVER_DELEGATED_VERBS } from '../protocol/intent-signature.js';
 import { Delegations } from './delegations.js';
 import { OrgSpawning } from './org-spawning.js';
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, childEngines, spawnSettingFor } from '../protocol/spawn.js';
@@ -55,7 +55,7 @@ import { GATE_PATTERNS } from '../../core/mask-pane.js';
 import { TASK_ID_RE, TASK_STATES, MAX_RESULT, lockTask, startFor, wordsFor, composeTaskMessage, firstBytes } from '../protocol/tasks.js';
 import { ENGINES, API_PROVIDERS, SIGNIN_ENGINES, SIGNIN_OUTCOMES, DEFAULT_ENGINE, providerOf, anyPaid, cleanTurn, decodeEngines, encodeEngines, enginesOn, enginesWords, isPlainDefault, turnWords } from '../protocol/engines.js';
 import { personOwner } from './owner-tag.js';
-import { EGRESS_SEEN_PROTOCOL } from '../protocol/egress.js';
+import { EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, allowSite } from '../protocol/egress.js';
 import { runnersCheck } from '../../core/linked-repo-check.js';
 import { VmStandby, MAX_READY, PENDING_MS } from './vm-standby.js';
 import { RUNNER_WORKFLOWS, DEFAULT_MINUTES as DEFAULT_RUNNER_MINUTES } from '../../core/runners.js';
@@ -1524,6 +1524,24 @@ export class CoordinatorCore {
       if (event.taskId && this.tasks.onEngine(hostId, event.name, { task: event.taskId, from: event.from, to: String(event.to), reason: event.reason ?? '' })) this.onStateChanged?.();
     }
     if (event.taskId) this.#onTaskSession(hostId, event, msg.result);
+    // A SESSION REFUSED A SITE ITS LIST DOES NOT HOLD (protocol 31,
+    // docs/egress.md "Told when a site is blocked"). The ring gets the fact
+    // in the coordinator's own words and never the site: the feed is read
+    // by more people than may see which sites a session asked for, and a
+    // box could put anything in its text. The site rides to the session's
+    // own person in the push, sealed to their phone or left out (push.js
+    // SITE_FIELDS), and only from a box that speaks 31.
+    /** @type {Record<string, string>} */
+    let blocked = {};
+    if (event.event === 'session.egress-blocked') {
+      const site = allowSite(msg.site);
+      // `siteKind`, not `kind`, which is the message's own (`event`).
+      const kind = msg.siteKind === 'http' ? 'http' : msg.siteKind === 'https' ? 'https' : null;
+      if (!site || !kind || !(Number(this.registry.get(hostId)?.health?.protocol) >= EGRESS_ALLOW_PROTOCOL)) return;
+      const more = Number.isSafeInteger(msg.more) && msg.more > 0 ? Math.min(msg.more, 9999) : 0;
+      event.text = EGRESS_BLOCKED_SAYS;
+      blocked = { site, siteKind: kind, ...(more ? { more: String(more) } : {}) };
+    }
     // A TEMPORARY MACHINE THAT HAS FINISHED IS COSTING MONEY, and that is the
     // one sentence its owner needs more than "done". The host cannot know it
     // is temporary — the registry does, from the provision that made it — so
@@ -1572,7 +1590,7 @@ export class CoordinatorCore {
     // notification that matters gets switched off with the rest. The ring
     // keeps all of them; only the phone is selective.
     const worth = event.event !== 'session.ready' || Boolean(event.profile) || event.tasked === true || ephemeral;
-    if (this.push && worth && NOTIFIABLE.has(event.event) && this.#mayPush(hostId, event)) await this.#notify(event, prompt);
+    if (this.push && worth && NOTIFIABLE.has(event.event) && this.#mayPush(hostId, event)) await this.#notify(event, prompt, blocked);
   }
 
   /**
@@ -2392,6 +2410,8 @@ export class CoordinatorCore {
    * @param {Record<string, any>} event
    * @param {{ id: string, kind: string, answers: string, category: string }|null} [prompt]
    *   what the session is asking, when it is asking something answerable
+   * @param {Record<string, string>} [extra]  data the event does not carry:
+   *   a host's reasonCode, or the site a session was refused (sealed only)
    */
   async #notify(event, prompt = null, extra = {}) {
     // WHOSE SESSION THIS IS, resolved from the registry rather than carried on
@@ -2449,13 +2469,17 @@ export class CoordinatorCore {
     });
     if (!devices.length) return;
     const body = describeEvent(event);
+    // WHICH SITE, for a session refused one (#onHostEvent): said under a
+    // seal, and to a phone with no key the event's own words (push.js).
+    const site = typeof extra.site === 'string' ? extra.site : null;
+    const more = Number(extra.more ?? 0);
     try {
       await this.push?.send(devices, {
         // "deb132 on deb132" — a host event's name IS the host, and this
         // template was written for sessions, where the two differ. Reported
         // from a lock screen within minutes of host events shipping.
         title: event.name && event.name !== event.hostId ? `${event.name} on ${event.hostId}` : event.hostId,
-        body,
+        ...(site ? { body: egressBlockedBody(site, more), clearBody: body } : { body }),
         // Which two buttons, or none. The senders draw nothing without it.
         ...(prompt ? { category: prompt.category } : {}),
         data: {
@@ -4826,7 +4850,7 @@ export class CoordinatorCore {
       const carried = this.#spawnCarry(spec, intent, String(host?.hostId ?? ''));
       if (carried.ok === false) return Promise.resolve(carried);
       intent = { ...intent, delegation: carried.delegation };
-    } else if (!intent.sig && needsSignature(intent.verb)) {
+    } else if (!intent.sig && needsSignature(intent.verb) && !NEVER_DELEGATED_VERBS.includes(intent.verb)) {
       const hostId = String(host?.hostId ?? '');
       // ONE THIS BOX CAN READ (delegations.js, `cover`): a grant that names
       // members is badly signed to a box from before the field.
@@ -4874,6 +4898,20 @@ export class CoordinatorCore {
         const why = unreadable.grant.fleet !== undefined || untoldBox ? fleetWhy(readsFleet) : 'members';
         if (asks) return Promise.resolve(grantUnreadable(hostId, speaks, intent, why));
       }
+    }
+    // A SITE ALLOWED FROM A PHONE GOES AS ITS PERSON SIGNED IT, OR NOT AT
+    // ALL (NEVER_DELEGATED_VERBS): no grant carries it, and every box
+    // refuses it unsigned whatever its mode. A signature that does not hold
+    // for this box (changed on the way, or made for another box or fleet)
+    // was taken off above, so the box would only refuse it; said here.
+    if (intent.verb === 'egressallow' && !intent.sig && !untold) {
+      const hostId = String(host?.hostId ?? '');
+      this.log.warn(`coordinator: ${built.verb} ${built.id} not sent to ${hostId || 'a box'}: it is taken only as its person signed it, and it ${signed ? 'is not what was signed' : 'was not signed'}`);
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'signature_required' },
+        text: `${hostId || 'The machine'} takes a site allowed only as the person asking signed it, and this request ${signed ? 'is not what was signed for it' : 'was not signed'}. Allow it again from the site\u2019s page in the Fleetwright app. Nothing was changed.`,
+      });
     }
     // SIGNED FOR THIS FLEET, TO A BOX NOT TOLD IT YET, and no grant it can
     // read carries it (above): ask again in a moment, once it has been told.
@@ -4930,6 +4968,59 @@ export class CoordinatorCore {
     // and what it asked (remedyFor).
     const said = bare ? answer.then((r) => withRemedy(r, intent.verb, spec.fromApp === true)) : answer;
     return pinnedElsewhere ? said.then((r) => saysPinnedElsewhere(r, pinnedElsewhere)) : said;
+  }
+
+  /**
+   * `egressallow` (protocol 31), refused in words, or null to go on.
+   *
+   * ONE BOX, NAMED. A site is allowed on one machine at a time, and the
+   * person chose it on that machine's page; a tag, or none, would choose a
+   * box for them.
+   *
+   * WHO MAY. `machine` reaches everybody's sessions on the box, so it is
+   * whoever administers it (hosts.js administers, as for its settings), and
+   * a box that pins its admins also wants one of its own, which it checks
+   * itself. `me` is anybody the box runs sessions for (takesSessions' two
+   * rules): a box another member enrolled acts only for them, and a box
+   * that runs sessions directly runs only its admins'.
+   *
+   * SIGNED, BY THE PERSON ASKING, FOR THIS REQUEST. Never under a
+   * delegation (NEVER_DELEGATED_VERBS), and never unsigned: a box refuses
+   * it either way, so a request that is not signed is refused here first,
+   * with what to do. Whether the signature holds is the box's to say.
+   *
+   * @param {Parameters<CoordinatorCore['dispatch']>[0]} spec
+   * @param {Record<string, any>} params  as checkParams shaped them
+   * @returns {{ ok: false, error: { code: string, why?: string }, text: string }|null}
+   */
+  #egressAllowing(spec, params) {
+    /** @param {string} code @param {string} text @param {string} [why] */
+    const refuse = (code, text, why) => ({ ok: /** @type {false} */ (false), error: { code, ...(why ? { why } : {}) }, text });
+    const hostId = typeof spec.preferHost === 'string' ? spec.preferHost : '';
+    if (!hostId) return refuse('bad_params', 'Name the machine: a site is allowed on one machine at a time.');
+    if (!allowSite(params.site)) return refuse('bad_params', 'A site is allowed by its name, like example.com, never by its address.');
+    const entry = this.registry.hosts.get(hostId);
+    if (!entry) return null; // placement says it is not connected, in its own words
+    const speaks = Number(entry.health?.protocol);
+    if (!(Number.isInteger(speaks) && speaks >= EGRESS_ALLOW_PROTOCOL)) {
+      return refuse('host_outdated', `${hostId} runs a release from before a site could be allowed from a phone. Update fleetwright on it, then allow the site again.`);
+    }
+    const requester = spec.requester ?? null;
+    if (params.scope === 'machine') {
+      if (!administers(entry, requester)) {
+        return refuse('not_admin', `Allowing a site for everybody on ${hostId} is for whoever runs it: this fleet\u2019s admin, or the one person it acts for. You can allow it for your own sessions there.`);
+      }
+    } else {
+      const email = requester ? requester.email ?? null : null;
+      if (requester && !email) return refuse('not_signed_in', 'Allowing a site for your own sessions needs a signed-in identity: it is kept for the person who allows it.');
+      if (!mayActFor(entry, email) || !runsSessionsFor(entry, requester)) {
+        return refuse('host_unavailable', `${hostId} does not run sessions for you, so there is nothing of yours there to allow a site for.`, 'not_yours');
+      }
+    }
+    if (typeof spec.sig !== 'string' || !SIG_RE.test(spec.sig)) {
+      return refuse('signature_required', `${hostId} takes a site allowed only when the person asking signs it on their phone, for that one request, and this was not signed. Allow it from the site\u2019s page in the Fleetwright app. Nothing was changed.`);
+    }
+    return null;
   }
 
   /**
@@ -5034,6 +5125,12 @@ export class CoordinatorCore {
     const shaped = checkParams(spec.verb, spec.params || {});
     if (shaped.ok === false) {
       return { ok: false, error: { code: shaped.code }, text: shaped.error };
+    }
+    // A SITE ALLOWED FROM A PHONE (v31): on one named box, by somebody who
+    // may, signed. Refused here in words before anything is placed.
+    if (spec.verb === 'egressallow') {
+      const refused = this.#egressAllowing(spec, shaped.params);
+      if (refused) return refused;
     }
     // WHAT A DEVICE SIGNED, kept as it arrived and before anything here
     // shapes, places or rewrites it, so `send` can tell whether what reaches
@@ -5860,7 +5957,7 @@ export class CoordinatorCore {
       // is attributed and filtered exactly as the stored frame is.
       if (spec.verb === 'health' && answer?.health && typeof answer.health === 'object') {
         const entry = placement.host;
-        const health = visibleHost({ health: attributed(entry ?? {}, answer.health) }, spec.requester ?? null, entry, this.#actsFor(spec.requester), answer.health.egressSeen ? this.#peopleByOwner() : new Map()).health;
+        const health = visibleHost({ health: attributed(entry ?? {}, answer.health) }, spec.requester ?? null, entry, this.#actsFor(spec.requester), answer.health.egressSeen || answer.health.egressAllowed ? this.#peopleByOwner() : new Map()).health;
         // AND WHAT THE FLEET SPENT TODAY ASKING A MODEL ABOUT PANES, which is
         // the coordinator's to say and no box's (decide.js). Counters only:
         // nothing a pane said is kept anywhere to show.
@@ -10627,7 +10724,7 @@ export class CoordinatorCore {
     // WHOSE EACH PERSON'S SITES ARE, for whoever administers a box: a box
     // names a person by tag (egressSeenBy), and the address is this
     // coordinator's to put back. Only worked out when some box reported any.
-    const people = this.registry.list().some((h) => h?.health?.egressSeen) ? this.#peopleByOwner() : new Map();
+    const people = this.registry.list().some((h) => h?.health?.egressSeen || h?.health?.egressAllowed) ? this.#peopleByOwner() : new Map();
     return {
       protocol: PROTOCOL_VERSION,
       // WHETHER EACH CAN TAKE A NEW SESSION FROM THIS PERSON NOW, by the rule
@@ -12472,6 +12569,48 @@ export function egressSeenBy(seen, protocol, requester, entry, people) {
 }
 
 /**
+ * What a box says is allowed from a phone (health `egressAllowed`, protocol
+ * 31, docs/egress.md "Allowing a site from the phone"), as one person may see
+ * it, by the rules egressSeenBy keeps for the sites reached:
+ *
+ *  - whoever administers the box, and the break-glass token, see the
+ *    machine's list and every person's, each with `who` and `you`.
+ *  - a person the box may act for sees the machine's list, which is what
+ *    their own sessions there reach too, and their own entry (`you: true`).
+ *  - anybody else sees `machine: null`, which a phone says as not shown,
+ *    and no entry.
+ *
+ * ABSENT STAYS ABSENT, NULL STAYS NULL (C-5), and a box under 31 has made
+ * no such report: what it sent is left out.
+ *
+ * @param {unknown} allowed  as the registry kept it (allowedShape)
+ * @param {unknown} protocol  what the box speaks
+ * @param {{ email?: string|null, admin?: boolean }|null} requester
+ * @param {{ actsFor?: string|null }|null|undefined} entry  the box's registry entry
+ * @param {Map<string, string>} people  the fleet's addresses by `person.<tag>`
+ * @returns {any}  undefined to leave the field out
+ */
+export function egressAllowedBy(allowed, protocol, requester, entry, people) {
+  if (allowed === undefined) return undefined;
+  if (!(Number(protocol) >= EGRESS_ALLOW_PROTOCOL)) return undefined;
+  if (allowed === null || typeof allowed !== 'object') return null;
+  const a = /** @type {import('../protocol/egress.js').AllowedReport} */ (allowed);
+  const mine = personOwner(requester?.email);
+  const entries = Array.isArray(a.people) ? a.people : [];
+  if (!requester || administers(entry ?? undefined, requester)) {
+    return {
+      ...a,
+      people: entries.map((p) => ({ ...p, who: p.owner === 'box' ? null : people.get(p.owner) ?? null, you: mine !== null && p.owner === mine })),
+    };
+  }
+  if (!(Boolean(entry) && mayActFor(entry, requester?.email))) return { machine: null, people: [] };
+  return {
+    ...a,
+    people: mine ? entries.filter((p) => p.owner === mine).map((p) => ({ ...p, who: null, you: true })) : [],
+  };
+}
+
+/**
  * A host as the phones read it, with what its sessions can reach on the
  * internet always said: the machine's mode, where it came from and why it is
  * open, and what each session started with, each null where the box has not
@@ -12493,6 +12632,10 @@ function withEgressFacts(host) {
       // (egressSeenBy): null from a box that has not said, which is
       // Unknown and never "none reached".
       egressSeen: health.egressSeen ?? null,
+      // And what is allowed from a phone (egressAllowedBy): null from a box
+      // that has not said, which is Unknown, and which a phone reads as a
+      // box that cannot be asked to allow a site.
+      egressAllowed: health.egressAllowed ?? null,
       ...(Array.isArray(health.sessions)
         ? { sessions: health.sessions.map((/** @type {any} */ s) => (s && typeof s === 'object' ? { ...s, egress: s.egress ?? null } : s)) }
         : {}),
@@ -12535,6 +12678,13 @@ function visibleHost(host, requester, entry, members = [], people = new Map()) {
     const { egressSeen, ...rest } = host.health;
     const seen = egressSeenBy(egressSeen, host.health.protocol, requester, entry, people);
     host = { ...host, health: seen === undefined ? rest : { ...rest, egressSeen: seen } };
+  }
+  // AND WHAT IS ALLOWED FROM A PHONE, the machine's to the people it acts
+  // for, and each person's own to them (egressAllowedBy).
+  if (host?.health && 'egressAllowed' in host.health) {
+    const { egressAllowed, ...rest } = host.health;
+    const allowed = egressAllowedBy(egressAllowed, host.health.protocol, requester, entry, people);
+    host = { ...host, health: allowed === undefined ? rest : { ...rest, egressAllowed: allowed } };
   }
   if (host?.health && 'admins' in host.health) {
     const { admins, ...rest } = host.health;
@@ -12871,6 +13021,10 @@ const NOTIFIABLE = new Set([
   // Said, for the reason a restart is: a session that quietly changes what
   // is running it is one nobody can explain afterwards.
   'session.engine',
+  // A SESSION REFUSED A SITE ITS LIST DOES NOT HOLD (protocol 31): the
+  // moment a person can do something about it from the phone. A box says it
+  // once an hour a session at most, and counts the rest (`more`).
+  'session.egress-blocked',
 ]);
 
 // The prefix both apps register their answer categories under, declared in
@@ -13301,9 +13455,28 @@ export function describeEvent(event) {
       return event.text || 'cannot start sessions';
     case 'host.recovered':
       return event.text || 'is reporting normally again';
+    case 'session.egress-blocked':
+      return EGRESS_BLOCKED_SAYS;
     default:
       return event.event;
   }
+}
+
+/**
+ * What the feed, and a phone with no push key, say of a session refused a
+ * site its list does not hold (N4): that it was, and never which.
+ */
+export const EGRESS_BLOCKED_SAYS = 'was refused a site that is not on the list of sites it may reach';
+
+/**
+ * What a phone with a push key is told, under the seal (N2, N3): the site,
+ * and how many others it was refused in the same hour.
+ *
+ * @param {string} site @param {number} more
+ */
+export function egressBlockedBody(site, more) {
+  if (more > 0) return `was refused ${site} and ${more === 1 ? '1 more site' : `${more} more sites`} not on the list of sites it may reach`;
+  return `was refused ${site}, which is not on the list of sites it may reach`;
 }
 
 /**
