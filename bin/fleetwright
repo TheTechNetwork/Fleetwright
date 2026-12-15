@@ -27,7 +27,7 @@ import { checkRelease } from '../src/core/release-check.js';
 import { accessSync, constants as fsConstants, mkdirSync } from 'node:fs';
 import { adoptLegacyEnv } from '../src/fleet/legacy-names.js';
 import { Accounts, operatorAccount } from '../src/core/accounts.js';
-import { vaultBox, vaultClaudePeople, vaultClaudeSource, vaultLoginRemedy } from '../src/core/vault-store.js';
+import { vaultBox, vaultClaudePeople, vaultClaudeSource, vaultLoginRemedy, vaultPeople } from '../src/core/vault-store.js';
 import { sidecarConfig } from '../src/core/fleet-identity.js';
 import { readFingerprint } from '../src/fleet/host/identity.js';
 import { preferExisting, unitName } from '../src/fleet/legacy-paths.js';
@@ -39,6 +39,50 @@ const argv = process.argv.slice(2);
 // now, and a bare `fleetwright` starting a second hub on the service's port is
 // not what anybody typing it means. Every unit and plist says `serve` outright.
 const sub = argv[0] || 'help';
+
+// ASKING WHAT A COMMAND DOES NEVER DOES IT. `fleetwright update ?` and
+// `fleetwright update --help` went to the hub as `/update`, which read
+// neither, and installed a release on a box whose root only wanted to know
+// what the command was for. So `--help`, `-h` or `?` after any command prints
+// what it takes, and anything it does not take is refused with the same, here,
+// before a config is read, a hub is asked or root re-runs this as anybody.
+//
+// This command line's own five are listed here, with the words each takes
+// (null: its own parser refuses what it does not know, and says so). Every
+// other word is a command the hub runs, and the hub's own rule decides it
+// (commands.js, refusal): asked here as well, from the code this command line
+// is, so a line the hub on this box would act on never reaches a hub older
+// than the rule, which on a box mid-update is the one running.
+/** @type {Record<string, string[]|null>} */
+const LOCAL = { doctor: ['--repair', '--egress'], serve: [], hook: [], grant: null, join: null };
+const HELP_WORDS = new Set(['--help', '-h', '?']);
+if (sub === '?') {
+  usage();
+  process.exit(0);
+}
+if (Object.hasOwn(LOCAL, sub)) {
+  const rest = argv.slice(1);
+  if (rest.some((a) => HELP_WORDS.has(a))) {
+    usage();
+    process.exit(0);
+  }
+  const takes = LOCAL[sub];
+  const not = takes ? rest.filter((a) => !takes.includes(a)) : [];
+  if (not.length) {
+    // Said as the hub says it (commands.js, refusal): a flag as written, a word quoted.
+    const said = not.map((a) => (a.startsWith('-') ? a : `\u201c${a}\u201d`));
+    console.error(`${sub} does not take ${said.length === 1 ? said[0] : `${said.slice(0, -1).join(', ')} or ${said.at(-1)}`}, so nothing was done.\n`);
+    usage();
+    process.exit(2);
+  }
+} else if (!['help', '--help', '-h'].includes(sub)) {
+  const { checkLine } = await import('../src/adapters/commands.js');
+  const { refused } = checkLine(argv.join(' '));
+  if (refused) {
+    (refused.ok ? console.log : console.error)(inShellWords(refused.text, []));
+    process.exit(refused.ok ? 0 : 2);
+  }
+}
 
 // JOIN FIRST, before any config is read: it runs the installer, which writes
 // the config, and it must work on a box whose env file does not exist yet.
@@ -171,6 +215,7 @@ function usage() {
   fleetwright doctor             check this box can run sessions
   fleetwright hook               SessionStart hook (reads Claude's JSON on stdin)
   fleetwright <command...>       run a command against the running hub
+  fleetwright <command> --help   what one command does and what it takes
 
   Joining a fleet, repairing and updating as root are the install line the app
   shows (Add a machine), run from an administrator account. A re-run keeps the
@@ -204,6 +249,10 @@ function usage() {
       fleetwright stop mysession
       fleetwright login
       fleetwright status
+
+  fleetwright <command> --help   what one command does and what it takes; it
+                                 runs nothing, and neither does a word the
+                                 command does not take
 
 Config comes from the environment — see install/fleetwright.env.example.`);
 }
@@ -245,7 +294,8 @@ async function command(line) {
  * @param {unknown} buttons
  */
 function inShellWords(text, buttons) {
-  let out = String(text ?? '');
+  // A usage line, which names the command the chat way.
+  let out = String(text ?? '').replace(/^Usage: \//gm, 'Usage: fleetwright ');
   for (const b of Array.isArray(buttons) ? buttons : []) {
     const cmd = typeof b?.command === 'string' ? b.command.trim() : '';
     if (!/^\/[a-z]/.test(cmd)) continue;
@@ -315,6 +365,8 @@ async function doctor({ repair = false } = {}) {
     if (!good) bad++;
     console.log(`${good ? ' ok ' : 'FAIL'}  ${label}${detail ? `  — ${detail}` : ''}`);
   };
+  // A fact beside a row, never a verdict, as fleetwright-sidecar doctor prints one.
+  const note = (/** @type {string} */ text) => console.log(`note  ${text}`);
 
   const tmuxV = spawnSync('tmux', ['-V'], { encoding: 'utf8' });
   ok('tmux installed', tmuxV.status === 0, (tmuxV.stdout || '').trim() || 'apt install tmux');
@@ -353,38 +405,48 @@ async function doctor({ repair = false } = {}) {
   //
   // ON A VAULT BOX NOTHING LINKED IS USED (src/core/vault-store.js): a session
   // runs on its starter's vault login, the box's own command line on the
-  // operator's, and `fleetwright login` is refused. So the row counts vaults
-  // and names whom this command line runs as.
+  // operator's, and `fleetwright login` is refused.
   //
-  // THE APP'S STEPS FIRST, THE COMMAND LINE SECOND. This row used to read
-  // "0 from the fleet’s vaults; this command line runs as nobody:
-  // FLEETWRIGHT_OPERATOR is not set …", and a box's owner took the one
-  // instruction in it as the fix. It was not: nothing the fleet starts here
-  // reads FLEETWRIGHT_OPERATOR. What was missing was a Claude login in a vault
-  // that had approved this machine, which is done on a phone, so with none
-  // the row says where, in the sentence the sidecar's doctor uses
-  // (vaultLoginRemedy), and with the fingerprint to compare when this account
-  // can read the sidecar's key. The command line follows, said to be only
-  // about the command line, and with a login it is a fact rather than a fault.
+  // TWO QUESTIONS, TWO LINES, AND ONLY ONE OF THEM A VERDICT. This was one
+  // row that answered both "can anybody's session run here" and "whom does
+  // this command line run as", and failed on either: two boxes printed FAIL
+  // with "FLEETWRIGHT_OPERATOR is not set" in it, and one of them was a box
+  // that had not been approved yet, where the variable was a step nobody
+  // needed and the step they did need was on a phone. Nothing the fleet starts
+  // reads FLEETWRIGHT_OPERATOR.
+  //
+  //   The row is the fleet's: how many people's vaults give this machine a
+  //   Claude login, and who, and it fails only when nobody's does, because
+  //   then no session can run here at all. That FAIL is the app's steps
+  //   (vaultLoginRemedy, the sidecar doctor's sentence) and nothing else.
+  //   The note is the command line's, and only where a session from it could
+  //   run, which is once somebody's vault gives the machine a login: whom it
+  //   runs as, or what names one. A note is never a failure.
   if (vaultBox(cfg)) {
     try {
       const n = vaultClaudePeople(cfg);
-      const operator = operatorAccount(cfg);
-      const local = `For sessions started from this box’s own command line, and only those: ${
-        !operator.email
-          ? operator.why
-          : vaultClaudeSource(cfg, operator.email)
-            ? `they run as ${operator.email}`
-            : `they run as ${operator.email}, whose vault gives this box no Claude login`
-      }`;
+      const people = vaultPeople(cfg);
+      const withLogin = people.filter((e) => vaultClaudeSource(cfg, e));
       if (n > 0) {
-        ok('a Claude account to run sessions as', true, `${n} ${n === 1 ? 'person’s vault gives' : 'people’s vaults give'} this machine a Claude login, and a session runs as whoever starts it. ${local}`);
+        const who = withLogin.length ? ` (${withLogin.join(', ')})` : '';
+        ok('a Claude account to run sessions as', true, `${n} ${n === 1 ? 'person’s vault gives' : 'people’s vaults give'} this machine a Claude login${who}, and a session from the app runs as whoever starts it`);
+        const operator = operatorAccount(cfg);
+        note(!operator.email
+          ? `sessions started from this command line run as nobody: ${operator.why}. Sessions from the app do not need it.`
+          : vaultClaudeSource(cfg, operator.email)
+            ? `sessions started from this command line run as ${operator.email} (FLEETWRIGHT_OPERATOR)`
+            : `sessions started from this command line run as ${operator.email} (FLEETWRIGHT_OPERATOR), whose vault gives this machine no Claude login, so they cannot start`);
       } else {
         let fingerprint = null;
         try {
           fingerprint = await readFingerprint(sidecarConfig().hostKeyFile);
         } catch { /* no fingerprint: the sentence names the command that prints it */ }
-        ok('a Claude account to run sessions as', false, `${vaultLoginRemedy(fingerprint)}. ${local}`);
+        // Who approved it, when somebody has: their vault came without a
+        // Claude login, which is the step, and theirs to take.
+        const approved = people.length
+          ? ` ${people.join(', ')} ${people.length === 1 ? 'has' : 'have'} approved it, with no Claude login in ${people.length === 1 ? 'that vault' : 'those vaults'}.`
+          : '';
+        ok('a Claude account to run sessions as', false, `${vaultLoginRemedy(fingerprint)}.${approved}`);
       }
     } catch (e) {
       // UNREADABLE IS NOT EMPTY: the vault is the service user's, 0700.

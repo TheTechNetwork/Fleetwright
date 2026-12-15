@@ -482,12 +482,19 @@
         "",
         "versioning=node, so it follows LTS lines only. A Current release is not",
         "stable by Renovate's definition until its line reaches LTS, which is the",
-        "right bar for a runtime shipped to machines nobody is watching."
+        "right bar for a runtime shipped to machines nobody is watching.",
+        "",
+        "And install/install.sh, whose NODE_VERSION is the macOS package a Mac is",
+        "offered for root to run (offer_node_pkg). Its digest follows from the",
+        "version and no datasource gives it, so scripts/pin-node-pkg.mjs writes it",
+        "on this pull request (.github/workflows/renovate-pin.yml), and",
+        "test/pin-node-pkg.test.js is red until it has."
       ],
       "customType": "regex",
       "managerFilePatterns": [
         "/^install/deb/node\\.env$/",
-        "/^install/prereq\\.sh$/"
+        "/^install/prereq\\.sh$/",
+        "/^install/install\\.sh$/"
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+) versioning=(?<versioning>\\S+)\\s+NODE_VERSION=(?<currentValue>\\S+)"

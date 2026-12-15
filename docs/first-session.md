@@ -110,9 +110,12 @@ machine, and FAIL — naming the step — until then. The box's own Claude login
 is printed as a note and never judged; it is normal for a box to have none.
 `fleetwright doctor` says the same, in the same words, on its line "a
 Claude account to run sessions as", with this machine's fingerprint when it
-can read the key. After the step it names what the box's own command line
-runs as (`FLEETWRIGHT_OPERATOR`), which is only for sessions started on the
-box itself.
+can read the key, and names whoever has approved it. Once somebody's vault
+gives the machine a login, that line is ok and names them, and a `note` under
+it says whom sessions started from the box's own command line run as
+(`FLEETWRIGHT_OPERATOR`). That note is only about `fleetwright new` on the box
+itself, and before then it is not printed, because nothing started from the
+app reads the variable.
 
 From the fleet, through a coordinator: the app's session list, or an MCP
 client added with
