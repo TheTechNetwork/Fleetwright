@@ -20,6 +20,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -90,6 +92,8 @@ internal fun SitesPage(
                             rest = EgressSites.rowRest(mode, site),
                             onOpen = { opened = site.id },
                             spoken = "${EgressSites.siteTitle(site)}, ${EgressSites.rowLine(mode, site)}",
+                            // A site's name is its identity: read whole, never cut.
+                            wraps = true,
                         )
                     }
                 }
@@ -224,7 +228,19 @@ private fun EgressAllowControl(fleet: Fleet, machine: String, site: String, kind
         )
     }
     if (!done) {
-        QuietButton(if (busy) EgressAllow.asking(machine) else label, onClick = { asking = true }, enabled = !busy, destructive = !add)
+        val shown = if (busy) EgressAllow.asking(machine) else label
+        // WHICH SITE, TO TALKBACK. On the list of what a phone allowed every
+        // row has a Stop allowing, and a person moving from button to button
+        // heard "Stop allowing for everyone" for each with nothing to say
+        // which. The words on screen sit under the site's name; the spoken
+        // ones carry it. The same as iOS.
+        QuietButton(
+            shown,
+            onClick = { asking = true },
+            enabled = !busy,
+            destructive = !add,
+            modifier = Modifier.semantics { contentDescription = "$shown, $site" },
+        )
     }
     // THE ANSWER ARRIVES AS A CHANGE, a crossfade, which Reduce Motion keeps.
     AnimatedVisibility(visible = message.isNotBlank(), enter = fadeIn(Design.Motion.change()), exit = fadeOut(Design.Motion.change())) {
