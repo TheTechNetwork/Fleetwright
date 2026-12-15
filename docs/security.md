@@ -24,7 +24,7 @@ normative.
 | Actor | Is | Trusted to | Explicitly NOT trusted to |
 |---|---|---|---|
 | **Coordinator** | Cloudflare Worker + Durable Object, internet-facing at `fleet.thetech.network` and, once its routes are deployed, at `<slug>.fltwrt.com`: one Durable Object per fleet, chosen by a directory from the Host ([`tenancy.md`](./tenancy.md)), or one object for the only fleet on a coordinator in single mode | Route intents, hold device-token hashes, host public keys, enrolment pins, the GitHub App **client secret**, and relay OAuth. Authenticate phones and hosts. | Read any session secret; hold a refresh token, a GitHub App private key, or a member's Claude credential. It is **treated as compromised** for custody decisions. |
-| **Push relay** | push-apn-relay at `push.consultinc.group`, a Worker of ours, in the coordinator's Cloudflare account, deployed and answering since 10 December 2026, and the push relay for a fleet registered on the sign-in relay below once the owner finishes the move decided that day (until then that one is); its code is `push-relay/` in this repository for now and moves to a private repository of its own later; holds our APNs key and our Firebase service account, and other apps' | Deliver a notification a sender built and sealed, with the named app's credentials and its topic, never the sender's; take our coordinator as sender `fltwrt-central` by its service binding, with no invite and no signature, and every other coordinator as a sender only the owner can admit: since contract v2, a public key the owner signed an invite for (with `PUSH_RELAY_INVITE_KEY`, §3), which for our app also showed that key at the host the invite names, checked by one fetch at registration, and which signs every request; a v1 sender by its secret until 10 March 2027, and no new v1 sender since 10 December 2026; refuse a key the owner lists in `revokedKeys`; count per sender and per sender and scope. Keep per sender a public key (a v1 sender's secret hash until v1 ends) and counters, and the registration, used-invite and nonce rows for their stated lifetimes, and nothing else (`relay-terms.md`). Its code is readable here while it lives here, with its own tests (`push-relay/TERMS.md` maps each promise to one); what it is sent is held to its contract (`test/push-relay-contract.test.js`). | Read a sealed notification; reach any fleet, host, session or person, and call no sender back but once, at registration, to fetch one page under `/.well-known/push-apn-relay/` on the host the owner signed into its invite; know which device belongs to which sender or app; send as a v2 sender, whose private key it never holds. It **can originate** a notification to any device token it is shown, under our app's identity, and nothing on a phone yet refuses one (§4.10, §9-G15). |
+| **Push relay** | push-apn-relay at `push.consultinc.group`, a Worker of ours, in the coordinator's Cloudflare account, deployed and answering since 10 December 2026, and the push relay for a fleet registered on the sign-in relay below once the owner finishes the move decided that day (until then that one is); its code is `push-relay/` in this repository for now and moves to a private repository of its own later; holds our APNs key and our Firebase service account, and other apps' | Deliver a notification a sender built and sealed, with the named app's credentials and its topic, never the sender's; take our coordinator as sender `fltwrt-central` by its service binding, with no invite and no signature, and every other coordinator as a sender only the owner can admit: since contract v2, a public key the owner signed an invite for (with `PUSH_RELAY_INVITE_KEY`, §3), which for our app also showed that key at the host the invite names, checked by one fetch at registration, and which signs every request; a v1 sender by its secret until 10 March 2027, and no new v1 sender since 10 December 2026; refuse a key the owner lists in `revokedKeys`; count per sender and per sender and scope. Keep per sender a public key (a v1 sender's secret hash until v1 ends) and counters, and the registration, used-invite and nonce rows for their stated lifetimes, and nothing else (`relay-terms.md`). Its code is readable here while it lives here, with its own tests (`push-relay/TERMS.md` maps each promise to one); what it is sent is held to its contract (`test/push-relay-contract.test.js`). | Read a sealed notification; reach any fleet, host, session or person, and call no sender back but once, at registration, to fetch one page under `/.well-known/push-apn-relay/` on the host the owner signed into its invite; know which device belongs to which sender or app; send as a v2 sender, whose private key it never holds. It **can originate** a notification to any device token it is shown, under our app's identity; since G15 a press on one answers nothing, because a phone answers only what its own key opened (§4.10, §9-G15). |
 | **Sign-in relay** | `fleetwright-auth` in the docs, the `fleetwright-relay` Worker of ours (`worker/wrangler.relay.toml`, `src/fleet/relay/relay.js`), answering coordinators that are not ours; holds the GitHub App **client secret**, and our APNs key and Firebase service account until the owner deletes them from it (`ci.md`, "The push credentials leave this repository"); until then it is the push relay for fleets registered on it, and §4.10 applies to it in full | Exchange a GitHub code and seal the token to the key that fleet registered, count per fleet; deliver the old push paths itself until its forwarding is switched on after the import, then hand them on to the push relay, unread, until the old address is retired. Keep a hash per fleet and a counter per window and nothing else (`relay-terms.md`). | Read a sealed token or notification; reach any fleet, host, session or person. |
 | **Host** | Debian box: fleetwright + sidecar + rootless podman | Be the sole authority on its own tmux, hold its own P-256 key, hold at rest the credentials of members who linked on it. | Speak for any host but itself (a reply is taken only for an intent sent to it); speak for, or be given the work or credentials of, a member it does not act for (`mayActFor`, `hosts.js`); hold a fleet-wide admin credential. |
 | **Host on a Mac** | A Mac under launchd: fleetwright, the sidecar and every session as the one account the install line names or was run for (`SIDECAR_USER=$RUN_USER`), with no session container. Homebrew, when the line installs it, comes from Homebrew's installer script pinned to one commit and checked by SHA-256 before it runs as the administrator; brew itself is cloned by that script from upstream, unpinned (`hardening.md`) | The same as a host. | Everything a host is not; and keep a session from what that account holds, since there is no sandbox: only its admins start sessions there (`runsSessionsFor`), and pinned admins do not hold against a session (§4.1). Reach root other than through the update helper, with no arguments, a reset environment, root's `HOME` and Apple's `PATH` (its sudoers file, `install.sh` `write_migrate_sudoers`); have root run a binary it can replace (`root_may_run`); be rebooted or upgraded from the fleet (`platform_unavailable`, `core.js`). |
@@ -1403,25 +1403,32 @@ repository of its own, only what is sent to it
 **Bound:** send, not read. The relay holds what delivers to our apps (the APNs
 key, the Firebase service account) and what exchanges a GitHub code (the
 client secret), so a party holding it can: deliver a notification of its own
-to any device token it has been shown, carrying any words and any buttons,
-under our app's identity, and the phone renders it (on iOS `push.js` sends the
-fallback alert in the clear beside the envelope; a notification with no envelope keeps its
-clear category on iOS, `PushCrypto.categoryUnopened`, and is read from its data
-on Android, `Messaging.kt`); keep a GitHub token it exchanged instead of
-sealing it, for sign-ins made through it while it is compromised; refuse or
-drop anything it is asked to deliver; and see, per request, a device token, a
-fleet id, and whatever a coordinator sent in the clear for a device with no
-key, a prompt's question and its `promptId` included. It cannot open a sealed
-envelope or a sealed token (it never holds a phone's or a fleet's public key,
-and the coordinator seals before posting); cannot speak to any coordinator,
-host or session (it is posted to and never calls back); cannot forge an
-*answer* (a press answers only a `promptId` the host issued, over the phone's
-own credential to its own coordinator); and cannot find the devices of a fleet
-it was not shown, since it keeps no token. **With what it saw in the clear** it
-can resend a keyless phone's question with the buttons' labels swapped against
-the digits, the swap the sealed category refuses and a keyless phone does not.
-Detection: nothing on a phone marks a notification as unauthenticated and the
-relay keeps no delivery history by design, so a forgery is noticed by the
+to any device token it has been shown, carrying any words, under our app's
+identity, and the phone renders it (on iOS `push.js` sends the fallback alert
+in the clear beside the envelope, and a push sent without `mutable-content`
+never runs the extension, so iOS draws it with its clear category, buttons
+included); keep a GitHub token it exchanged instead of sealing it, for
+sign-ins made through it while it is compromised; refuse or drop anything it
+is asked to deliver; and see, per request, a device token, a fleet id, and
+whatever a coordinator sent in the clear for a device with no key: a prompt's
+question, and since G15 not its `promptId`, its digits or its answer category.
+It cannot open a sealed envelope or a sealed token (it never holds a phone's
+or a fleet's public key, and the coordinator seals before posting); cannot
+make an envelope that opens, which is what a press answers on: on both phones
+an answer goes only for a notification that opened under the phone's own key,
+in the words it holds, with every field the answer acts on read from inside it
+(`NotificationAnswers.decide` on both, Android's buttons drawn only then), and
+a press on anything else is refused with a notice that says so; cannot speak
+to any coordinator, host or session (it is posted to and never calls back);
+and cannot find the devices of a fleet it was not shown, since it keeps no
+token. A replayed genuine envelope is the genuine question again: refused on
+iOS when its alert's words are not the envelope's, drawn in its own words on
+Android, and answered only within its hour and while the host still shows that
+prompt. `promptId` is a fingerprint of the screen (`prompt.js`), not a secret;
+it was never what stopped a forgery. Detection: a refused press says so on the
+phone, and on Android a notification asking for answers that did not open is
+posted saying so; nothing marks any other forged notification, and the relay
+keeps no delivery history by design, so a forged question is noticed by the
 person it reaches or not at all. Revocation: rotate the APNs key, the Firebase
 service account and the client secret, which the coordinator shares with it
 (the push credentials only until the coordinator's copies are deleted), and
@@ -1431,10 +1438,13 @@ signature good for that request once, within five minutes, and the private
 key never leaves the sender's coordinator. Raised in #350 before it
 was built; built without the sender authentication that issue asked for; G15.
 **SEC-RELAY-1** — The relay MUST be able to deny and to originate and never to
-read: nothing it holds opens a notification or a token. A phone that holds a
-key SHOULD draw no buttons for, and SHOULD say it could not read, a
-notification that arrived without an envelope that key opens. The first clause
-holds; the second is G15.
+read: nothing it holds opens a notification or a token. A phone MUST answer
+only a notification that opened under its own key, in the words that envelope
+holds, with everything the answer acts on read from inside it, and MUST say so
+when it refuses a press; it SHOULD draw no buttons for a notification it could
+not open. Both clauses hold, the second since G15, except that iOS draws the
+buttons of a forged push that skips the extension and refuses the press
+(§9-G15).
 *Falsify:* `test/relay.test.js` reads the sign-in relay's store after a
 sign-in and after a push handed on and finds a hash and a counter;
 `test/push-relay-contract.test.js` shows that every request push-apn-relay is
@@ -2440,13 +2450,27 @@ unaddressed. Two sentences stated the weaker property as the whole one —
 `relay-terms.md`'s *"forwards bytes it cannot read"* — and both now say the
 rest. The OAuth relay has the same shape: it performs the exchange and so picks
 the plaintext it seals; the state sealed in with the token bounds that to a
-sign-in the coordinator started, and no further. **Correct:** on a phone that
-has registered a key, a notification with no envelope, or one the key does not
-open, draws no buttons and says it could not be read rather than that
-something needs you; and the coordinator stops sending the plaintext path to a
-phone with a key. Both phones and the coordinator in one round, since a
-coordinator that stops first strands the phones that have not changed. Until
-then §4.10 is the bound and `relay-terms.md` says so in "What the relay can
+sign-in the coordinator started, and no further. **Corrected, for what a
+press does:** only the coordinator holds a phone's public push key, so an
+envelope that opens under it came from that phone's fleet, and that is now the
+only source of anything a button acts on. iOS keeps the opened envelope in
+what the extension hands the app (`PushCrypto.keptAs`), and
+`NotificationAnswers.decide` answers only when it opens again under the
+phone's key, the title, body and category iOS drew are the envelope's, every
+acted-on field comes from inside it, and a registration has sent a key; a
+press on anything else posts *"This notification could not be checked as your
+fleet's, so nothing was answered. Open the app to answer."* and opens the app.
+Android draws answer buttons only on a notification that opened, marks the
+press as opened, refuses one that is not, posts an unopened notification that
+asked for answers without them and with the same sentence, and asks for an
+unlock before either button (`setAuthenticationRequired`, as iOS's
+`.authenticationRequired`). The coordinator sends a phone with no key no
+`promptId`, `promptKind`, `answers` or answer category, because those were
+where a relay read a live prompt id to forge with; such a phone has no answer
+buttons. The relay's words still render, and iOS still draws a forged push's
+buttons, which answer nothing: closing those needs category names per install
+or a coordinator signature pinned at pairing, the follow-ups in the status
+row. §4.10 is the bound and `relay-terms.md` says so in "What the relay can
 originate". The tenancy half of the same issue — the relay does not know which
 fleet a device belongs to, so one fleet can post to another's token — is
 decided and written in `relay-terms.md` ("A device token is not bound to a
@@ -2593,7 +2617,7 @@ how long that makes the credential live. Closing it is the experiment in
 | **G12** | **fixed.** Protocol 14's `boxSecrets`, set by the coordinator on `start` and `resume` from whether the session's owner administers the box, decides whether the box's own named secrets may answer it; otherwise only the owner's vault does (`sessionSecret`). A member's `secret` start on a box they do not administer that speaks below 14 is refused `host_outdated`, and a member's `secrets` listing covers only boxes they administer. Fleet sessions started before the host update carry no flag, so the box's secrets stop answering them, admins' included, until resumed through a v14 coordinator; a resume on a host below 14 cannot be scoped. `test/box-secrets.test.js`, `test/box-secrets-hub.test.js`, `test/ownership.test.js`. |
 | **G13** | **fixed, except a member's own boxes.** A removal is a debt each live operator-tier enrolment owes until the box says it is paid: the coordinator-only `forgetperson`, asked at once or on the box's first answering report after it returns, retried after five minutes, with the old `stop` and `unlink` for a box too old to know it; the removals kept under Durable Object key `removals`, at most 200. The box bins the person's sessions with nothing to bring them back on boot, and deletes their Claude account, their sign-ins with the renewal material, and their vault copies, and ends a Claude sign-in in their name still waiting for its code. `unlink` now drops renewal material too. Their own boxes are not asked; a pool's sign-in held in sidecar memory goes on the next vault pass, within ten minutes. `test/config-frame.test.js`, `test/forget-person.test.js`, `test/github-renewal.test.js`, `test/login-ownership.test.js`. |
 | **G14** | **fixed, rotated on upgrade; and a user per box, turned on from the policy screen.** The edge pair's CARP password and the routers' key, kept in their `xenStoreData` where `xo.getAllObjects` shows them to every signed-in user (measured on 5.211.0), are kept in the preferences of the `fleetwright-edge-keys` user, which only an admin reads back (measured); the routers carry a hash of the password and the certificate's pin. The next policy job clears the old fields from every router and rebuilds the edge on the way out's pool with a new password and key, asked or not. The old values stay valid until that rebuild. A session machine's cloud-init drive is readable through Xen Orchestra by any box holding the fleet's token until boot destroys it (measured at Xen Orchestra's check), so it no longer carries the Claude login: the machine asks once enrolled and the box that made it hands it over sealed (`vmlogin`); its ticket lives fifteen minutes, and spent twice it is refused, recorded as `vm.ticket-reused` and the host it let in revoked. Not closed: the ticket itself stays on the drive and cannot be bound to the machine, and the machine's own disk, where the login lands, passes the same check for its life (measured at Xen Orchestra's check, the export not measured). Both reach only boxes the pool's owner approved for it, and a user per box now narrows them to the box that made the machine: a policy apply that names the boxes (`boxes`, sent by both phones where the machine says `box-users`) mints `fleetwright-box-<id>` for each and seals the tokens back; the vault hands `hypervisor:<address>+<box>` to that box alone; a box makes, sweeps and works its own machines and the shared token the ones with no box; a gone box's machines are handed to the first named box or removed by the sweep's own rule before its user goes, a busy one holding that user; and the next apply, once every box has its own item, sets `retireShared`, which hands machines still on the shared user to the first named box and has the phone forget the shared item, the user itself staying for the phone's own sign-in. `test/edge-router.test.js`, `test/xo-setup.test.js`, `test/edge-credentials.test.js`, `test/xo-pools.test.js`, `test/xo-box-users.test.js`, `test/pool-vms-coordinator.test.js`, `test/vm-claude-login.test.js`, `test/vault.test.js`, `test/xo-box-cutover-in-apps.test.js`. |
-| **G15** | **open: bounded and written, the refusal on the phone not built.** §4.10 here; `relay-terms.md` "What the relay can originate" and "A device token is not bound to a fleet"; `push-encryption.md` "What it hides, and what it cannot" and its table. The other two asks in #350 were met when the relay was built: observability is off in `worker/wrangler.relay.toml` and the relay has no Sentry DSN, held by `test/relay.test.js`; and the payload `relay-terms.md` describes (`promptId`, `answers`, the category) is the one `#notify` sends. |
+| **G15** | **narrowed: a press answers only what the phone's own key opened, in the words it holds, on both phones, and a phone with no key is sent nothing a button acts on; open: a forged notification's words still render, and iOS still draws buttons on one that skips the extension, which a press refuses.** Follow-ups: iOS category names per install (an App Group and a profile change), a coordinator signature pinned at pairing, a test notification the phone should refuse. §4.10 here; `relay-terms.md` "What the relay can originate" and "A device token is not bound to a fleet"; `push-encryption.md` "What it hides, and what it cannot" and its table. The other two asks in #350 were met when the relay was built: observability is off in `worker/wrangler.relay.toml` and the relay has no Sentry DSN, held by `test/relay.test.js`; and the payload `relay-terms.md` describes (`promptId`, `answers`, the category) is the one `#notify` sends. |
 | **G16** | **built against a recording stand-in for Podman, and measured in CI on rootless Podman; not on a box.** One proxy per owner, `agent-egress-proxy-<tag>` with its settings under `egress/<tag>/`, its list the owner's own, and the hosts an engine reaches added for that owner while one of their running sessions or a sign-in on the box uses it. `test/egress.test.js`: a first start runs the person's own proxy on their network and the default one at a fixed address; two people's sessions go on two networks, each told a proxy of their own, and the second starts nothing of the first's; the hosts an owner's engines reach go on their own proxy's list, and changing it replaces their proxy alone; a session started while its owner's sign-in waits keeps that engine's hosts; two first starts for one person at once start one proxy; a restore at boot starts each person's proxy once, with every one of their engines on it; the hosts given as a function are worked out at the person's turn, and when that throws the answer is a refusal with the reason; and a session the restore refuses adds none of its hosts. Two real tinyproxies have now run side by side, one per probe person, each on its own network, in CI on rootless podman 5.7.0 (`ubuntu-26.04` and `ubuntu-26.04-arm`): `ok one person's proxy refuses another person's address — CONNECT 10.89.202.1:443: HTTP/1.1 403 Filtered` (G9's row has every line). Not measured: an engine's sites added to one person's proxy and refused by another's on a box, egress.md's step 4. |
 | **G17** | **built and tested against stand-ins; not run on a box.** The box holds every start in a tree to what its person signed in every signature mode, refuses without containment, checks the grant's seven days, tree, mode, depth, engines and exact member, runs a child only on the grant's signed engines narrowed by its own setting, keeps its own day's count in `spawn-count.json` (0600, read at boot, refusing when it cannot be read), scopes a read or stop to the tree's children by its own record, takes asks and tree fields only from the sidecar's own token, and lets one session ask six times a minute. `test/session-trees-host.test.js`, `test/session-trees-coordinator.test.js`, `test/intent-signature.test.js`, `test/signed-carry.test.js`. No session has started another on a real box. |
 | **G18** | **fixed.** Under `FLEETWRIGHT_SANDBOX_EGRESS=allowlist` a box refuses to start on any `FLEETWRIGHT_SANDBOX_ARGS` that would route a session around the limit, and with `FLEETWRIGHT_SANDBOX_ALLOW_UNSAFE_ARGS=1` starts open and reports `egressWhy: args`. `test/egress-config.test.js`, `test/sandbox-args.test.js`; the probe runs with the box's arguments (`test/egress-probe.test.js`). |
@@ -2738,7 +2762,7 @@ a `secret`-typed param appears in `SECRET_FROM`.
 | SEC-INJECT-4 | An operator's ask-first is a ceiling on the bypass flag for every fleet start |
 | SEC-LOG-1 | One redaction table; new secret commands added to it |
 | SEC-BUILD-1 | Security-relevant dependencies pinned |
-| SEC-RELAY-1 | The relay can deny and originate, never read; a phone with a key refuses an unsealed notification (G15, not built) |
+| SEC-RELAY-1 | The relay can deny and originate, never read; a phone answers only what its own key opened, in the words it holds (G15; iOS still draws a forgery's buttons and refuses the press) |
 | SEC-TREE-1 | A session starts sessions only under its person's spawn grant, which the box checks in every signature mode; the coordinator holds depth, the fleet's day and the model, the box seven days, mode, its own day, members and tree scope (G17) |
 
 ---

@@ -261,10 +261,11 @@ See [`push-encryption.md`](./push-encryption.md).
 arrived there; an Android 11 phone registers no key and its notifications stay
 in the clear.
 
-A phone that has not registered a key, or whose key will not open the seal,
-still receives the plaintext fallback, and that notification is what Apple or
-Google can read. The sections above are unchanged either way: the relay still
-does not log a body, sealed or not. A Live Activity is not sealed. Until a
+A phone that has not registered a key still receives the plaintext fallback,
+and that notification is what Apple or Google can read, without its prompt id,
+its digits or its answer buttons (the next section says why). A phone whose key
+will not open the seal shows a sentence in its place. The sections above are
+unchanged either way: the relay still does not log a body, sealed or not. A Live Activity is not sealed. Until a
 given install has registered, what a provider sees of that install is the
 plaintext. What a provider always sees, sealed or not, is that a notification
 was sent, when, and to which device.
@@ -276,49 +277,83 @@ relay can **send**, and that is the higher-impact direction here. The relay
 holds our APNs key and our Firebase service account (since 10 December 2026,
 push-apn-relay holds them, and those of every other app it serves), and
 anything holding those can address a notification to any device token it has
-been shown, with our app's identity on it, and the phone renders it. On iOS `push.js` always sends an alert
-in the clear beside an envelope, because it is what iOS shows when the
-extension fails; and a notification with no envelope at all is drawn as it
-arrives — on iOS with whatever category it names
-(`PushCrypto.categoryUnopened` keeps a clear category when there is no `e`,
-because a coordinator from before encryption sends none), on Android from its
-data (`Messaging.kt` reads the fields in the clear when there is no `e`). So a
-relay, or whoever has taken it over, needs to decrypt nothing to put *"cc-brave-otter
-on deb132 — Overwrite src/index.js?"* on a lock screen with two buttons under
-it. The product is built on acting from that lock screen without opening the
-app ([`psychology.md`](./psychology.md)), which is why this is worse than
+been shown, with our app's identity on it, and the phone renders it. On iOS
+`push.js` always sends an alert in the clear beside an envelope, because it is
+what iOS shows when the extension fails; and a notification sent without
+`mutable-content` never runs the extension, so iOS draws it as it arrives,
+with whatever category it names. So a relay, or whoever has taken it over,
+needs to decrypt nothing to put *"cc-brave-otter on deb132 — Overwrite
+src/index.js?"* on a lock screen, and on an iPhone with two buttons under it.
+The product is built on acting from that lock screen without opening the app
+([`psychology.md`](./psychology.md)), which is why this is worse than
 disclosure.
 
-What it buys, exactly:
+The one thing the relay cannot make is an envelope that opens. A phone's
+public key goes to its coordinator at registration and never to the relay,
+which is posted envelopes and not the key they were sealed to; a fleet's
+export leaves the devices out as well (`WITHHELD` in
+`src/fleet/coordinator/tenant-export.js`). So since G15 that is what a press
+rests on, and nothing in the clear is. What holds now:
 
-- **A question nobody asked, read as ours.** That is the whole of it on a phone
-  with a key, and it is enough.
-- **Not an answer.** A press answers only what `NotificationAnswers.decide` can
-  name from the notification's own data, over the phone's own credential to its
-  own coordinator, and the host takes an answer only for a live `promptId` it
-  issued. A forger that never saw a live id gets a press that answers nothing.
-- **On a phone with no key, a swapped answer.** Its notifications pass the
-  relay in the clear, `promptId` and all, so the relay can send the same prompt
-  again with the buttons' labels swapped against the digits — the swap the
-  sealed category exists to refuse, and on a keyless phone nothing refuses it.
-- **Not a sealed envelope.** The phone's public key goes to its coordinator at
-  registration and never to the relay, and sealing needs it. So on a phone with
-  a key a forgery is a notification that arrives *without* an envelope, or with
-  one that does not open: a detectable shape, and not yet detected.
+- **A press answers only what the phone's own key opened.** On iOS the
+  extension keeps the envelope it opened, and a press opens it again in the
+  app; the answer goes only when it opens, when the title, body and category
+  iOS drew are the ones inside it, and with every field the answer acts on (the
+  session, the prompt id, the digit, its age, the box it signs for) read from
+  inside it (`NotificationAnswers.decide`). A phone that never sent a key
+  answers nothing. Android draws answer buttons only on a notification that
+  opened under its key, from the envelope's own words and fields, and its
+  receiver refuses a press the sealed path did not mark. Anything else is
+  refused with *"This notification could not be checked as your fleet's, so
+  nothing was answered. Open the app to answer."*, and the app opens.
+- **A replay under other words answers nothing on iOS.** A genuine envelope,
+  captured and sent again with a different alert, opens, but the words iOS
+  drew are not the envelope's. Android draws a replayed envelope in its own
+  words, so it is the genuine question again, inside its hour, and the host
+  takes the answer only while that prompt id is live on the pane.
+- **A phone with no key is sent nothing a button acts on.** No prompt id, no
+  digits, no prompt kind and no answer category: the question, and a tap that
+  opens the app. Its notifications pass the relay in the clear, and they were
+  where a relay could read a live prompt id to put in a forgery. A phone with
+  no key has no answer buttons since G15 (an Android 11 phone, an iPhone whose
+  keychain refused it, an app from before encryption).
+- **Not an answer by itself.** The answer still goes over the phone's own
+  credential to its own coordinator, and the host still checks the prompt id
+  against the pane it drew.
+
+What remains:
+
+- **A question nobody asked, read as ours.** The relay can still put any words
+  on any lock screen it holds a token for. Nothing on arrival marks one as
+  unauthenticated on iOS, which shows a forged alert as it came. Android posts
+  one that asks for answers without them, with the sentence above, and posts
+  any other as it came.
+- **Buttons on iOS that answer nothing.** iOS draws a forged push's clear
+  answer category before anything can be checked, so the buttons appear; a
+  press is refused, and says so. Drawing none needs category names a relay
+  cannot guess, per install, which needs an App Group and a profile change.
+- **The other categories.** A pool's Reconnect and a holder's Let it in are
+  drawn from the clear category too. Both open the app, where reconnecting
+  asks for Face ID and letting in is the phone's own decision, and neither is
+  checked against an envelope.
+
+`promptId` is FNV-1a over the session's name, the kind of question, the
+labels and the subject (`src/fleet/host/prompt.js`). It tells a host that the
+screen changed; it is not a secret, and a forger that has read one off a
+keyless phone's notification knows a live one. It was never what stopped a
+forged answer, and G15 stopped sending it where it could be read.
 
 This was raised in
 [#350](https://github.com/TheTechNetwork/Fleetwright/issues/350) before the
-relay was built, and the relay was built without it, so it is recorded as a gap
-and not as a property: [`security.md`](./security.md) §4.10 is the bound and
-§9-G15 tracks it. **What closes it:** a phone that has registered a key treats a
-notification with no envelope, or one its key does not open, as unauthenticated
-— no buttons, and a sentence that says it could not be read rather than the
-fallback that says something needs you — and the coordinator stops sending the
-plaintext path to a phone that has a key, once the phones that do this are the
-phones there are. Both phones and the coordinator in one round, because a
-coordinator that stops first strands the phones that have not changed. Until
-then the seal is privacy from Apple, Google and the relay, and is not integrity
-against the relay, and nothing in this document claims the second.
+relay was built, and the relay was built without it. [`security.md`](./security.md)
+§4.10 is the bound and §9-G15 tracks what is left. Not done in this round, and
+each a follow-up of its own: iOS category names per install, so a forgery gets
+no buttons at all; a coordinator signature the phone pins at pairing, so a
+notification can be checked on arrival rather than on a press; and a test
+notification the phone should refuse, so a person can see the refusal on their
+own phone. Until those, the seal is privacy from Apple, Google and the relay,
+and integrity for what a press acts on, and nothing in this document claims
+more.
 
 ### A device token is not bound to a fleet
 
