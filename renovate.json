@@ -44,12 +44,23 @@
     "nothing, because the reasoning inverts: there the known-bad version is the",
     "one already installed, and three days is three days of running it.",
     "",
+    "REBASE ONLY ON A CONFLICT. rebaseWhen was behind-base-branch, so every",
+    "merge to main rebased every open update PR and ran its CI again: the iOS",
+    "build, the macOS host's two jobs and the Swift analysis among them, on",
+    "the five Macs GitHub lets this account have at once (docs/ci.md, \"macOS",
+    "runners are the scarce kind\"). A PR that is merely behind main is still",
+    "tested against it, but against main as it was when its run started: a",
+    "pull_request run checks out the merge with main. So its green can be a",
+    "few merges old when it is merged, and main's own run after the merge is",
+    "what catches two changes that only break together. That is the price,",
+    "and a rebuild of every update PR on every merge was the larger one.",
+    "",
     "And one address. gitIgnoredAuthors is github-actions[bot], which is what",
     ".github/workflows/renovate-pin.yml commits as when it writes the half of a",
     "pin Renovate cannot (the customManagers below say which). Renovate leaves",
     "a branch alone once somebody else has committed to it, unless that somebody",
-    "is named here; named, it still rebases when main moves, the rebase drops",
-    "the bot's commit, and the workflow writes it again."
+    "is named here; named, it still rebases when the branch conflicts with main,",
+    "the rebase drops the bot's commit, and the workflow writes it again."
   ],
   "extends": [
     "config:recommended"
@@ -57,7 +68,7 @@
   "timezone": "America/Chicago",
   "prConcurrentLimit": 10,
   "prHourlyLimit": 4,
-  "rebaseWhen": "behind-base-branch",
+  "rebaseWhen": "conflicted",
   "gitIgnoredAuthors": [
     "41898282+github-actions[bot]@users.noreply.github.com"
   ],
