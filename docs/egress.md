@@ -254,6 +254,32 @@ the kind of address a listed name answered (`loopback`, `link-local`,
 are null where it could not tell. Nothing is printed for a request it lets
 through. These lines are what the next round, observe mode, builds on.
 
+**The image is 87.3 MB unpacked, where tinyproxy's was 8.8 MB** (the
+image-size check on #2139, linux/amd64). A machine keeps one, which every
+person's proxy runs from. Of the 78.5 MB more, 61.3 MB is Alpine's `nodejs`
+package itself, the `node` binary, and most of the rest the libraries it
+links (ICU 4.9 MB, libstdc++ 2.8 MB, SQLite 1.7 MB and smaller ones), by
+Alpine 3.25's own package index. Nothing smaller was found that keeps the
+proxy as it is:
+
+- **`node:*-alpine`** is larger, not smaller: 63.1 MB *compressed* on amd64
+  for `node:26-alpine` (Docker Hub), against Alpine's 3.9 MB, because it
+  carries npm, Yarn and Corepack and a Node with all of ICU inside it.
+- **Two stages, keeping only `node` and the libraries it loads**, saves
+  what the Alpine base holds besides them, a few MB at most, since the
+  binary and its libraries are the size. It would also take away the
+  shell, which is a gain against the one thing the container's flags do
+  not cover (a proxy that could run another program), and a loss for the
+  diagnosis of a proxy that did not stay up, which runs that shell. Worth
+  doing on its own, with that diagnosis moved, not as a size fix.
+- **The machine's own Node**, mounted in, is not self-contained: on Debian
+  it is built against glibc and this image is musl, it would tie the proxy
+  to whatever Node the machine has, and it would put a path of the host's
+  inside the one container that sits on every person's network.
+
+So the size is the cost of writing the proxy in the language the rest of
+Fleetwright is written and tested in, with the standard library only.
+
 **Each person's proxy is replaced at their next launch, at the same
 address.** The lists and the image are new, so the first launch of each
 person's after the hub is upgraded builds the image once and starts their
@@ -368,37 +394,50 @@ limit asked for in the environment and the session image the job built
 fails the job on any `FAIL`.
 
 Measured on **rootless podman 5.7.0, netavark 1.16.1, pasta** for rootless
-networking, as uid 1001, on GitHub's **`ubuntu-26.04`** runner (amd64),
-quoted here as printed. The **`ubuntu-26.04-arm`** runner passed with the
-same result on every line:
+networking, as uid 1001, on GitHub's **`ubuntu-26.04`** runner (amd64), with
+Round 2's proxy, quoted here as printed (#2139, run 49449854274). The
+**`ubuntu-26.04-arm`** runner passed with the same result on every line, its
+session's link-local address aside:
 
 ```
 egress  podman 5.7.0, rootless as uid 1001
 egress  this machine: allowlist (env)
- ok   a site not on the list is refused  — example.com: HTTP/1.1 403 Filtered
+ ok   a site not on the list is refused  — example.com: HTTP/1.1 403 Forbidden
  ok   a site Claude needs is reached  — api.anthropic.com: HTTP 404
-warn  plain HTTP is refused unless listed for it  — forwarded — tinyproxy passes plain HTTP to a listed site; the proxy in the next release refuses it
+ ok   plain HTTP is refused unless listed for it  — http://github.com/: HTTP/1.1 403 Forbidden
  ok   no route around the proxy  — 1.1.1.1:443: ENETUNREACH; [2606:4700:4700::1111]:443: ENETUNREACH
-warn  no route to this machine through the network’s gateway  — no gateway on agent-egress-6a32966e2d08a241: podman names none, and the probe container’s routes go through none; but it has IPv6 off loopback, eth0 fe80::c4cf:b0ff:fe18:9be0/64, over which the other end of its network (rootless podman’s own network namespace) is on its link at an fe80:: address of its own, and that was not tried
+warn  no route to this machine through the network’s gateway  — no gateway on agent-egress-6a32966e2d08a241: podman names none, and the probe container’s routes go through none; but it has IPv6 off loopback, eth0 fe80::ace7:50ff:fe4f:6a85/64, over which the other end of its network (rootless podman’s own network namespace) is on its link at an fe80:: address of its own, and that was not tried
  ok   names outside do not resolve  — example.com: EAI_AGAIN
  ok   no NET_ADMIN or NET_RAW in a session  — EffectiveCaps CAP_CHOWN,CAP_DAC_OVERRIDE,CAP_FOWNER,CAP_FSETID,CAP_KILL,CAP_NET_BIND_SERVICE,CAP_SETFCAP,CAP_SETGID,CAP_SETPCAP,CAP_SETUID,CAP_SYS_CHROOT
+ ok   the egress proxy holds no capability  — EffectiveCaps none; BoundingCaps none
  ok   container root is not this account  — huser 165536
  ok   one person's session cannot reach another's  — 10.89.202.1:8080: ENETUNREACH
- ok   one person's proxy refuses another person's address  — CONNECT 10.89.202.1:443: HTTP/1.1 403 Filtered
+ ok   one person's proxy refuses another person's address  — CONNECT 10.89.202.1:443: HTTP/1.1 403 Forbidden
  ok   probe networks removed
 ```
 
 `HTTP 404` is `api.anthropic.com` answering `GET /`: the TLS session reached
 it through the proxy, which is all the line asks. `huser 165536` is the
 first subordinate uid, so container root is nobody's account on the runner.
+Against Round 1's run, the plain-HTTP line went from `warn` (forwarded by
+tinyproxy) to ` ok `, the capability line is new, and the refusals read
+`403 Forbidden` where tinyproxy said `403 Filtered`; every other line is
+the same. The probe's diagnosis printed person 1's proxy's log, the three
+refusals it made, one line each:
 
-The two `warn` lines are both known gaps, not passes. The plain-HTTP one
-is below. The gateway line measured IPv4 only: over IPv4 the probe
-container has no route to this machine. It also has a link-local IPv6
-address on `eth0`, and the run's diagnosis shows the other end of that
-link: the probe's bridge `podman1`, in rootless podman's own network
-namespace, at `fe80::6872:18ff:fe02:efa5/64`. Whether a session can reach
-anything there over IPv6 was not tried (below, "IPv6").
+```
+agent-egress: 10 sites by CONNECT to 443, 0 by plain HTTP. Accepting connections on 0.0.0.0:3128.
+{"src":"10.89.201.1","host":"example.com","port":443,"kind":"connect","why":"unlisted"}
+{"src":"10.89.201.1","host":"github.com","port":80,"kind":"http","why":"unlisted"}
+{"src":"10.89.201.1","host":"10.89.202.1","port":443,"kind":"connect","why":"ip-literal"}
+```
+
+The one `warn` line is a known gap, not a pass. The gateway line measured
+IPv4 only: over IPv4 the probe container has no route to this machine. It
+also has a link-local IPv6 address on `eth0`, and Round 1's diagnosis
+showed the other end of that link: the probe's bridge, in rootless podman's
+own network namespace, at an `fe80::` address of its own. Whether a session
+can reach anything there over IPv6 was not tried (below, "IPv6").
 
 **What that run does not show.** It is a CI runner, not a box: not Debian
 under systemd, not a box's own podman or AppArmor, and no person. Nobody
