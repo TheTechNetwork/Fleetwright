@@ -177,16 +177,25 @@ import { egg } from './eggs.js';
  * session name. One token, no ambiguity, and nothing about the existing flags
  * changes.
  *
+ * `wordFlags` are the exception, and only for the command that names them:
+ * a flag its usage writes with a word after it, `--image <image>`, takes the
+ * next word as its value, as `--image=<image>` would. Left as a bare flag,
+ * that word was a positional argument, and `/provision macos 60 --image
+ * xcode-27`, the line the sidecar sends, started the newest image instead,
+ * while `/provision macos --image xcode-27` read the image as the minutes and
+ * was refused. A next word that is itself a flag is not taken, so `--image`
+ * at the end of a line, or before another flag, stays a flag with no value.
+ *
  * `dashWords` is for a command whose words may start with ONE dash, which is
  * `/labels -gpu`. Read as a flag, `-gpu` left the command no word at all, so
  * taking a label off from the app listed the labels instead. Two dashes are
  * still a flag there, which is how `/labels --help` keeps meaning help.
  *
  * @param {string} line
- * @param {{ dashWords?: boolean }} [opts]
+ * @param {{ dashWords?: boolean, wordFlags?: Set<string> }} [opts]
  * @returns {{ name: string, args: string[], flags: Set<string>, values: Map<string, string> }}
  */
-export function parse(line, { dashWords = false } = {}) {
+export function parse(line, { dashWords = false, wordFlags = new Set() } = {}) {
   const parts = String(line || '')
     .trim()
     .split(/\s+/)
@@ -201,7 +210,9 @@ export function parse(line, { dashWords = false } = {}) {
   const flags = new Set();
   /** @type {Map<string, string>} */
   const values = new Map();
-  for (const part of parts.slice(1)) {
+  const isFlag = (/** @type {string|undefined} */ w) => w !== undefined && /^(?:--|-|—|–)[a-z]/i.test(w);
+  for (let i = 1; i < parts.length; i++) {
+    const part = parts[i];
     // ONE dash is enough, and so is a dash a phone keyboard has helpfully
     // rewritten. Telegram on iOS turns `--` into an em dash as you type it, so
     // `/update --restart` arrives as `/update —restart` and used to be read as
@@ -219,8 +230,11 @@ export function parse(line, { dashWords = false } = {}) {
       continue;
     }
     const flag = /^(?:--|-|—|–)([a-z][\w-]*)$/i.exec(part);
-    if (flag && !(dashWords && /^-[^-]/.test(part))) flags.add(flag[1].toLowerCase());
-    else args.push(part);
+    if (flag && !(dashWords && /^-[^-]/.test(part))) {
+      const named = flag[1].toLowerCase();
+      if (wordFlags.has(named) && i + 1 < parts.length && !isFlag(parts[i + 1])) values.set(named, parts[++i]);
+      else flags.add(named);
+    } else args.push(part);
   }
   return { name, args, flags, values };
 }
@@ -938,7 +952,9 @@ function addressNote(cfg, channel) {
  *
  * `usage` is also the contract a line is held to before anything runs
  * (refusal, below): every `--flag` it names is one the command takes, and a
- * usage that names no word means the command takes none. `unlisted` is a flag
+ * usage that names no word means the command takes none. A flag it writes
+ * with a word after it (`--image <image>`) takes that word as its value, in
+ * either spelling (parse()'s `wordFlags`). `unlisted` is a flag
  * the command takes that is not offered to a person, because a button or the
  * sidecar sends it. `dashWords` is parse()'s option of that name.
  * `secretWords` is a command whose words can be a credential (a token, a
@@ -2232,12 +2248,12 @@ export const COMMANDS = {
       + 'enrols itself as an ephemeral host for the minutes you name and is destroyed when the job ends. It is '
       + 'dispatched with YOUR GitHub connection on this box \u2014 so it can only start a workflow you could have '
       + 'started yourself, and the runner belongs to you. See docs/runner-central.md.',
-    run: async (ctx, all) => {
-      // `--image` anywhere after the platform, so the minutes stay optional
-      // and positional as they always were.
-      const at = all.indexOf('--image');
-      const image = at === -1 ? null : (all[at + 1] ?? '');
-      const args = at === -1 ? all : [...all.slice(0, at), ...all.slice(at + 2)];
+    run: async (ctx, args, flags, values) => {
+      // `--image <image>` anywhere after the platform, so the minutes stay
+      // optional and positional as they always were. parse() takes the word
+      // after it as the value, because the usage above writes one there;
+      // `--image` with nothing after it is a flag with none.
+      const image = values?.get('image') ?? (flags?.has('image') ? '' : null);
       const platform = (args[0] || '').toLowerCase();
       if (!Object.hasOwn(RUNNER_WORKFLOWS, platform)) {
         return {
@@ -3047,10 +3063,10 @@ export const COMMANDS = {
       'What the operating system has waiting, and — if it has been turned on — ' +
       'apply it. Separate from /update, which is this app rather than the box. ' +
       '--held <plan id> upgrades the packages --apply leaves, by the plan /updates showed, and only while it is still that plan.',
-    run: (ctx, args, flags, values) => {
+    run: (ctx, _args, flags, values) => {
       // THE PACKAGES APPLY LEAVES, by the plan a person was shown. Typed as
       // `--held <id>` (what the sidecar builds) or `--held=<id>`.
-      const heldId = values?.get('held') ?? (flags.has('held') ? args[0] : undefined);
+      const heldId = values?.get('held');
       if (flags.has('held') || values?.has('held')) {
         // ONE REQUEST IS ONE PLAN SOMEBODY AGREED TO. With --apply as well it
         // would be two upgrades, one of which nobody was shown.
@@ -3236,17 +3252,27 @@ function flagsOf(def) {
 }
 
 /**
- * How many words a line may carry for this command: any number when its usage
- * names a word, and otherwise one for each flag present that takes the word
- * after it (`--held <plan id>`), which parse() leaves among the words.
- *
- * @param {{ usage: string }} def @param {Set<string>} flags
+ * The flags a command's usage writes with a word after them (`--image
+ * <image>`, `--held <plan id>`), which parse() reads as taking that word.
+ * @param {{ usage: string }} def
  */
-function wordsAllowed(def, flags) {
-  const afterName = def.usage.replace(/^\/\S+/, '');
-  const wordFlags = [...afterName.matchAll(/--([a-z][\w-]*)\s+<[^>]*>/g)].map((m) => m[1]);
-  const rest = afterName.replace(/--[a-z][\w-]*(?:=\S*|\s+<[^>]*>)?/g, '').replace(/[[\]|\s]/g, '');
-  return rest ? Infinity : wordFlags.filter((f) => flags.has(f)).length;
+function wordFlagsOf(def) {
+  return new Set([...def.usage.matchAll(/--([a-z][\w-]*)\s+<[^>]*>/g)].map((m) => m[1]));
+}
+
+/**
+ * How many words a line may carry for this command: any number when its usage
+ * names a word, and otherwise none. A flag's own word is not one of them:
+ * parse() has already made it the flag's value.
+ *
+ * @param {{ usage: string }} def
+ */
+function wordsAllowed(def) {
+  const rest = def.usage
+    .replace(/^\/\S+/, '')
+    .replace(/--[a-z][\w-]*(?:=\S*|\s+<[^>]*>)?/g, '')
+    .replace(/[[\]|\s]/g, '');
+  return rest ? Infinity : 0;
 }
 
 /**
@@ -3278,7 +3304,7 @@ export function refusal(typed, def, { args, flags, values }) {
   const empty = args.flatMap((w) => /^--([a-z][\w-]*)=$/.exec(w)?.[1] ?? []);
   const words = args.filter((w) => !/^--[a-z][\w-]*=$/.test(w));
   const unknown = [...new Set([...flags, ...values.keys(), ...empty])].filter((f) => !takes.has(f)).map((f) => `--${f}`);
-  const extra = words.slice(wordsAllowed(def, flags)).map((w) => `\u201c${w}\u201d`);
+  const extra = words.slice(wordsAllowed(def)).map((w) => `\u201c${w}\u201d`);
   const not = [...unknown, ...extra];
   if (!not.length) return null;
   const list = def.secretWords ? 'one of the words it was given' : not.length === 1 ? not[0] : `${not.slice(0, -1).join(', ')} or ${not.at(-1)}`;
@@ -3297,7 +3323,7 @@ export function checkLine(line) {
   const canonical = LOOKUP[first.name] ?? null;
   if (!canonical) return { canonical, refused: null, parsed: first };
   const def = COMMANDS[canonical];
-  const parsed = def.dashWords ? parse(line, { dashWords: true }) : first;
+  const parsed = parse(line, { dashWords: def.dashWords === true, wordFlags: wordFlagsOf(def) });
   return { canonical, refused: refusal(first.name, def, parsed), parsed };
 }
 
