@@ -973,6 +973,8 @@ test('sites a phone allowed reach the lists by scope and kind, each change is a 
   const s = stubPodman(t);
   const cfg = s.cfg();
   const lines = (/** @type {string} */ who, /** @type {string} */ list) => readFileSync(path.join(cfg.stateDir, 'egress', ownerTag(who), 'lists', list), 'utf8').split('\n').filter(Boolean);
+  /** Whether a person's list holds a site, whole: a line each, never a substring. @param {string} who @param {string} list @param {string} site */
+  const onList = (who, list, site) => new Set(lines(who, list)).has(site);
   for (const who of ['eli@example.com', 'sam@example.com']) assert.equal((await ensureEgress(cfg, `fleet:${who}`)).ok, true);
   const asks = [
     { site: 'pypi.org', kind: 'https', scope: 'machine', email: 'eli@example.com' },
@@ -982,9 +984,9 @@ test('sites a phone allowed reach the lists by scope and kind, each change is a 
   for (const a of asks) assert.equal((await changeAllowed(cfg, { ...a, op: 'add' })).ok, true);
   const before = s.calls().length;
   for (const who of ['eli@example.com', 'sam@example.com']) assert.equal((await ensureEgress(cfg, `fleet:${who}`)).ok, true);
-  assert.ok(lines('eli@example.com', 'allow.list').includes('pypi.org') && lines('sam@example.com', 'allow.list').includes('pypi.org'), 'everybody’s is on every list');
-  assert.ok(lines('eli@example.com', 'allow.list').includes('eli-only.example.com'));
-  assert.ok(!lines('sam@example.com', 'allow.list').includes('eli-only.example.com'), 'a person’s own is on nobody else’s');
+  assert.ok(onList('eli@example.com', 'allow.list', 'pypi.org') && onList('sam@example.com', 'allow.list', 'pypi.org'), 'everybody’s is on every list');
+  assert.ok(onList('eli@example.com', 'allow.list', 'eli-only.example.com'));
+  assert.ok(!onList('sam@example.com', 'allow.list', 'eli-only.example.com'), 'a person’s own is on nobody else’s');
   assert.deepEqual(lines('eli@example.com', 'http.list'), ['deb.debian.org']);
   assert.deepEqual(lines('sam@example.com', 'http.list'), []);
   const changed = s.calls().slice(before);
@@ -995,6 +997,6 @@ test('sites a phone allowed reach the lists by scope and kind, each change is a 
   // the list held (engine-signin.js) does not put it back.
   assert.equal((await changeAllowed(cfg, { ...asks[1], op: 'remove' })).ok, true);
   assert.equal((await ensureEgress(cfg, 'eli@example.com', { hosts: [], keep: true })).ok, true);
-  assert.ok(!lines('eli@example.com', 'allow.list').includes('eli-only.example.com'), lines('eli@example.com', 'allow.list').join(' '));
-  assert.ok(lines('eli@example.com', 'allow.list').includes('pypi.org'));
+  assert.ok(!onList('eli@example.com', 'allow.list', 'eli-only.example.com'), lines('eli@example.com', 'allow.list').join(' '));
+  assert.ok(onList('eli@example.com', 'allow.list', 'pypi.org'));
 });
