@@ -1,0 +1,24 @@
+
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   /tmp/claude-dialogs-run-Xq3fT9/trusted
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Moving to a new directory:
+   /tmp/claude-dialogs-run-Xq3fT9/elsewhere
+   This session hasn't worked here before. Is this a directory you created or
+   one you trust?
+   Claude Code'll be able to read, edit, and execute files here.
+   Security guide
+   ❯ No, stay put
+     Yes, move here
+   enter to confirm · esc to cancel
