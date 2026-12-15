@@ -45,6 +45,13 @@ when that version is cut.
   against this release and its Developer ID signature. A Mac installed with
   the warning heals by running the line again with `-s -- --repair` after
   `/bin/sh`, which the warning now says.
+- **`fleetwright doctor` on a machine the fleet's vaults serve fails only when
+  no session can run there.** Its line for a Claude account says how many
+  people's vaults give the machine a login and whose, and before anybody has,
+  it names the steps in the app and who has approved the machine so far. It no
+  longer asks for `FLEETWRIGHT_OPERATOR` there: that variable is only for
+  sessions started from the machine's own command line, and is now a note under
+  the line once such a session could run.
 - **An answer button answers only a notification your phone can check as your
   fleet's.** Anything holding our push credentials, the push relay first among
   them, could send a phone a notification with answer buttons on it, and a
