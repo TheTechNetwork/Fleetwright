@@ -173,6 +173,13 @@
       "dependencyDashboardApproval": true
     },
     {
+      "description": "Claude Code is held at 2.1.337, the last release scripts/claude-dialog-check.mjs can read. From 2.1.339 the binary carries its JavaScript as bytecode only, with no source text beside it, so the check finds nothing to read and fails every bump with \"the binary says it is an unknown version\" (#2046). A bump past here would be a release whose dialogs nobody has checked. The pull request that rebuilds the check to run the real CLI in a terminal lifts this.",
+      "matchPackageNames": [
+        "@anthropic-ai/claude-code"
+      ],
+      "allowedVersions": "<=2.1.337"
+    },
+    {
       "description": "The guest agent's pull request needs its file pinned (the custom manager above says why), so it says what does that.",
       "matchPackageNames": [
         "xen-project/xen-guest-agent"
