@@ -46,6 +46,7 @@ export function restartCommand(platform = process.platform) {
 
 /**
  * @param {object} o
+ * @param {boolean} [o.startsNext]   the caller starts (or restarts) the sidecar right after this
  * @param {boolean} o.unitInstalled  is there a unit file (or, on a Mac, a plist) for this on this box
  * @param {string}  o.state          `systemctl is-active` output, trimmed; on a Mac, `active` when launchd says running
  * @param {boolean} o.tty            can we ask a question and get an answer
@@ -53,9 +54,17 @@ export function restartCommand(platform = process.platform) {
  * @param {number}  o.maxBackoffMs   the transport's reconnect ceiling
  * @param {string}  [o.platform]     process.platform, for which command starts it
  * @param {boolean} [o.joined]       this enrolment joined another fleet (left-fleet.js joiningAnother)
- * @returns {{ kind: 'connects-itself'|'no-service'|'offer-start'|'tell-start'|'tell-restart', text: string }}
+ * @returns {{ kind: 'caller-starts'|'connects-itself'|'no-service'|'offer-start'|'tell-start'|'tell-restart', text: string }}
  */
-export function enrolNextStep({ unitInstalled, state, tty, quiet, maxBackoffMs, platform = process.platform, joined = false }) {
+export function enrolNextStep({ startsNext = false, unitInstalled, state, tty, quiet, maxBackoffMs, platform = process.platform, joined = false }) {
+  // THE INSTALLER STARTS IT NEXT, so there is nothing to tell anybody. A Mac
+  // installed from the phone's line printed "The sidecar is not running" and
+  // the command that starts it, and a moment later "fleetwright-sidecar
+  // running": the installer enrols before it starts the sidecar (install.sh,
+  // "Enrol BEFORE starting the sidecar"), so the sidecar is always stopped
+  // here, and its own next line says whether it came up. Linux the same.
+  if (startsNext) return { kind: 'caller-starts', text: '' };
+
   // Not an installed box at all — a checkout, a container, a Mac. `systemctl
   // is-active` answers "inactive" for a unit it has never heard of (exit 4), so
   // the state alone cannot tell these apart, and naming a unit that does not
