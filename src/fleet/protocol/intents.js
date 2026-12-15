@@ -670,8 +670,19 @@ export const PVESETUP_STEPS = Object.freeze([
 // Also at 29, and not a verb: the grant an admin signs to let the operator
 // look at, or fix, this fleet for a while (operator-grant.js). The phone
 // signs it and the coordinator keeps it; no box ever sees one.
+//
+// v30, 15 Dec 2026: WHICH SITES A MACHINE'S SESSIONS REACHED (docs/egress.md,
+// "What is recorded"). A box whose sessions go through its proxy, limited
+// (`allowlist`) or watched (`observe`, built at 30), writes down each site a
+// person's sessions asked for, and reports it in health as `egressSeen`
+// (egress.js seenShape). A hostname is metadata a session can leak a secret
+// through, so the box sends it only to a coordinator that has shown it speaks
+// 30, which shows each person their own sessions' sites and nobody else's
+// but to whoever administers the box, keeps it in memory only, and leaves it
+// out of the operator's view; and the coordinator keeps it only from a box
+// that speaks 30. No verb or parameter changes.
 /** @type {number} */
-export const PROTOCOL_VERSION = 29;
+export const PROTOCOL_VERSION = 30;
 
 /** The first protocol whose boxes check a signature or a grant made for their fleet, and are told it. */
 export const FLEET_PROTOCOL = 27;
