@@ -85,12 +85,26 @@ jobs:
           # halfway through a Gradle task.
           packages: 'platform-tools platforms;android-37.1 build-tools;37.0.0'
       - uses: gradle/actions/setup-gradle@v6.5.0
+      # THE ANDROID ROBOLECTRIC RUNS THE SCREEN TESTS ON, kept between runs.
+      # Robolectric fetches it from Maven Central the first time a test needs
+      # it, into ~/.m2 where setup-gradle's cache does not reach, and it is a
+      # quarter of a gigabyte: Central answers a shared address that asks for
+      # it often with 429 (it did, to the machine these tests were written
+      # on). Keyed on the build file, which names Robolectric's version and
+      # so which Android it fetches.
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('apps/android/app/build.gradle.kts') }}
+          restore-keys: robolectric-
 
       # THE UNIT TESTS, BEFORE THE BUILD, because a compile failure in a test
       # is cheaper to read on its own than buried after an APK.
       #
-      # Plain JVM — no emulator, no device. Everything asserted here is a pure
-      # function, so this costs seconds on the runner already set up above.
+      # Plain JVM — no emulator, no device. Most of what is asserted here is a
+      # pure function; the screen tests (EgressAllowScreenTest and
+      # EgressBlockedTapTest) draw the app's own composables under
+      # Robolectric, on the same JVM, in about a minute more.
       #
       # It is not a no-op gate added in advance of tests existing: it runs
       # ReassuranceParityTest, which drives this app's reassurance rule against

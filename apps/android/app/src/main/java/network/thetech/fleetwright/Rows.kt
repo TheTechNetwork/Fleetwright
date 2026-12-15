@@ -75,6 +75,11 @@ import androidx.compose.ui.unit.dp
  * @param onOpen what a tap does: open the thing's page.
  * @param monospacedName true for a name that is an identifier (a host id).
  * @param spoken what TalkBack reads, when name, state and rest is not right.
+ * @param wraps true for a name that is the thing's identity and has to be read
+ *   whole, a site's: the name and line two take the lines they need rather
+ *   than ending in an ellipsis. `objects.githubusercontent.com` at the largest
+ *   font size was `objects.githu…`, which every host under that name also is.
+ *   The same as iOS (Rows.swift).
  */
 @Composable
 fun ListRow(
@@ -87,7 +92,10 @@ fun ListRow(
     modifier: Modifier = Modifier,
     monospacedName: Boolean = false,
     spoken: String? = null,
+    wraps: Boolean = false,
 ) {
+    val lines = if (wraps) Int.MAX_VALUE else 1
+    val cut = if (wraps) TextOverflow.Clip else TextOverflow.Ellipsis
     val label = spoken ?: listOf(name, state, rest).filter { it.isNotBlank() }.joinToString(", ")
     Row(
         modifier
@@ -120,8 +128,8 @@ fun ListRow(
                 style = Design.Style.bodyStrong,
                 fontFamily = if (monospacedName) FontFamily.Monospace else null,
                 color = Design.Palette.ink.now,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = lines,
+                overflow = cut,
             )
             Row {
                 // The words crossfade into the next ones.
@@ -138,8 +146,8 @@ fun ListRow(
                         Modifier.weight(1f, fill = false),
                         style = Design.Style.micro,
                         color = Design.Palette.inkDim.now,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        maxLines = lines,
+                        overflow = cut,
                     )
                 }
             }
