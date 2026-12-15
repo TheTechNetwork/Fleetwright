@@ -6001,24 +6001,6 @@ const OPENAPI = JSON.stringify({
       }
     },
     "/api/vm-standby": {
-      "get": {
-        "tags": [
-          "identity"
-        ],
-        "summary": "Machines you keep ready on your hypervisor",
-        "description": "What you keep ready and how many are: `vmStandby` is `{ template, count, network, ready, starting }`, or null when you keep none. See docs/hypervisors.md, \u201cMachines kept ready\u201d.",
-        "responses": {
-          "200": {
-            "description": "`vmStandby`"
-          },
-          "401": {
-            "description": "no credential"
-          },
-          "403": {
-            "description": "not signed in as a person"
-          }
-        }
-      },
       "put": {
         "tags": [
           "identity"
