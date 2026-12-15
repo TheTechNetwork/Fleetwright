@@ -66,3 +66,21 @@ test('on a Mac the command that starts it is launchd’s, never systemctl, and s
   assert.doesNotMatch(r.text, /systemctl|restart|kickstart -k/);
   assert.match(enrolNextStep({ ...base, tty: false, platform: 'linux' }).text, /sudo systemctl start fleetwright-sidecar/);
 });
+
+test('the installer that starts the sidecar next is told to do nothing by hand', () => {
+  // A Mac installed from the phone's line printed "The sidecar is not
+  // running.  sudo /bin/launchctl bootstrap …" and, a moment later,
+  // "ok   fleetwright-sidecar running": the installer enrols before it starts
+  // the sidecar, so the sidecar is always stopped here on that path, and the
+  // installer's next line is the one that says whether it came up.
+  for (const platform of ['darwin', 'linux']) {
+    for (const state of ['inactive', 'failed', 'active']) {
+      for (const joined of [false, true]) {
+        const r = enrolNextStep({ ...base, quiet: true, tty: false, platform, state, joined, startsNext: true });
+        assert.deepEqual(r, { kind: 'caller-starts', text: '' }, `${platform} ${state} joined=${joined}`);
+      }
+    }
+  }
+  // Any other quiet run, which starts nothing, still names the command.
+  assert.equal(enrolNextStep({ ...base, quiet: true, tty: false, platform: 'darwin' }).kind, 'tell-start');
+});

@@ -287,44 +287,58 @@ test('doctor sees the fixture\'s tools, never the machine\'s', async (t) => {
   assert.match(out, /drill@example\.com \(max\)/, out.slice(0, 900));
 });
 
-test('a vault box with no Claude login names the app’s steps first, and the command line second', async (t) => {
-  // THE ROW A REAL BOX PRINTED: "FAIL ... 0 from the fleet’s vaults; this
-  // command line runs as nobody: FLEETWRIGHT_OPERATOR is not set ...". Its
-  // owner read that as a step on the box. What the box needed was done on a
-  // phone: keep a Claude login under You › Credentials, then approve this
-  // machine under Machines (docs/first-session.md, "this is the step people
-  // miss"). FLEETWRIGHT_OPERATOR is about the box's own command line and
-  // nothing the fleet starts here.
+test('a vault box says whose vaults serve it, fails only when nobody’s can, and keeps the command line to a note', async (t) => {
+  // THE ROWS TWO REAL BOXES PRINTED, as root on one and by the admin on a
+  // Mac that had not been approved yet:
+  //
+  //   FAIL  a Claude account to run sessions as  — 0 from the fleet’s vaults;
+  //         this command line runs as nobody: FLEETWRIGHT_OPERATOR is not set …
+  //   … nobody’s vault gives this box anything yet — approve this box from the
+  //         app …, and set FLEETWRIGHT_OPERATOR to your fleet address
+  //
+  // One row answered two questions: can anybody's session run here, and whom
+  // does this command line run as. The second is a note, and only once a
+  // session from the command line could run at all; before approval the
+  // steps are the app's, and FLEETWRIGHT_OPERATOR is a variable nobody needs.
   const b = await box();
   t.after(() => b.close());
-  // A vault box one person approved, whose vault holds no Claude login:
-  // exactly the state on that box.
   const vault = path.join(b.state, 'vault');
   mkdirSync(vault, { recursive: true });
   writeFileSync(path.join(vault, '.vault-box'), '');
-  writeFileSync(path.join(vault, 'ann@example.com.json'), '{}');
   // The sidecar's key, where its config says it is. The fingerprint is the
   // one `fleetwright-sidecar identity` and the installer print for it, and
   // the one the phones show as this machine's Key.
   const key = path.join(b.work, 'host-key.json');
   writeFileSync(key, JSON.stringify({ publicJwk: { kty: 'EC', crv: 'P-256', x: 'NQMYlrFTKIDdCIi9DgcXmBzFHjJiHK-Wbr3r34eWxdY', y: 'pAktOfK9PRCcyioTjUfGj6foLPHfGrchNPJXKwteV-A' } }));
   const env = { FLEETWRIGHT_SIDECAR_ENV: path.join(b.work, 'no-sidecar.env'), FLEETWRIGHT_HOST_KEY: key, FLEETWRIGHT_OPERATOR: '' };
-  const row = (out) => out.split('\n').find((l) => l.includes('a Claude account to run sessions as')) || out;
+  const rows = async (/** @type {Record<string, string>} */ more = {}) => {
+    const { out } = await doctor(b, [], { ...env, ...more });
+    return { out, row: out.split('\n').find((l) => l.includes('a Claude account to run sessions as')) || out, notes: out.split('\n').filter((l) => l.startsWith('note ')) };
+  };
+  const remedy = 'nobody’s vault gives this machine a Claude login, so the coordinator will place no session here. In the app: You › Credentials, keep your Claude login; then Machines › this machine › Approve, once its Key reads 66d11fd9a4167378.';
 
-  const none = row((await doctor(b, [], env)).out);
-  assert.match(none, /^FAIL {2}a Claude account to run sessions as {2}— nobody’s vault gives this machine a Claude login/, none);
-  assert.match(none, /In the app: You › Credentials, keep your Claude login; then Machines › this machine › Approve, once its Key reads 66d11fd9a4167378\./, none);
-  // The command line second, and said to be only about the command line.
-  const app = none.indexOf('You › Credentials');
-  const local = none.indexOf('For sessions started from this box’s own command line, and only those: FLEETWRIGHT_OPERATOR is not set');
-  assert.ok(app > 0 && local > app, none);
+  // Not approved by anybody: the app's steps, and nothing about the box's environment.
+  const before = await rows();
+  assert.equal(before.row, `FAIL  a Claude account to run sessions as  — ${remedy}`, before.out);
+  assert.doesNotMatch(before.out, /FLEETWRIGHT_OPERATOR/, before.out);
+  assert.deepEqual(before.notes, []);
 
-  // ONE LOGIN AND IT IS OK, and the command line's clause is a fact, not a
-  // second verdict: no steps to take in the app, nothing that reads as wrong.
+  // Approved, with no Claude login in that vault: who approved it, and still the app's steps.
+  writeFileSync(path.join(vault, 'ann@example.com.json'), '{}');
+  const approved = await rows();
+  assert.equal(approved.row, `FAIL  a Claude account to run sessions as  — ${remedy} ann@example.com has approved it, with no Claude login in that vault.`, approved.out);
+  assert.doesNotMatch(approved.out, /FLEETWRIGHT_OPERATOR/, approved.out);
+
+  // A login: ok, with whose, and the command line is a note that names the variable.
   writeFileSync(path.join(vault, 'ann@example.com.claude'), 'token');
-  const one = row((await doctor(b, [], env)).out);
-  assert.match(one, /^ ok {3}a Claude account to run sessions as {2}— 1 person’s vault gives this machine a Claude login, and a session runs as whoever starts it\. For sessions started from this box’s own command line, and only those: FLEETWRIGHT_OPERATOR is not set/, one);
-  assert.doesNotMatch(one, /You › Credentials|runs as nobody/, one);
+  const served = await rows();
+  assert.equal(served.row, ' ok   a Claude account to run sessions as  — 1 person’s vault gives this machine a Claude login (ann@example.com), and a session from the app runs as whoever starts it', served.out);
+  assert.equal(served.notes.length, 1, served.out);
+  assert.match(served.notes[0], /^note {2}sessions started from this command line run as nobody: FLEETWRIGHT_OPERATOR is not set.*\. Sessions from the app do not need it\.$/, served.out);
+
+  // Named: a fact, not a step.
+  const named = await rows({ FLEETWRIGHT_OPERATOR: 'ann@example.com' });
+  assert.deepEqual(named.notes, ['note  sessions started from this command line run as ann@example.com (FLEETWRIGHT_OPERATOR)'], named.out);
 });
 
 test('a unit systemd has given up on is reported, and repaired in the right order', async (t) => {

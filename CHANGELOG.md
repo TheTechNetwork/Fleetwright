@@ -19,6 +19,39 @@ them, and in the first 4,000 of Next.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **`fleetwright <command> --help` says what the command does, and does
+  nothing else.** `fleetwright update ?` and `fleetwright update --help` were
+  read as `fleetwright update`, and on a box with a release waiting they
+  installed it. Now `--help`, `-h` or `?` after any command prints what it
+  takes, and a flag or a word the command does not take is refused with the
+  same, with nothing changed. A label taken off a machine from the app now
+  comes off: its `-gpu` was read as a flag, and the app was shown the list.
+- **`fleetwright update --restart` after an update says what it does with the
+  release already there.** It reads "main-1517 is already on disk, so nothing
+  was downloaded again; this restarts onto it from main-1507". A hub from before
+  #2127 downloaded and installed the same release a second time and said
+  "Installed" again.
+- **The installer no longer says to start the sidecar a moment before it
+  starts it.** Joining with the line printed "The sidecar is not running" and
+  the command to start it, then "fleetwright-sidecar running". On the run that
+  starts the services it says nothing there; a run that starts nothing still
+  names the command.
+- **A Mac whose only node is its own account's is offered Node from
+  nodejs.org, for root to run.** The line installed Homebrew's node as the
+  administrator, then warned that root was running a node that account could
+  replace, and the root half of every update from the app refused to run. Run
+  from a Terminal, it now asks "Install Node 26.15.0 from nodejs.org for root
+  to run?", and on yes installs Node's own package after checking its SHA-256
+  against this release and its Developer ID signature. A Mac installed with
+  the warning heals by running the line again with `-s -- --repair` after
+  `/bin/sh`, which the warning now says.
+- **`fleetwright doctor` on a machine the fleet's vaults serve fails only when
+  no session can run there.** Its line for a Claude account says how many
+  people's vaults give the machine a login and whose, and before anybody has,
+  it names the steps in the app and who has approved the machine so far. It no
+  longer asks for `FLEETWRIGHT_OPERATOR` there: that variable is only for
+  sessions started from the machine's own command line, and is now a note under
+  the line once such a session could run.
 - **An answer button answers only a notification your phone can check as your
   fleet's.** Anything holding our push credentials, the push relay first among
   them, could send a phone a notification with answer buttons on it, and a
