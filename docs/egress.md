@@ -74,7 +74,9 @@ and port all go through, and each is written down with why a list would have
 refused it (below, "What is recorded"). Every refusal that is not the list's
 stays: a name, or an address, that is loopback, link-local
 (`169.254.169.254`, the cloud's metadata address among them), unspecified,
-multicast, podman's network or any person's egress subnet; a request it
+multicast, podman's network or any person's egress subnet, and the
+machine's own network unless its switch is on (below, [The machine's own
+network](#the-machines-own-network)); a request it
 cannot read, a chunked body, headers too large or too slow; a client
 outside the private ranges or one too many; and one plain request per
 connection. So a watched session reaches less than an open one, never more.
@@ -279,8 +281,11 @@ modes").
   podman's default network, `10.88.0.0/16`, where the proxy itself sits;
   and every person's egress subnet, counted up from
   `FLEETWRIGHT_SANDBOX_EGRESS_SUBNET` (`10.89.201.0` to `10.90.8.255` by
-  default). Other private addresses are allowed, so a registry on the LAN
-  can be listed. The tunnel goes to the address that was checked, never a
+  default). And, since protocol 33, the machine's own network: its private
+  ranges, carrier-grade NAT and Tailscale addresses and IPv6 unique local
+  addresses, unless whoever runs the machine turned *Sessions may reach this
+  network* on (below, [The machine's own network](#the-machines-own-network)).
+  Before 33 those were let through, for a registry on the LAN. The tunnel goes to the address that was checked, never a
   second lookup, so a name that answers one address to the check and
   another to the connection reaches only what was checked.
 - **Answered `200 Connection established`, and bytes both ways** until
@@ -802,8 +807,10 @@ whether the box's sessions have an IPv6 address off loopback (above,
 The words are the same on both phones, held equal by
 `test/egress-in-apps.test.js`, and live in `Egress.swift` and `Egress.kt`.
 A machine's limit is set in its own configuration, so the phones only say
-it. The one control is Allow, on a site's page, for a site a list does not
-hold (protocol 31, [below](#allowing-a-site-from-the-phone)).
+it. The two controls are Allow, on a site's page, for a site a list does not
+hold (protocol 31, [below](#allowing-a-site-from-the-phone)), and the
+machine's own network switch, for whoever runs the machine (protocol 33,
+[below](#the-machines-own-network)).
 
 **A machine's page** has a section, *Internet for sessions*, after the
 session image: a row of one or two words, and a sentence under it.
@@ -856,6 +863,19 @@ it to `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` (or `_ALLOW_HTTP`) in
 `/etc/fleetwright.env` on the machine and restart fleetwright. A session's
 page has one quiet line, "Sites reached: 4 · 1 blocked", which opens the
 same list for that session alone.
+
+**The machine's own network** (protocol 33), in *Internet for sessions*
+after *Sites reached*, only on a machine that reports `egressLan` and limits
+or watches: *Sessions may reach this network*, as a switch for whoever runs
+the machine (and is pinned, where it pins its admins) and as *On* or *Off*
+for anybody else, with one line under it that says what that means. Turning
+it on asks first, *Let sessions reach this network?*, in a sentence that names
+what it opens (the router, other computers, anything with a private or
+Tailscale address, and a site allowed by name that leads there); turning it
+off asks too, and says an open connection is closed. A site refused for it
+says so on its row (*Blocked · on this machine’s own network*) and on its page,
+and is offered no Allow, since allowing it again would change nothing
+([below](#the-machines-own-network)).
 
 The phones also carry the sentences for `docker`, which no machine sends
 yet, so they are ready when one does.
@@ -992,8 +1012,8 @@ clock of its own), its push naming the site only sealed to a phone with a
 push key; and a name allowed that leads to loopback, link-local, podman's
 own network or another person's session refused with that word. The names
 are under `allow-smoke.invalid`, resolved for the run's own containers
-alone through a base hosts file of its own; the private ranges the proxy
-lets through on purpose are not asked for.
+alone through a base hosts file of its own. Since protocol 33 it also asks
+for the machine's own network (lines 7a to 7e, [below](#what-is-measured-of-it)).
 
 ### Not built
 
@@ -1014,6 +1034,170 @@ signed request, and the push already travels sealed. `egressallow` itself
 names a site in its parameters, which the coordinator relays; sealing a
 request's parameters to the box is a change to what a phone signs, and is
 for that round to decide.
+
+## The machine's own network
+
+Protocol 33. **A proxied connection to the machine's own network is refused
+unless whoever runs the machine says otherwise.** Before it, the proxy let
+the private ranges through on purpose, so a registry on the LAN could be
+listed; and that made every name a person allowed from a phone a way to
+whatever address it answered. A session could ask its person to allow
+`registry.example.com`, which answers `192.168.1.1`, and the phone would
+show only the name. The owner's decision: refuse the LAN by default, with one
+switch a machine.
+
+### What counts
+
+Refused as `lan`, after the name is looked up and by the same check that
+holds against DNS rebinding (the tunnel goes to the address that was
+checked), every address in:
+
+| Range | Why it is the machine's own network |
+|---|---|
+| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` | RFC 1918: a home or office network |
+| `100.64.0.0/10` | Shared address space (RFC 6598), never routed on the internet, so no public site is there. On a box it is the carrier's network or, far more often, Tailscale's, whose every machine (a person's laptop, their NAS, a subnet router into the rest of their LAN) is there |
+| `fc00::/7` | IPv6 unique local addresses (RFC 4193), IPv6's RFC 1918 |
+| `fec0::/10` | IPv6 site-local, deprecated (RFC 3879), the same thing before ULA; cheap to name |
+| `64:ff9b:1::/48` | Local-use NAT64 (RFC 8215), which exists to reach the site's own IPv4 networks |
+
+An IPv4 address written as IPv6 counts as itself, for these and for every
+word the proxy already refused: the mapped form `::ffff:a.b.c.d`, and the IPv4
+inside the well-known NAT64 prefix `64:ff9b::/96`, which a NAT64 gateway on
+the box's network would carry there (`64:ff9b::c0a8:101` is `192.168.1.1`,
+`64:ff9b::7f00:1` is loopback). Not counted: `198.18.0.0/15`, which proxies of
+the Clash family hand out as fake addresses for every name, so refusing it
+would refuse every site on a box behind one; the rest of the special-purpose
+space, where no LAN lives; 6to4 (`2002::/16`), whose relays carry an embedded
+private address nowhere; and the IPv4-compatible form `::a.b.c.d`, deprecated
+and routed by nothing the proxy runs on.
+
+The proxy's other words win over `lan` (an address that is also podman's
+network or an egress subnet is still said as that), and the switch never
+lets one of them through. **Under observe the rule stays**, as loopback's
+does: it is an address's refusal, not a list's, and a watched session
+reaches less than an open one, never more.
+
+What the session is told, and what the proxy prints:
+
+```
+lan.example.com has an address on this machine's own network, which its sessions may not reach unless whoever runs the machine allows it.
+{"src":"10.89.201.3","host":"lan.example.com","port":443,"kind":"connect","why":"lan"}
+```
+
+### The switch
+
+*Sessions may reach this network*, off unless it is turned on. It is one
+switch a machine, for everybody's sessions there, because the machine's own
+network is the same for all of them. It goes as `egresslan { to: on|off }`,
+a new verb rather than a fifth parameter of `egressallow`, whose four
+required parameters name a site; everything else is `egressallow`'s: signed
+on the phone of whoever runs the machine for that one request, whatever the
+box's mode; never under a delegation (`NEVER_DELEGATED_VERBS`) and never
+through MCP (`APP_ONLY`); and on a box that pins its admins, only from one of
+them (`pinned-admins.js isBoxWide`). The coordinator refuses it with no
+machine named, to a machine before 33 (`host_outdated`), from somebody who
+does not run the machine (`not_admin`) and unsigned (`signature_required`),
+before anything is sent.
+
+The box keeps it in `egress/machine-lan.json` (`0600`, renamed into place;
+none is off) and writes a third file beside every person's lists, `lan`,
+which says `allow` only when it is on. Each person's proxy with a running
+session reads it again on SIGHUP, in place, the same container, its tunnels
+kept; turned off, every tunnel open to such an address is closed and said as
+`lan`. The proxy says `lan` in its start and reload lines, which is how the
+hub knows a proxy has the rule. The probe's own people are refused it
+whatever the switch says. On the box, `/egresslan --to=on|off`.
+
+**What a machine reports**: `egressLan` in health, `true` or `false`, only to
+a coordinator on 33, and only where its sessions go through a proxy. Null is
+cannot tell: a record that cannot be read (the proxies then refuse), or a
+proxy from before this rule still running where its image could not be built
+again, which lets the network through whatever the switch says, so *off*
+would be a claim the box cannot keep. A machine before 33 says nothing, and
+the phones show nothing: it never refused that network.
+
+### Told when it was this, not the list
+
+A site refused for it is a notice like one refused for the list
+([above](#told-when-a-site-is-blocked)), with `why: lan`, sent as
+`siteWhy: lan` beside the site, and named first when a session was refused
+both kinds in the same read. The coordinator says it in its own words, *was
+refused a site on this machine’s own network, which its sessions may not
+reach*, and under the seal *was refused {site}, which is on this machine’s own
+network, and its sessions may not reach it*; `siteWhy` rides sealed with the
+site. A box never sends it to a coordinator before 33, which would say it in
+the list's words, "not on the list", of a site that is. *Sites reached* says
+`lan` on the site's row and page.
+
+### Updating to this release
+
+A box that updates starts refusing its own network, which breaks a session
+that reached a registry or a service on the LAN through a listed name. That
+is made visible, not silent:
+
+- **The hub brings every running person's proxy up to date as it starts**,
+  in the background, so the rule applies at the update rather than at each
+  person's next session. A proxy from the earlier release is replaced (the
+  proxy's image changed), which drops that person's tunnels once; the rest
+  read their lists again.
+- **The refusal names the reason**, in the session's own 403 and the proxy's
+  line (`why: lan`).
+- **The notification and *Sites reached* say it was the machine's own
+  network**, not the list.
+- **The hub's log says it once per person** after it starts, the first time
+  it reads such a refusal: `egress: a session of person <tag> was refused
+  <site>, whose address is on this machine's own network. Sessions here reach
+  that network only once whoever runs the machine turns on "Sessions may
+  reach this network" from their phone (docs/egress.md).`
+
+**Not done: a line at install time about the LAN destinations the proxy saw
+recently.** The record keeps names, never the addresses they answered
+(egress-seen.js), so the box does not know which past sites were on its
+network; looking the names up again at install would be a guess, from the
+host rather than the proxy and at another time. The log line above says it
+when it is true, from the proxy's own refusal.
+
+To turn it on: the machine's page in the app, *Internet for sessions*,
+*Sessions may reach this network*, as whoever runs the machine.
+
+### What is measured of it
+
+Unit tests: `test/egress-proxy.test.js` (every range, the mapped and NAT64
+forms, the switch on a reload in both modes, a tunnel closed when it turns
+off), `test/egress.test.js` (the third file, a reload in place, a proxy from
+before the rule said as cannot tell and not replaced at every start),
+`test/egress-allow.test.js` (the record, `/egresslan`, the sidecar's rule
+whatever the mode, pinned admins, what health carries and to whom),
+`test/egress-seen.test.js` (the notice), `test/egress-coordinator.test.js`
+(the coordinator's gate, no delegation, the words of the push).
+
+On real Podman, `scripts/egress-allow-smoke.mjs` (CI's `sandbox.yml`, after
+the probe) makes a podman network of its own on a private subnet outside
+every egress subnet and podman's own, `192.168.237.0/24` first, and starts a
+listener of the session image on it, which says a line of the run's own when
+a connection opens. The proxy reaches it the way it reaches the internet, out
+of podman's network through the host's routing between the two bridges,
+which is the path a box's LAN is reached by; the run never touches the
+host's own network. `lan.allow-smoke.invalid` resolves to it in the run's
+containers alone. Run here on root podman 4.9.3:
+
+```
+ ok   7a. a name allowed from the phone that leads to this machine’s own network is refused, as that, while the switch is off
+ ok   7b. delegated, unsigned, unchecked or unpinned, turning it on changes nothing
+ ok   7c. turned on by the pinned admin, signed, the same proxy lets the running session reach the listener
+ ok   7d. turned off, the tunnel open to the listener is closed and said as lan, and the rest kept
+ ok   7e. a site refused for this machine’s own network is said to its person as that, never as the list
+```
+
+Broken on purpose, each turns its own lines red: a proxy that never adds the
+network to what it refuses (7a, 7b, 7d); a sidecar that takes `egresslan` on
+any verdict (7b, and 7c, which then finds it already on); a reload that never
+closes a tunnel to it (7d).
+
+### Not built here
+
+A switch per person, or per range; allowing one address on the network
+rather than all of it; and a notification that opens the switch.
 
 ## What is not injected
 
@@ -1128,3 +1312,22 @@ credentials at the proxy". It is not built.
   the feed's own words. `EgressTests.swift`, `EgressTest.kt` and
   `test/egress-in-apps.test.js`: where Allow and Stop allowing are drawn,
   the list of what a phone allowed, and the same words on both phones.
+- Round 5 (protocol 33, the machine's own network). `test/egress-proxy.test.js`:
+  every range refused as `lan` with its sentence, the mapped and NAT64
+  forms, the ranges beside them (`172.32/16`, `100.128/9`, `198.18/15`,
+  public NAT64) let through, the switch letting each through and nothing
+  else, observe refusing it, and through `serve()` the `lan` file read on a
+  reload, a tunnel to it closed and said as `lan` when it turns off, in both
+  modes, the other tunnel kept. `test/egress.test.js`: the file beside every
+  person's lists, each change a reload in place, the probe's people refused
+  it, and a proxy from before the rule kept without churn and the switch
+  reported as null. `test/egress-allow.test.js`: the record, `/egresslan`,
+  the sidecar's rule whatever the mode, pinned admins, `egressLan` only to a
+  coordinator on 33, a `lan` notice never to one before, the watcher's
+  words. `test/egress-seen.test.js`: a `lan` notice in either mode, named
+  before a list's. `test/egress-config.test.js`: the hub reports it only
+  behind a proxy. `test/egress-coordinator.test.js`: kept only from 33, the
+  gate, no delegation, no MCP, the push's words. `EgressTests.swift`,
+  `EgressTest.kt` and `test/egress-in-apps.test.js`: where the switch and
+  its value are drawn, a site refused for it, and the same words on both.
+  `scripts/egress-allow-smoke.mjs` 7a to 7e on real Podman.
