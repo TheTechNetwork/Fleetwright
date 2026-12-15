@@ -30,7 +30,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, SEEN_WHY, SEEN_WOULD, ALLOWED_BY, EGRESS_ALLOW_PROTOCOL, ALLOW_KINDS, ALLOW_SCOPES } from '../src/fleet/protocol/egress.js';
+import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, SEEN_WHY, SEEN_WOULD, ALLOWED_BY, EGRESS_ALLOW_PROTOCOL, ALLOW_KINDS, ALLOW_SCOPES, EGRESS_LAN_PROTOCOL, LAN_SWITCH } from '../src/fleet/protocol/egress.js';
 import { iosSources } from './helpers/ios-sources.js';
 import { androidSources } from './helpers/android-sources.js';
 
@@ -216,17 +216,10 @@ test('both phones say every sentence about the sites a machine’s sessions reac
   }
 });
 
-// WORDED IN THIS ROUND'S PHONE LAYERS (protocol 33, the machine's own
-// network): `lan` is in the protocol from its coordinator layer, which keeps
-// it, and both phones word it in theirs. The Android layer, the last of the
-// two, empties this. A phone without it says a site refused for it as
-// Blocked with no reason, which is true.
-const WORDED_LATER = new Set(['lan']);
-
 test('both phones handle every refusal, would-refuse and allowed-by word the fleet can send about a site', () => {
   for (const [name, path] of [['iOS', IOS_FILE], ['Android', ANDROID_FILE]]) {
     const src = source(path);
-    for (const word of [...SEEN_WHY, ...SEEN_WOULD, ...ALLOWED_BY].filter((w) => !WORDED_LATER.has(w))) {
+    for (const word of [...SEEN_WHY, ...SEEN_WOULD, ...ALLOWED_BY]) {
       assert.match(src, new RegExp(`"${word}"`), `${name} does not handle "${word}" in ${path}`);
     }
   }
@@ -312,4 +305,47 @@ test('both phones offer Allow from the same protocol, send every word the verb t
 test('both phones label a site refused in the feed', () => {
   assert.match(source('apps/ios/Fleetwright/ReasonWords.swift'), /"session\.egress-blocked": "Site blocked",/);
   assert.match(source('apps/android/app/src/main/java/network/thetech/fleetwright/ReasonWords.kt'), /"session\.egress-blocked" to "Site blocked",/);
+});
+
+// ── The machine's own network (protocol 33) ───────────────────────────────
+//
+// The same words on both phones (L1 to L11, X20, W22), the first protocol
+// each shows the switch from the same, both positions sent as the verb
+// takes them, and the request signed for its machine: sent with the machine
+// named, and never among the verbs a phone leaves unsigned.
+
+const LAN_WORDS = [
+  'Sessions may reach this network', 'On', 'Off',
+  'Sessions here can reach the network this machine is on: its LAN, Tailscale and other private addresses.',
+  'Sessions here are refused the network this machine is on: its LAN, Tailscale and other private addresses, even for a site allowed by name.',
+  'Let sessions reach this network?',
+  'Every person’s sessions on {}, the ones running now included, will reach the devices on its network: your router, other computers, and anything with a private or Tailscale address. A site allowed by name that leads there is reached too.',
+  'Let them reach it',
+  'Keep sessions off this network?',
+  'Sessions on {} will be refused its network again, and a connection to it that is open now is closed.',
+  'Keep them off',
+  'Its name leads to an address on this machine’s own network, which sessions here are refused unless whoever runs the machine lets them reach it.',
+  'on this machine’s own network',
+];
+
+test('both phones say every sentence about the machine’s own network in the same words', () => {
+  for (const [name, path] of [['iOS', IOS_FILE], ['Android', ANDROID_FILE]]) {
+    const said = literals(source(path));
+    for (const words of LAN_WORDS) assert.ok(said.has(words), `${name} does not say "${words}" in ${path}`);
+    assert.doesNotMatch([...said].filter((w) => LAN_WORDS.includes(w)).join('\n'), /—/, `${name}: a new sentence joins two clauses with a dash`);
+  }
+});
+
+test('both phones show the switch from the same protocol, send both positions, and sign it for its machine', () => {
+  const I = source(IOS_FILE);
+  const K = source(ANDROID_FILE);
+  assert.match(I, new RegExp(`static let since = ${EGRESS_LAN_PROTOCOL}\\b`));
+  assert.match(K, new RegExp(`const val SINCE = ${EGRESS_LAN_PROTOCOL}\\b`));
+  assert.deepEqual([...LAN_SWITCH], ['on', 'off']);
+  assert.match(iosSources(), /intent\("egresslan", params: \["to": on \? "on" : "off"\], host: host\)/);
+  assert.match(androidSources(), /intent\("egresslan", mapOf\("to" to if \(on\) "on" else "off"\), host = host\)/);
+  for (const [name, list] of [['iOS', /static let unsignedVerbs: Set<String> = \[([^\]]*)\]/.exec(iosSources())?.[1]], ['Android', /val unsignedVerbs = setOf\(([^)]*)\)/.exec(androidSources())?.[1]]]) {
+    assert.ok(list !== undefined, `${name} has no list of unsigned verbs`);
+    assert.doesNotMatch(String(list), /egresslan/, `${name} sends egresslan unsigned`);
+  }
 });

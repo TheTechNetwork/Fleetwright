@@ -1295,6 +1295,14 @@ private fun MachinePage(
             // report, a Mac included. Nothing to change here yet, so no
             // control (C-2). Same words as iOS (Egress.kt).
             MachineEgressSection(egress = h.egress, why = h.egressWhy, seen = h.egressSeen, onSites = { sitesPage = true })
+            // THE MACHINE'S OWN NETWORK (protocol 33), only where the machine
+            // says and its sessions go through a proxy (C-5); the switch only
+            // for whoever may turn it, which is who the machine takes it
+            // from (C-2). The machine's answer is the page's, as for any
+            // other change here. Same words as iOS (Egress.kt).
+            h.egressLan?.takeIf { EgressLan.shownOn(h.egress, it) }?.let { on ->
+                MachineLanRow(hostId, on, mayTurn = actsOnBox, busy = busy) { to -> run { it.egressLan(hostId, to) } }
+            }
 
             // WHAT RUNS HERE, ENGINE BY ENGINE (docs/engines.md): the image
             // decides what can run and the machine's own setting may turn
