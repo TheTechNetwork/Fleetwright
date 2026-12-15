@@ -965,6 +965,12 @@ class Fleet(
          * so one site this phone cannot read never blanks the machine.
          */
         val egressSeen: EgressSeen? = null,
+        /**
+         * What a phone allowed here (protocol 31, [EgressAllow]), as this
+         * person may see it. NULL IS UNKNOWN (C-5), and a machine that has not
+         * said offers no Allow. Read leniently ([EgressAllowed.parse]).
+         */
+        val egressAllowed: EgressAllowed? = null,
     ) {
         /**
          * The row's word for why it is not healthy ([ReasonWords.host]), or
@@ -3034,6 +3040,16 @@ class Fleet(
      */
     suspend fun pinAdmin(host: String, email: String, add: Boolean): Reply =
         intent("pinadmin", mapOf("email" to email, "op" to if (add) "add" else "remove"), host = host)
+
+    /**
+     * Allow a site for this person's sessions on one machine, or for
+     * everybody's there, or stop allowing it (`egressallow`, protocol 31).
+     * SIGNED HERE FOR THAT MACHINE, AND ONLY SIGNED: a box takes it from
+     * nothing else, and no delegation this phone makes may carry it. Named
+     * for the host so the phone signs it for that box.
+     */
+    suspend fun egressAllow(host: String, site: String, kind: String, scope: String, add: Boolean): Reply =
+        intent("egressallow", mapOf("site" to site, "kind" to kind, "scope" to scope, "op" to if (add) "add" else "remove"), host = host)
 
     /**
      * The last lines of a session's pane — what it is actually doing.
@@ -5484,6 +5500,8 @@ class Fleet(
                     egressWhy = Egress.word(Egress.WHYS, health?.takeIf { it.has("egressWhy") && !it.isNull("egressWhy") }?.optString("egressWhy")),
                     // ABSENT AND NULL STAY NULL: Unknown, never "none reached".
                     egressSeen = health?.takeIf { it.has("egressSeen") && !it.isNull("egressSeen") }?.optJSONObject("egressSeen")?.let(EgressSeen::parse),
+                    // ABSENT AND NULL STAY NULL: no Allow on a machine that has not said.
+                    egressAllowed = health?.takeIf { it.has("egressAllowed") && !it.isNull("egressAllowed") }?.optJSONObject("egressAllowed")?.let(EgressAllowed::parse),
                     // ABSENT STAYS NULL: cannot tell, never "signed out".
                     engineSignins = health?.optJSONArray("engineSignins")?.let { arr ->
                         (0 until arr.length()).mapNotNull { i ->

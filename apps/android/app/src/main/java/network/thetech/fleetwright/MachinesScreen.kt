@@ -871,7 +871,11 @@ private fun MachinePage(
     if (bootPage) BootLogsPage(settings, hostId, onDismiss = { bootPage = false })
     if (sitesPage) {
         val h = host
-        SitesPage(hostId, h?.egress, h?.egressSeen, onDismiss = { sitesPage = false }, administers = h?.administers != false)
+        SitesPage(
+            hostId, h?.egress, h?.egressSeen, onDismiss = { sitesPage = false }, administers = h?.administers != false,
+            // Allow (protocol 31), where the machine has said what is allowed.
+            allow = EgressAllow.machine(h), fleet = Fleet(settings),
+        )
     }
     if (confirmingRevoke) {
         AlertDialog(
