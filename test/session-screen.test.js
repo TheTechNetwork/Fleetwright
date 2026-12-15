@@ -152,15 +152,13 @@ test('the new sentences carry no em dash', () => {
   }
 });
 
-test('a tapped notification opens the session it was about, on iOS', () => {
-  // The name rides on the notification (FleetwrightApp posts it), and the
-  // page is pushed once the fresh list confirms the session is still there.
-  // A buzz that lands on a list of twelve is the search it existed to save.
-  const list = readFileSync(new URL('../apps/ios/Fleetwright/FleetView.swift', import.meta.url), 'utf8');
-  assert.match(list, /note\.userInfo\?\["name"\] as\? String/);
-  assert.match(list, /await refresh\(\)\s*if let name, let session = sessions\.first\(where: \{ \$0\.name == name \}\) \{\s*opened = session/);
-  assert.match(list, /\.navigationDestination\(item: \$opened\) \{ session in\s*SessionView\(fleet: fleet, initial: session/);
-});
+// A TAPPED NOTIFICATION OPENS THE SESSION IT WAS ABOUT, ON iOS: RUN, NOT READ.
+// The test that stood here read FleetView.swift for the lines that did it,
+// and they read the same on the day a tap from a cold launch landed on the
+// list: the name was posted once, before the list existed to hear it. It is
+// held now, and proven by drawing the app: TappedNotificationScreenTests
+// (the tap first and the screens after, and the other order) and
+// NotificationRouteTests, in apps/ios/FleetwrightTests, on the simulator.
 
 // --- Android ------------------------------------------------------------------
 

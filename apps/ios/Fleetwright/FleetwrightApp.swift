@@ -12,11 +12,6 @@ extension Notification.Name {
     /// takes a fresh look and starts its watch again. Posted on every return
     /// to active, so the list is never the one from the pocket.
     static let becameActive = Notification.Name("network.thetech.fleetwright.becameActive")
-    /// Somebody tapped a notification. `userInfo["name"]` is the session it
-    /// was about, when the payload said; `userInfo["host"]` the machine, for a
-    /// host event; `userInfo["pool"]` a PoolAsk, for a pool's news;
-    /// `userInfo["you"]` a page under You, a task's among them.
-    static let notificationOpened = Notification.Name("network.thetech.fleetwright.notificationOpened")
 }
 
 @main
@@ -40,7 +35,7 @@ struct FleetwrightApp: App {
 
     var body: some Scene {
         WindowGroup {
-            FleetApp(settings: settings)
+            FleetApp(settings: settings, route: delegate.route)
                 // Keyed on the credential, not run once. Permission is asked
                 // for after there is something to notify about, which now means
                 // after signing in — and a `.task` that fires only on first
@@ -91,6 +86,12 @@ struct FleetwrightApp: App {
 /// token callback.
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private var settings: Settings?
+
+    /// Where a tapped notification leads, held here until a screen takes it
+    /// (NotificationRoute). The delegate exists before any screen does, and
+    /// outlives every one of them, so it is the one place a tap is never too
+    /// early for.
+    let route = NotificationRoute()
 
     func application(
         _ application: UIApplication,
@@ -451,7 +452,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // session opens so the question can be answered in the app.
             await MainActor.run {
                 LocalNotice.post(title: "Fleetwright", body: NotificationAnswers.unverifiedWords)
-                open(name)
+                opened(.session(name))
             }
         case let .stale(name):
             // SAID, NOT SWALLOWED. A button that quietly does nothing is worse
@@ -464,68 +465,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                     title: name,
                     body: "Not answered: the question is over an hour old. Tap to see it now."
                 )
-                open(name)
+                opened(.session(name))
             }
         case let .open(name):
-            // A MACHINE'S NEWS OPENS THE MACHINE. "deb132 cannot start
-            // sessions" used to land on the session list, two taps and a
-            // scroll from the page that could do something about it.
-            let event = info["event"] as? String ?? ""
-            let host = info["hostId"] as? String ?? ""
-            // A HYPERVISOR SETUP ENDING opens how it ended. It used to land
-            // on the page of the machine that ran it, which says nothing
-            // about the job: the reason it stopped, and the end of an image
-            // build's log with it, were on the Lock Screen and nowhere else.
-            let kind = info["kind"] as? String ?? ""
-            let address = info["address"] as? String ?? ""
-            let action = response.actionIdentifier
-            await MainActor.run {
-                // A POOL'S OWN MACHINE ASKING TO JOIN opens Machines, from the
-                // body and from Let it in alike: it is the first card there,
-                // the phone that made it lets it in as the card appears, and
-                // Let it in is on the card for one it cannot settle by itself
-                // (HoldersAskingView).
-                if kind == "holder-join" { return openMachines() }
-                // A MANAGER CHANGED THIS PERSON'S VAULT: Credentials, where
-                // what they changed is listed and the switch that allows it is.
-                if kind == "vault-custody" { return openCredentials() }
-                // A TASK WAITING FOR A MEMBER TO BE CHOSEN opens that task's
-                // page, where the members to choose among are buttons
-                // (docs/routing.md). The id is the payload's, so it is read
-                // as a task's id or not at all (taskPageId).
-                if kind == "task", let taskId = info["taskId"] as? String, taskPageId(taskPagePrefix + taskId) != nil {
-                    return open(task: taskId)
-                }
-                // A START WAITING ON THIS PERSON, OR THEIR OWN ASK ANSWERED
-                // (docs/budgets.md), opens Approvals, where the ones waiting
-                // on them are first with Approve and Decline.
-                if kind == "approval" { return openApprovals() }
-                // A MEMBER NEAR OR PAST ITS BUDGET opens that member's page,
-                // where This month is. The id is the payload's, so it is
-                // read as a member's id or not at all (memberPageId).
-                if kind == "budget", let member = info["member"] as? String, memberPageId(memberPagePrefix + member) != nil {
-                    return open(member: member)
-                }
-                // A POOL XEN ORCHESTRA NO LONGER SHOWS, or one it shows again,
-                // and the same for its storage. Reconnect on a lost one opens
-                // the reconnect for it, starting from the machine that noticed
-                // (`hostId`), and Face ID is the next thing on screen; a tap
-                // on any of them opens the pool's page.
-                if NotificationAnswers.opensPool(kind), !address.isEmpty {
-                    if NotificationAnswers.offersReconnect(kind), action == NotificationAnswers.reconnectAction {
-                        return open(reconnect: address, via: host, storage: NotificationAnswers.forStorage(kind))
-                    }
-                    return open(pool: address)
-                }
-                // THE MACHINE'S SENTENCE IS `text`, kept by the extension
-                // when it worded the alert itself (NotificationService,
-                // SetupNoticeWords); the body where no extension ran, which
-                // is the sentence as the coordinator sent it.
-                if kind == "xosetup", !content.body.isEmpty {
-                    open(setup: SetupResult(title: content.title, text: info["text"] as? String ?? content.body,
-                                            state: info["state"] as? String ?? "", host: host))
-                } else if event.hasPrefix("host.") || kind == "xosetup", !host.isEmpty { open(host: host) } else { open(name) }
-            }
+            // WHERE IT LEADS is one function's to say, of what the
+            // notification carries (TapDestination.of, NotificationRoute.swift):
+            // a machine's page for its news, a pool's page or its reconnect,
+            // a page under You, how a setup ended, the session otherwise.
+            let destination = TapDestination.of(name: name, userInfo: info, action: response.actionIdentifier,
+                                                title: content.title, body: content.body)
+            await MainActor.run { opened(destination) }
         }
     }
 
@@ -550,7 +499,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // without this the button silently did nothing on exactly the launch it
         // was designed for.
         let settings = self.settings ?? Settings()
-        guard settings.configured else { return open(name) }
+        guard settings.configured else { return opened(.session(name)) }
         do {
             let reply = try await Fleet(settings: settings).answer(name, option: option, promptId: promptId, host: host)
             // THE HOST GETS THE LAST WORD. `promptId` is checked against the
@@ -560,84 +509,28 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // left to assume.
             if reply.ok == false {
                 LocalNotice.post(title: name, body: reply.text ?? "That answer was not accepted.")
-                open(name)
+                opened(.session(name))
             }
         } catch {
             LocalNotice.post(
                 title: name,
                 body: "Answer not sent. Could not reach your fleet."
             )
-            open(name)
+            opened(.session(name))
         }
     }
 
+    /// WHERE EVERY TAP ENDS UP, whichever of the ways above it came by: the
+    /// place it leads, HELD for the screens (`route`).
+    ///
+    /// It was posted once on NotificationCenter, and whoever was not
+    /// listening yet never heard it. A lock screen can reach this before any
+    /// screen has been drawn, a cold launch straight into the tap, and that
+    /// launch opened on the list and not on what the notification was about.
+    /// Held, the place is still here when the first screen is
+    /// (NotificationRoute says the rest).
     @MainActor
-    private func open(_ name: String?) {
-        NotificationCenter.default.post(
-            name: .notificationOpened,
-            object: nil,
-            userInfo: name.map { ["name": $0] } ?? [:]
-        )
-    }
-
-    /// The same, for a notification about a machine: FleetApp opens the
-    /// Machines tab on that machine's page.
-    @MainActor
-    private func open(host: String) {
-        NotificationCenter.default.post(name: .notificationOpened, object: nil, userInfo: ["host": host])
-    }
-
-    /// And for a pool's own machine asking to join: FleetApp opens Machines.
-    @MainActor
-    private func openMachines() {
-        NotificationCenter.default.post(name: .notificationOpened, object: nil, userInfo: ["machines": true])
-    }
-
-    /// And for a manager's change to this person's vault: FleetApp opens You
-    /// on Credentials.
-    @MainActor
-    private func openCredentials() {
-        NotificationCenter.default.post(name: .notificationOpened, object: nil, userInfo: ["you": "credentials"])
-    }
-
-    /// And for a task waiting on a person to choose its member: FleetApp
-    /// opens You on that task's page.
-    @MainActor
-    private func open(task id: String) {
-        NotificationCenter.default.post(name: .notificationOpened, object: nil, userInfo: ["you": taskPagePrefix + id])
-    }
-
-    /// And for a start that waits on a person, or an ask that was answered:
-    /// FleetApp opens You on Approvals.
-    @MainActor
-    private func openApprovals() {
-        NotificationCenter.default.post(name: .notificationOpened, object: nil, userInfo: ["you": approvalsPage])
-    }
-
-    /// And for a member near or past its budget: FleetApp opens You on that
-    /// member's page.
-    @MainActor
-    private func open(member id: String) {
-        NotificationCenter.default.post(name: .notificationOpened, object: nil, userInfo: ["you": memberPagePrefix + id])
-    }
-
-    /// And for a pool: FleetApp opens Machines on that pool's page.
-    @MainActor
-    private func open(pool address: String) {
-        NotificationCenter.default.post(name: .notificationOpened, object: nil, userInfo: ["pool": PoolAsk(address: address)])
-    }
-
-    /// And for Reconnect on a pool Xen Orchestra lost: FleetApp opens Machines
-    /// on the reconnect for it, from the machine named first when there is one.
-    @MainActor
-    private func open(reconnect address: String, via host: String, storage: Bool) {
-        let ask = PoolAsk(address: address, reconnect: true, via: host.isEmpty ? nil : host, storage: storage)
-        NotificationCenter.default.post(name: .notificationOpened, object: nil, userInfo: ["pool": ask])
-    }
-
-    /// And for a setup's end: FleetApp shows how it ended (SetupResultView).
-    @MainActor
-    private func open(setup: SetupResult) {
-        NotificationCenter.default.post(name: .notificationOpened, object: nil, userInfo: ["setup": setup])
+    func opened(_ destination: TapDestination) {
+        route.open(destination)
     }
 }
