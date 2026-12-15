@@ -308,8 +308,12 @@ only after a week under real hosts. On every change to the bundle,
 image, starts it with a volume, signs an admin in through a stub issuer it
 serves, mints a pin, enrols a real host with `fleetwright-sidecar enrol`,
 restarts the container, and shows the host is still known and a pin minted
-before the restart still spends after it. So the build, the boot, signing in,
-pin minting, enrolment and the state on `/data` are proven on every commit, under docker in CI and podman where it was first run.
+before the restart still spends after it. Then it makes a join token for a
+new name and spends it with the installer’s own `join_with_token`: the machine
+is enrolled under that name, its `join.json` is gone, and the token is in
+neither the installer’s output nor the coordinator’s log. So the build, the
+boot, signing in, pin minting, enrolment, joining with a token and the state on
+`/data` are proven on every commit, under docker in CI and podman where it was first run.
 It has **not** carried a real host's socket for a week. Four Cloudflare
 bindings have no counterpart here and are absent rather than emulated:
 

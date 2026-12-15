@@ -32,7 +32,12 @@
 #      the restart still spends AFTER it, so the Durable Object's SQLite is on
 #      the volume and not in the container's own filesystem
 #   7. the spent pin refuses a second host — single-use survives the restart too
-#   8. the sidecar's own transport holds a socket open: Node's WebSocket with
+#   8. a fresh machine joins with a join token (#357): the admin makes one for
+#      a name, the installer's own join_with_token spends it with
+#      FLEETWRIGHT_JOIN_TOKEN and FLEETWRIGHT_HOST_ID in its environment, and
+#      the host is enrolled under that name, its join.json is gone, and the
+#      token is in neither the installer's output nor the coordinator's log
+#   9. the sidecar's own transport holds a socket open: Node's WebSocket with
 #      the proof headers, and its heartbeat answered by the runtime's
 #      auto-response — the frame every host sends for weeks, proven against
 #      real workerd rather than the Node harness
@@ -215,6 +220,30 @@ known() { # known HOST_ID → prints ok|<reason>
     process.stdout.write(r.ok ? "ok" : String(r.reason));
   ' "$1" "$WORK/$1/host-key.json"
 }
+# THE INSTALLER'S OWN JOIN, NOT AN IMITATION OF IT: join_with_token and what it
+# calls, cut out of install/install.sh by name and run under bash with
+# FLEETWRIGHT_JOIN_TOKEN and FLEETWRIGHT_HOST_ID in the environment, as the
+# line the app shows hands them in. The rest of an install (packages, units,
+# a service account) is not this smoke's to prove, so the account is this one
+# and the sidecar is this tree's, through the installer's own sidecar_cli.
+join_install() { # join_install HOST_ID TOKEN → the installer's output
+  local host="$1" token="$2" f
+  printf 'FLEETWRIGHT_HOST_ID=\nFLEETWRIGHT_HOST_KEY=%s\nFLEETWRIGHT_JOIN_FILE=\n' "$WORK/$host/host-key.json" >"$WORK/$host.env"
+  {
+    printf 'set -euo pipefail\n'
+    printf 'ok()   { printf "  ok   %%s\\n" "$*"; }\nwarn() { printf "  warn %%s\\n" "$*"; }\n'
+    printf 'sidecar_tree() { printf %%s "$DIR"; }\n'
+    for f in set_env get_env as_sidecar sidecar_cli write_join_file join_with_token; do
+      grep -q "^$f() {" install/install.sh || { echo "install/install.sh no longer defines $f" >&2; return 2; }
+      sed -n "/^$f() {/,/^}/p" install/install.sh
+    done
+    printf 'join_with_token\necho "ENROLLED=$ENROLLED"\n'
+  } >"$WORK/join.sh"
+  FLEETWRIGHT_JOIN_TOKEN="$token" FLEETWRIGHT_HOST_ID="$host" FLEETWRIGHT_SIDECAR_ENV_FILE=/dev/null \
+  NODE_BIN="$(command -v node)" SIDECAR_NODE_BIN="$(command -v node)" DIR="$PWD" \
+  SIDECAR_USER="$(id -un)" SIDECAR_ENV="$WORK/$host.env" ENROL_URL="$URL" ENROLLED=0 \
+    bash "$WORK/join.sh" </dev/null
+}
 
 step "Building worker/Containerfile with $ENGINE"
 # shellcheck disable=SC2086 — CONTAINER_BUILD_ARGS is a list by design
@@ -323,6 +352,26 @@ if sidecar smoke-three enrol "$CODE1" >"$WORK/enrol3.log" 2>&1; then
 fi
 grep -q "enrolment failed" "$WORK/enrol3.log" || die "unexpected refusal: $(cat "$WORK/enrol3.log")"
 ok "refused: $(sed -n 's/^enrolment failed: //p' "$WORK/enrol3.log" | head -n 1)"
+
+step "A fresh machine joins with a join token, and the token is never said"
+# Made the way both phones make one, under Add a machine, Set up a machine
+# later. The reply carries the token once; nothing below prints it.
+api POST /api/join-tokens '{"hostId":"smoke-joined"}' >"$WORK/join-token.json" || die "POST /api/join-tokens failed"
+TOKEN="$(field token <"$WORK/join-token.json")"
+[[ "$TOKEN" =~ ^fwj_[0-9a-f]{12}_[0-9a-f]{48}$ ]] || die "no join token in $(cat "$WORK/join-token.json")"
+join_install smoke-joined "$TOKEN" >"$WORK/join.log" 2>&1 || { cat "$WORK/join.log" >&2; die "the installer's join_with_token failed"; }
+grep -q '^ENROLLED=1$' "$WORK/join.log" || die "the installer did not enrol with the token: $(cat "$WORK/join.log")"
+[ "$(known smoke-joined)" = ok ] || die "the coordinator does not know smoke-joined after it joined: $(known smoke-joined)"
+api GET /api/hosts/enrolled >"$WORK/enrolled.json"
+grep -q '"smoke-joined"' "$WORK/enrolled.json" || die "/api/hosts/enrolled does not list smoke-joined: $(cat "$WORK/enrolled.json")"
+ok "smoke-joined is enrolled under the name the token was made for"
+[ ! -e "$WORK/smoke-joined/join.json" ] || die "join.json is still on disk after the token was spent"
+ok "join.json is gone"
+"$ENGINE" logs "$NAME" >"$WORK/coordinator.log" 2>&1 || true
+for out in "$WORK/join.log" "$WORK/coordinator.log"; do
+  ! grep -qF -e "$TOKEN" -e "${TOKEN##*_}" "$out" || die "the join token is in $(basename "$out")"
+done
+ok "the token is in neither the installer's output nor the coordinator's log"
 
 step "A host holds the socket, and its heartbeats are answered"
 # The transport a real sidecar runs, with its heartbeat turned up from every
