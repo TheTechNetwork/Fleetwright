@@ -3128,7 +3128,8 @@ test('a delegation acts on a session that runs as a member only when it names th
   // left out by nobody thinking of it: a `name` is a session's unless it is
   // one of these, which name a session not made yet, or a machine, or are
   // answered to whoever asks.
-  const elsewhere = ['start', 'status', 'vmctl', 'vmlogin'];
+  // `lasting` names a lasting machine, never a session (protocol 32).
+  const elsewhere = ['start', 'status', 'vmctl', 'vmlogin', 'lasting'];
   const naming = Object.entries(VERBS).filter(([, v]) => Object.hasOwn(/** @type {any} */ (v).params ?? {}, 'name')).map(([verb]) => verb);
   assert.deepEqual(naming.filter((verb) => !SESSION_VERBS.includes(verb) && !elsewhere.includes(verb)), []);
 

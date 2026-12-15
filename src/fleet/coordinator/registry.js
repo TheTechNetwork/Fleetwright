@@ -25,6 +25,7 @@ import { ENGINE_IDS, API_PROVIDER_IDS, decodeEngines } from '../protocol/engines
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, TREE_PARENT_RE } from '../protocol/spawn.js';
 import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS, EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, seenShape, allowedShape } from '../protocol/egress.js';
 import { believedCreator } from './hosts.js';
+import { KVM_STATES, KVM_WHY } from '../protocol/lasting.js';
 import { LABEL_RE, oneLine } from '../../core/text.js';
 
 /**
@@ -195,6 +196,8 @@ export function poolMachineReason(host) {
  * @property {'available'|'unavailable'} [sandbox]
  * @property {'available'|'unavailable'} [systemUpgrades]
  * @property {'available'|'unavailable'} [reboot]
+ * @property {'available'|'unavailable'} [kvm]  v32: whether it can run microVMs, as it measured from inside
+ * @property {'platform'|'no_cpu'|'no_module'|'no_access'|'no_vm'} [kvmWhy]  and why not
  */
 
 /**
@@ -463,6 +466,10 @@ const PLATFORM_WORDS = /** @type {const} */ ({
   sandbox: ['available', 'unavailable'],
   systemUpgrades: ['available', 'unavailable'],
   reboot: ['available', 'unavailable'],
+  // WHETHER IT CAN RUN MICROVMS (v32), as the box measured from inside
+  // (src/core/kvm.js), and why not.
+  kvm: KVM_STATES,
+  kvmWhy: KVM_WHY,
 });
 
 /** The fields of `platform` that are yes or no. */

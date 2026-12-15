@@ -60,6 +60,7 @@ import { TASK_ID_RE, TASK_BRANCH_RE, TASK_REPO_RE } from './tasks.js';
 import { ENGINES_PARAM_RE, ENGINES_OFF_RE, PROVIDERS_OFF_RE } from './engines.js';
 import { TREE_ID_RE, TREE_PARENT_RE, SPAWN_MAX_DEPTH } from './spawn.js';
 import { ALLOW_KINDS, ALLOW_SCOPES, ALLOW_SITE_RE } from './egress.js';
+import { LASTING_NAME_RE, LASTING_LIMITS } from './lasting.js';
 
 /** A device's P-256 signature over an intent as WebCrypto makes one: r || s, 64 bytes, base64url (intent-signature.js). */
 export const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
@@ -696,8 +697,24 @@ export const PVESETUP_STEPS = Object.freeze([
 // allowed that way (egress.js allowedShape), shown as `egressSeen` is. A new
 // verb with required parameters, so a box under 31 is never sent it
 // (buildIntent refuses) and the coordinator says to update it.
+//
+// v32, 15 Dec 2026: A LASTING MACHINE (docs/hypervisors.md, "A lasting
+// machine"). `lasting` makes a VM on the person's own Proxmox VE cluster or
+// Xen Orchestra pool, with nested virtualization on, that joins the fleet as
+// an ordinary box with a join token the coordinator mints for its name
+// (`token`, written by the coordinator and never signed), and stays until it
+// is removed; or removes one, with its disk. It spends the hypervisor owner's
+// CPU, memory and disk for as long as it lives, so a box takes it only signed
+// by that person, on their phone, for that one request: never under a
+// delegation, never through MCP, never on the coordinator's word. Health
+// gains `xo[].lasting` (the lasting machines a box saw), `xo[].diskResize`,
+// and per image `nested`, `nestedWhy`, `nestedNode`, `nestedVendor` and
+// `disk`; and `platform` gains `kvm` and `kvmWhy`, whether the box itself
+// can run microVMs as it measured from inside (src/core/kvm.js). A new verb
+// with required parameters, so a box under 32 is never sent it and the
+// coordinator says to update it.
 /** @type {number} */
-export const PROTOCOL_VERSION = 31;
+export const PROTOCOL_VERSION = 32;
 
 /** The first protocol whose boxes check a signature or a grant made for their fleet, and are told it. */
 export const FLEET_PROTOCOL = 27;
@@ -1851,6 +1868,81 @@ export const VERBS = Object.freeze({
     summary:
       'Allow a site for the sessions on one box, or stop allowing it: for your own sessions, or for everybody\u2019s on a box you run. ' +
       'Taken only signed, from the phone of the person asking.',
+  },
+  // A LASTING MACHINE (v32, docs/hypervisors.md "A lasting machine"): made on
+  // the person's own hypervisor, with nested virtualization on, joined as an
+  // ordinary box with a join token, and kept until it is removed. Or removed,
+  // with its disk, and then taken out of the fleet.
+  //
+  // SIGNED, AND ONLY SIGNED, BY THE PERSON WHOSE HYPERVISOR IT IS. It spends
+  // their CPU, memory and disk for as long as it lives, so a box takes it
+  // only with their own signature for this request: never under a delegation
+  // (NEVER_DELEGATED_VERBS), never through MCP (APP_ONLY), and never on the
+  // coordinator's word. Sent to one box, named: the one the phone signed for,
+  // which holds that person's pool with the image.
+  //
+  // `token` IS THE COORDINATOR'S: a join token minted for `name`, an hour
+  // long, under the person asking (join-tokens.js). Never signed, and
+  // replaced whatever a caller sent, as `provision.ticket` is.
+  lasting: {
+    params: {
+      op: {
+        type: 'enum',
+        required: true,
+        values: ['make', 'remove'],
+        since: 32,
+        describe: 'make makes one; remove deletes its VM, disk and all, and takes it out of the fleet.',
+      },
+      name: {
+        type: 'text',
+        required: true,
+        max: 31,
+        pattern: LASTING_NAME_RE,
+        shapeName: 'a lasting machine’s name: lowercase letters, digits and dashes, up to 31',
+        since: 32,
+        describe: 'Its name in the fleet and its host name: lowercase letters, digits and dashes, up to 31, not starting holder-, vm- or gha-.',
+      },
+      template: {
+        type: 'text',
+        required: false,
+        max: 36,
+        pattern: XO_UUID_RE,
+        shapeName: 'a machine image id',
+        since: 32,
+        describe: 'For make: which machine image to make it from, by its id, as status lists it. Only an image whose machines can have nested virtualization.',
+      },
+      cpus: { type: 'int', required: false, min: LASTING_LIMITS.cpus.min, max: LASTING_LIMITS.cpus.max, since: 32, describe: 'For make: vCPUs. Default 2.' },
+      memory: { type: 'int', required: false, min: LASTING_LIMITS.memory.min, max: LASTING_LIMITS.memory.max, since: 32, describe: 'For make: memory, in GiB. Default 4.' },
+      disk: {
+        type: 'int',
+        required: false,
+        min: LASTING_LIMITS.disk.min,
+        max: LASTING_LIMITS.disk.max,
+        since: 32,
+        describe: 'For make: its disk, in GiB, no smaller than the image\u2019s. Absent is the image\u2019s own size.',
+      },
+      network: {
+        type: 'text',
+        required: false,
+        max: 36,
+        pattern: XO_UUID_RE,
+        shapeName: 'a network id',
+        since: 32,
+        describe: 'For make: which of the hypervisor\u2019s networks it goes on, by its id. Absent is behind the edge router or the cluster\u2019s firewall, reaching the internet and nothing private.',
+      },
+      token: {
+        type: 'secret',
+        required: false,
+        max: 128,
+        since: 32,
+        setBy: 'fleet',
+        describe: 'Minted by the coordinator. Anything sent here is discarded and replaced.',
+      },
+    },
+    mutating: true,
+    summary:
+      'Make a lasting machine on your own hypervisor, which joins the fleet like a box you set up yourself and stays until removed; ' +
+      'or remove one with its disk. Taken only signed, from the phone of the person whose hypervisor it is.',
   },
   answer: {
     params: {
