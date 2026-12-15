@@ -216,17 +216,10 @@ test('both phones say every sentence about the sites a machine’s sessions reac
   }
 });
 
-// WORDED IN THIS ROUND'S PHONE LAYERS (protocol 33, the machine's own
-// network): `lan` is in the protocol from its coordinator layer, which keeps
-// it, and both phones word it in theirs. The Android layer, the last of the
-// two, empties this. A phone without it says a site refused for it as
-// Blocked with no reason, which is true.
-const WORDED_LATER = new Set(['lan']);
-
 test('both phones handle every refusal, would-refuse and allowed-by word the fleet can send about a site', () => {
   for (const [name, path] of [['iOS', IOS_FILE], ['Android', ANDROID_FILE]]) {
     const src = source(path);
-    for (const word of [...SEEN_WHY, ...SEEN_WOULD, ...ALLOWED_BY].filter((w) => !WORDED_LATER.has(w))) {
+    for (const word of [...SEEN_WHY, ...SEEN_WOULD, ...ALLOWED_BY]) {
       assert.match(src, new RegExp(`"${word}"`), `${name} does not handle "${word}" in ${path}`);
     }
   }
