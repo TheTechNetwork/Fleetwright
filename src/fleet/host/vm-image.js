@@ -102,7 +102,7 @@ export const UBUNTU_2404_IMAGE = Object.freeze({
   label: 'Ubuntu',
   algorithm: /** @type {'sha256'} */ ('sha256'),
   // renovate: datasource=custom.ubuntu-cloud depName=noble
-  build: 'release-20261017',
+  build: 'release-20261213',
   url: 'https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img',
   /** As published in that release's SHA256SUMS, and as downloaded. */
   sha256: '04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94',
