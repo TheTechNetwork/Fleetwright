@@ -227,7 +227,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: github/codeql-action/init@v4.39.6
+      - uses: github/codeql-action/init@v4.39.7
         with:
           languages: javascript-typescript
           # `none` means "extract the source directly". This is what autobuild
@@ -235,7 +235,7 @@ jobs:
           # future language addition cannot silently fall back to guessing.
           build-mode: none
 
-      - uses: github/codeql-action/analyze@v4.39.6
+      - uses: github/codeql-action/analyze@v4.39.7
         with:
           category: /language:javascript-typescript
 
@@ -252,12 +252,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: github/codeql-action/init@v4.39.6
+      - uses: github/codeql-action/init@v4.39.7
         with:
           languages: actions
           build-mode: none
 
-      - uses: github/codeql-action/analyze@v4.39.6
+      - uses: github/codeql-action/analyze@v4.39.7
         with:
           category: /language:actions
 
@@ -294,7 +294,7 @@ jobs:
 
       # init BEFORE the build: the extractor works by watching the compiler, so
       # anything compiled before this step is invisible to it.
-      - uses: github/codeql-action/init@v4.39.6
+      - uses: github/codeql-action/init@v4.39.7
         with:
           # EXPECT THIS IN THE LOG, and leave it alone:
           #
@@ -330,7 +330,7 @@ jobs:
         # look identical from the outside: a green run and an empty database.
         run: ./gradlew --no-daemon --no-build-cache assembleDebug
 
-      - uses: github/codeql-action/analyze@v4.39.6
+      - uses: github/codeql-action/analyze@v4.39.7
         with:
           category: /language:java-kotlin
 
@@ -443,7 +443,7 @@ jobs:
         working-directory: apps/ios
         run: xcodegen generate
 
-      - uses: github/codeql-action/init@v4.39.6
+      - uses: github/codeql-action/init@v4.39.7
         with:
           languages: swift
           build-mode: manual
@@ -467,6 +467,6 @@ jobs:
             ONLY_ACTIVE_ARCH=YES \
             ARCHS=arm64
 
-      - uses: github/codeql-action/analyze@v4.39.6
+      - uses: github/codeql-action/analyze@v4.39.7
         with:
           category: /language:swift
