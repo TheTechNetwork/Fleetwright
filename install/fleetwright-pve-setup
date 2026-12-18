@@ -103,7 +103,7 @@ EDGE_LABS_SUMS_SHA=fd28ed58a7d6c453995e9cf8ad422c53c1e2626b70c700df211b59ff0a2e9
 pinned() {
   case "$1" in
     debian-13) OS="Debian 13" URL=https://cloud.debian.org/images/cloud/trixie/20261209-2687/debian-13-genericcloud-amd64-20261209-2687.qcow2 SUM=sha512:5edd7292735159fc16780bd3a4316e35a3efd1cfd0bf4f8696ebb59142c764d793a4b274bbae704c7cf63b8de8dc8bff03ac8ec2c4f6e1d5e7bd0d13607afb9b ;;
-    ubuntu-24.04) OS="Ubuntu 24.04 LTS" URL=https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img SUM=sha256:04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94 ;;
+    ubuntu-24.04) OS="Ubuntu 24.04 LTS" URL=https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img SUM=sha256:ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2 ;;
     ubuntu-26.04) OS="Ubuntu 26.04 LTS" URL=https://cloud-images.ubuntu.com/releases/resolute/release-20261129/ubuntu-26.04-server-cloudimg-amd64.img SUM=sha256:28e6cfe70a195c262710462f8047639f7948b48adcb4a3f1417fe1a53850ab6d ;;
     *) return 1 ;;
   esac
