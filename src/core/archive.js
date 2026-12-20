@@ -896,28 +896,49 @@ export class ArchivePacer {
   }
 }
 
-/** One pass at a time: a slow GitHub must not stack passes on top of each other. */
+/** One ten-minute pass at a time: a slow GitHub must not stack them on top of each other. */
 let passing = false;
 
 /**
- * Push every running session that has an archive, one after another: the
- * ten-minute push, and the last pass when a runner's hub is told to
- * stop. Unchanged sessions cost reads and no commit (pushArchive). A pass
- * already under way is not doubled; it answers 0.
+ * Push every running session that has an archive: the ten-minute push, one
+ * session after another, and the last pass when a runner's hub is told
+ * to stop (`reason` 'shutdown'). Unchanged sessions cost reads and no commit
+ * (pushArchive). A ten-minute pass already under way is not doubled; it
+ * answers 0.
+ *
+ * THE LAST PASS IS NEVER DROPPED for a ten-minute one under way, because it
+ * is the last chance. Each session's push waits on the one already taking it
+ * (archiveSession), so the two never overlap on a session, and a session the
+ * ten-minute pass has not reached yet is pushed now rather than after it. The
+ * sessions are taken side by side, so every one gets the shutdown window and
+ * not only the first; the window itself is the caller's (src/index.js), one
+ * deadline over all of them, and a push still going when it closes is left
+ * behind.
  *
  * @param {{ cfg: import('../config.js').Config, registry: import('./registry.js').Registry, reason?: string,
  *   fetchImpl?: typeof globalThis.fetch }} args
  * @returns {Promise<number>} how many sessions were tried
  */
 export async function archiveRunning({ cfg, registry, reason = 'checkpoint', fetchImpl }) {
+  const running = () => registry.list().filter((rec) => rec.status === 'running' && rec.archive && hasSession(rec.name));
+  const extra = fetchImpl ? { fetchImpl } : {};
+  if (reason === 'shutdown') {
+    try {
+      const names = running().map((rec) => rec.name);
+      await Promise.allSettled(names.map((name) => archiveSession({ cfg, registry, name, reason, ...extra })));
+      return names.length;
+    } catch (e) {
+      log.warn('archive: the last pass failed', e);
+      return 0;
+    }
+  }
   if (passing) return 0;
   passing = true;
   try {
     let tried = 0;
-    for (const rec of registry.list()) {
-      if (rec.status !== 'running' || !rec.archive || !hasSession(rec.name)) continue;
+    for (const rec of running()) {
       tried++;
-      await archiveSession({ cfg, registry, name: rec.name, reason, ...(fetchImpl ? { fetchImpl } : {}) });
+      await archiveSession({ cfg, registry, name: rec.name, reason, ...extra });
     }
     return tried;
   } catch (e) {
