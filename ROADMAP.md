@@ -110,6 +110,7 @@ Every finding is filed as an issue and tagged `beta`.
 | Start-and-open as a spoken variant (auto-open cannot be a setting — compiler-enforced) | **done** | `docs/naming.md` |
 | **Choose which host a session lands on** | **done** | #142/#143 — a preference beside the intent, refused by name; kinds can carry a host |
 | **Forget session from the app** | **done** | #143, confirmed because it deletes the conversation and workspace |
+| **Send a running session a message** | **built, waiting on the owner's approval to merge** | protocol 34, `send` and `fleet_send`; a message field on both phones; `docs/task-at-start.md`, "v34" |
 | **Surface refusals** | **done** | #143 — the `_ = try?` that swallowed the 403 |
 | Show workspace dir, session age, and the account each session runs on | **done** | additive fields on health — no protocol bump; an old client ignores them |
 | Sign-in status per host in the app: signed in as, plan, org, or NOT signed in | **done** | the first half of "sign-in status and logs on the app"; logs need the v2 `logs` verb |

@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -31,6 +32,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -1014,6 +1016,9 @@ private fun DelegationsSheet(settings: Settings, onDismiss: () -> Unit) {
     var startable by remember { mutableStateOf<List<Fleet.Member>>(emptyList()) }
     // The members the next grant to an MCP client names. None, until chosen.
     var chosen by remember { mutableStateOf(setOf<String>()) }
+    // Whether the next grant to an MCP client comes with one for sending
+    // messages (SendWords.GRANT). Off until turned on, every time.
+    var sendToo by remember { mutableStateOf(false) }
 
     suspend fun load() {
         Fleet(settings).delegations()
@@ -1112,6 +1117,22 @@ private fun DelegationsSheet(settings: Settings, onDismiss: () -> Unit) {
             Hint(MCP_MEMBERS_SENTENCE)
             Hint(MCP_MEMBERS_OLDER_MACHINE)
         }
+        // TYPING INTO A RUNNING SESSION IS ASKED FOR BY ITSELF. It is a grant
+        // of its own, signed beside the other only with this on, because
+        // what it lets a client do is put words into work that is already
+        // under way (`send`, protocol 34).
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .toggleable(value = sendToo, enabled = !busy, role = Role.Switch, onValueChange = { sendToo = it }),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(SendWords.GRANT, style = Design.Style.body, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
+            // The row is the control: one target, read with its words.
+            Switch(checked = sendToo, enabled = !busy, onCheckedChange = null)
+        }
+        Hint(SendWords.GRANT_HINT)
         // TWO EQUAL CHOICES, so neither is the page's filled button.
         Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
             for ((label, days) in listOf("Allow for a day" to 1, "Allow for a week" to 7)) {
@@ -1121,7 +1142,7 @@ private fun DelegationsSheet(settings: Settings, onDismiss: () -> Unit) {
                     onClick = {
                         scope.launch {
                             busy = true
-                            result = Fleet(settings).allowMcp(days, chosen.toList()).text
+                            result = Fleet(settings).allowMcp(days, chosen.toList(), sendToo).text
                             load()
                             busy = false
                         }
@@ -1143,6 +1164,7 @@ internal fun describeDelegation(d: Fleet.Delegation): String = when {
     d.verbs == listOf("vmctl") -> "Ending machines kept ready"
     d.verbs == listOf("provision") && d.expires - d.issuedAt > 24L * 3600 * 1000 -> "Making machines kept ready"
     d.verbs.size > 8 -> "An MCP client"
+    d.verbs == MCP_SEND_VERBS -> SendWords.GRANT_NAME
     else -> "Sent in your name: ${d.verbs.joinToString(", ")}"
 }
 

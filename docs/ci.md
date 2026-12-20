@@ -305,6 +305,38 @@ It exists because the hand-maintained version was wrong twice, and the second
 time cost a deploy — see `docs/ci-scope.md`. When it fails it prints the
 uncovered files and the exact `- 'dir/**'` lines to add.
 
+## The pinned Claude Code, sent a message
+
+`send` (protocol 34) types a person's words into a session's terminal, and
+everything the hub assumes about that terminal is a fact about one release
+of Claude Code. `scripts/claude-send-check.mjs` holds those facts to the
+release this repository pins, in the `checks` job, straight after the dialog
+check below and built the same way: the real binary in tmux, a stub model on
+loopback, a network namespace of its own, nothing to bill.
+
+It drives the hub's own queue and screen reader (`src/core/messages.js`,
+`src/core/prompt-state.js`), not a copy, and then asks the stub what the
+model was actually sent. It fails when:
+
+- a resting prompt, a working one, a permission dialog or the trust dialog is
+  read as something it is not, in either permission mode;
+- one line, forty lines or 8,000 bytes do not reach the model byte for byte,
+  or arrive as a paste;
+- a leading `/` or `!` or a trailing backslash stops doing what the hub's
+  refusal says it does, which would make the refusal wrong;
+- a key reaches a permission dialog, or a message that waited behind one is
+  not typed once it is answered;
+- Esc is pressed at a resting prompt or at a dialog, or an interrupt
+  mid-turn does not leave the new message under the one the CLI put back;
+- with hooks, a delivery is not confirmed by the session's own
+  `UserPromptSubmit`.
+
+So a Renovate bump of Claude Code that changes any of it is red on its own
+pull request. Run it locally with `node scripts/claude-send-check.mjs`, or
+against another build with `CLAUDE_BIN=/path/to/claude`. The suite's own
+tests of typing (`test/send-pane.test.js`) use a stand-in that draws Claude
+Code's prompt; this is what holds the stand-in to the real thing.
+
 ## The pinned Claude Code's dialogs
 
 A session that sits on a dialog nobody sees is a session doing nothing, and the

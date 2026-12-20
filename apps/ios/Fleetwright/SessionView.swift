@@ -84,6 +84,14 @@ struct SessionView: View {
     @State private var watchGeneration = 0
     @State private var busy = false
     @State private var result = ""
+    /// What is being written to the session (SendWords, `messageField`).
+    /// Kept on the page and nowhere else: not in a draft file, not in the
+    /// Outbox. It goes when the fleet takes it, or with the page.
+    @State private var message = ""
+    /// Whether to stop the session before the message goes in. Off each time.
+    @State private var interruptFirst = false
+    /// A send is on its way, so its button says so.
+    @State private var sending = false
     @State private var confirmingForget = false
     /// Counted so the same feedback twice is felt twice. See FleetView.
     @State private var accepted = 0
@@ -424,8 +432,30 @@ struct SessionView: View {
     /// something in it.
     private var hasDock: Bool {
         if session.prompt != nil { return true }
+        if canSend { return true }
         if session.isRunning { return session.rcUrl.flatMap { URL(string: $0) } != nil }
         return session.isResumable
+    }
+
+    /// WHETHER A MESSAGE CAN BE SENT FROM HERE, which is whether the field is
+    /// drawn at all (C-2). The fleet's word and nothing this phone works
+    /// out: `maySend` is true only when the session's machine speaks 34 and
+    /// the session is this person's. And never while it asks something: a
+    /// question is answered, not typed past, and the machine would only put
+    /// the message in line behind it.
+    private var canSend: Bool {
+        session.isRunning && session.prompt == nil && session.maySend == true
+    }
+
+    /// Whether it is mid-turn, as far as this phone was told. `atRest` nil is
+    /// cannot tell, and then nothing here says it is working (C-5).
+    private var isWorking: Bool {
+        session.atRest == false && !session.isWaitingOnYou
+    }
+
+    /// Whether Send will interrupt: the switch is on, and still applies.
+    private var willInterrupt: Bool {
+        interruptFirst && isWorking && session.interruptible == true
     }
 
     /// Pinned to the bottom edge, on the page's own ground, with one hairline
@@ -456,6 +486,18 @@ struct SessionView: View {
         VStack(alignment: .leading, spacing: Design.Space.insideTight) {
             if let prompt = session.prompt {
                 askCard(prompt)
+            } else if canSend {
+                messageField
+                // Remote Control stays, quieter: it is still where a person
+                // reads the whole conversation and answers what this app
+                // cannot show.
+                if let url = session.rcUrl, let link = URL(string: url) {
+                    Link(destination: link) {
+                        Text("Continue in Remote Control")
+                            .fleetType(.body)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                }
             } else if session.isRunning, let url = session.rcUrl, let link = URL(string: url) {
                 Link("Continue in Remote Control", destination: link)
                     .buttonStyle(.fleetPrimary)
@@ -483,6 +525,95 @@ struct SessionView: View {
         .padding(.horizontal, Design.Space.groupTight)
         .padding(.vertical, Design.Space.inside)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// A MESSAGE FOR THE SESSION: a labelled field that grows to five lines,
+    /// what Send will do while it works, and Send as the dock's one filled
+    /// button. The words are sent as written and typed into its prompt as
+    /// its next instructions; what became of them is its machine's own
+    /// sentence, shown where every reply on this page is.
+    private var messageField: some View {
+        VStack(alignment: .leading, spacing: Design.Space.insideTight) {
+            smallHead(SendWords.field)
+            TextField(SendWords.placeholder, text: $message, axis: .vertical)
+                .lineLimit(1...5)
+                .fleetType(.body)
+                .foregroundStyle(Design.Palette.ink)
+                .padding(.horizontal, Design.Space.inside)
+                .padding(.vertical, Design.Space.insideTight)
+                .frame(minHeight: 44)
+                .background(
+                    Design.Palette.inner,
+                    in: RoundedRectangle(cornerRadius: Design.Radius.row, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Design.Radius.row, style: .continuous)
+                        .strokeBorder(Design.Palette.ring, lineWidth: 1)
+                )
+                .accessibilityLabel(SendWords.field)
+                .disabled(busy)
+            // OFFERED ONLY WHERE PRESSING IT DOES SOMETHING (C-2): while it
+            // works, and only when its machine says an interrupt would stop
+            // it. Not known is not offered.
+            if isWorking, session.interruptible == true {
+                Toggle(SendWords.interrupt, isOn: $interruptFirst)
+                    .fleetType(.bodySmall)
+                    .frame(minHeight: 44)
+                    .disabled(busy)
+            }
+            ForEach(sendLines, id: \.self) { line in
+                Text(line)
+                    .fleetType(.label)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button(sending ? SendWords.sending : SendWords.send) { send() }
+                .buttonStyle(.fleetPrimary)
+                .disabled(busy || !SendWords.sendable(message))
+        }
+    }
+
+    /// What is worth saying under the field, each only when it is known:
+    /// that the message is too long to send, what Send does while the
+    /// session works, and how many messages already wait.
+    private var sendLines: [String] {
+        var lines: [String] = []
+        if message.utf8.count > SendWords.maxBytes { lines.append(SendWords.tooLong) }
+        if isWorking { lines.append(willInterrupt ? SendWords.interrupting : SendWords.working) }
+        if let waiting = SendWords.waiting(session.queuedMessages) { lines.append(waiting) }
+        return lines
+    }
+
+    /// Send what is in the field. Cleared only when the fleet took it: a
+    /// refusal, or a send that never reached the fleet, leaves the words
+    /// where they are to be sent again or changed.
+    private func send() {
+        let text = message
+        let interrupt = willInterrupt
+        Task {
+            busy = true
+            sending = true
+            defer {
+                busy = false
+                sending = false
+            }
+            do {
+                let reply = try await fleet.sendMessage(session.name, text: text, interrupt: interrupt, host: session.hostId)
+                result = (reply.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if reply.ok == false {
+                    refused += 1
+                } else {
+                    accepted += 1
+                    message = ""
+                    interruptFirst = false
+                }
+            } catch {
+                result = "\(error.localizedDescription) \(SendWords.kept)"
+                refused += 1
+            }
+            await reload()
+            await onChange()
+        }
     }
 
     /// The ask card, the one thing on the page that wears a tone: the

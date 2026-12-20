@@ -19,6 +19,18 @@ them, and in the first 4,000 of Next.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **You can send a running session a message.** Its page has a message field
+  now, where there was only Remote Control: what you write is typed into the
+  session as its next instructions. If it is working, the message waits and
+  is typed when it is back at its prompt, and you can choose to interrupt it
+  first. Nothing is ever typed into a question it is asking. The field shows
+  only on sessions that are yours; an admin can read and stop somebody
+  else's session and cannot type into it. A message that waits longer than a
+  day, or whose session stops, is dropped, and you are told. Agents get the
+  same as `fleet_send`, and on a machine that takes only what you signed, an
+  MCP client needs its own switch first: You, Delegations, "Send messages to
+  my sessions". Machines need updating to take one, and say so until then.
+
 - **A machine's sessions no longer reach its own network unless whoever
   runs it says so.** Behind the egress limit, a site whose name leads to the
   machine's LAN, its Tailscale or carrier-grade NAT addresses, or IPv6 local

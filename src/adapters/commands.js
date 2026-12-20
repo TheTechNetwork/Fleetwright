@@ -53,6 +53,11 @@
  *   A NAME, never the value: the value is a file on this box the session reads
  *   at runtime over the hook socket, and a caller that could supply it would be
  *   handing a durable credential to that agent. See src/core/secret-store.js
+ * @property {string} [message]    the words `/send` types into a running
+ *   session (protocol 34), carried as a FIELD and never on the line: a line
+ *   is split on spaces and logged, and a message is neither flags nor a log
+ * @property {string} [messageId]  which send it is: the intent's id, so a
+ *   retry is answered and not typed again
  * @property {string} [member]     the member a start runs as, by id, when it
  *   was started as one (docs/members.md). `actor` is then that member's account
  * @property {string} [memberName]  that member's name, for the record
@@ -1888,6 +1893,49 @@ export const COMMANDS = {
       }
       const r = ctx.sessions.answer(name, option, promptRef || null);
       return { ok: r.ok, text: r.message };
+    },
+  },
+
+  // A MESSAGE, TYPED INTO A SESSION THAT IS ALREADY RUNNING (protocol 34).
+  //
+  // The owner's words: "types a text message into a running session's
+  // prompt, as if a person typed it." The line names the session and says
+  // whether to interrupt; THE WORDS ARE A FIELD (`ctx.message`), and a word
+  // after the name is refused rather than read as part of them. Otherwise
+  // `/send build rm -rf` would be a way to put text on a line that every
+  // surface logs and that parse() splits into flags. `answer` above stays an
+  // ordinal: it picks an option this box published, and this does not.
+  //
+  // WHO MAY is not asked here, as it is not for `answer`: the fleet's
+  // coordinator decides whose session it is, and this box's sidecar checks
+  // that again against its own records before the line reaches this file.
+  send: {
+    usage: '/send <name> [--interrupt]',
+    short: 'Type a message into a running session',
+    help:
+      'Types the message into the session’s prompt as its next instructions. A session at its prompt is typed to now; one that is working ' +
+      'is not interrupted, and the message waits in line until it is back at its prompt. Nothing is typed into a question. ' +
+      '--interrupt presses Esc first, which stops what it is doing. The words travel beside the command, never on it.',
+    run: async (ctx, args, flags) => {
+      const [name, ...more] = args;
+      if (!name) return { ok: false, text: 'Usage: /send <name> [--interrupt]' };
+      if (more.length) {
+        return { ok: false, code: 'bad_params', text: 'The message is sent beside the command, not on it: /send takes a session’s name and nothing after it. Nothing was sent.' };
+      }
+      if (typeof ctx.message !== 'string' || !ctx.message.trim()) {
+        return { ok: false, code: 'bad_params', text: 'No message was sent. /send takes the words as a field, not an argument.' };
+      }
+      const r = await ctx.sessions.send({ name, text: ctx.message, actor: ctx.actor, id: ctx.messageId ?? null, interrupt: flags.has('interrupt') });
+      return {
+        ok: r.ok,
+        text: r.message,
+        ...(r.code ? { code: r.code } : {}),
+        ...(r.sent ? { sent: r.sent } : {}),
+        ...(typeof r.position === 'number' ? { position: r.position } : {}),
+        ...(typeof r.queuedMessages === 'number' ? { queuedMessages: r.queuedMessages } : {}),
+        ...(typeof r.interrupted === 'boolean' ? { interrupted: r.interrupted } : {}),
+        ...(r.why ? { why: r.why } : {}),
+      };
     },
   },
 

@@ -94,3 +94,107 @@ export function capturePane(name, lines = 120) {
 export function sendKeys(name, keys) {
   return tmux(['send-keys', '-t', paneTarget(name), ...keys]);
 }
+
+/**
+ * The visible screen of a session's pane and none of its scrollback: what is
+ * on it NOW. For reading where a session's prompt stands (prompt-state.js),
+ * where a dialog that was answered ten lines of scrollback ago must not be
+ * read as one that is up.
+ *
+ * @param {string} name
+ */
+export function captureScreen(name) {
+  const r = tmux(['capture-pane', '-t', paneTarget(name), '-p']);
+  return r.status === 0 ? r.stdout : '';
+}
+
+/**
+ * The same screen with its colours and attributes kept (`-e`), for the one
+ * question the plain text cannot answer: whether the words in an input box
+ * were typed, or are a dim hint the CLI drew there itself (prompt-state.js,
+ * inputIsHint).
+ *
+ * @param {string} name
+ */
+export function captureScreenStyled(name) {
+  const r = tmux(['capture-pane', '-t', paneTarget(name), '-p', '-e']);
+  return r.status === 0 ? r.stdout : '';
+}
+
+/**
+ * How many bytes go to a pane in one `send-keys`, and how long to wait
+ * before the next. MEASURED ON A REAL CLAUDE CODE PANE, not chosen: one burst
+ * of 1,200 bytes or more is read as a PASTE, shown as "[Pasted text #1]" and
+ * handed to the model wrapped in `<pasted_content>` tags, which is not "as if
+ * a person typed it"; bursts of up to 800 arrive as typing. 8,000 bytes in
+ * pieces of 64 every 15 ms and of 256 every 30 ms both arrived exact and
+ * unwrapped. These sit inside that with room on both sides, and
+ * scripts/claude-send-check.mjs holds them against the pinned release.
+ */
+export const TYPE_PIECE_BYTES = 120;
+export const TYPE_GAP_MS = 20;
+
+/**
+ * `bytes` cut into pieces of at most `max`, never through the middle of a
+ * UTF-8 character: a piece that ended on half of one would hand the pane a
+ * byte sequence it has to hold until the next `send-keys`, and a terminal
+ * that gives up on it first prints a replacement character.
+ *
+ * @param {Uint8Array} bytes @param {number} [max]
+ * @returns {Uint8Array[]}
+ */
+export function typingPieces(bytes, max = TYPE_PIECE_BYTES) {
+  /** @type {Uint8Array[]} */
+  const pieces = [];
+  for (let at = 0; at < bytes.length;) {
+    let end = Math.min(bytes.length, at + max);
+    // Back off continuation bytes (10xxxxxx) until `end` is a boundary.
+    while (end < bytes.length && end > at + 1 && (bytes[end] & 0xc0) === 0x80) end--;
+    pieces.push(bytes.subarray(at, end));
+    at = end;
+  }
+  return pieces;
+}
+
+/**
+ * Type bytes into a session's pane, exactly, as keys.
+ *
+ * `-H`, AND NEVER `-l`. A literal argument has to get past tmux's own
+ * reading of it first, and that was measured too: one ending in `;` loses
+ * the semicolon (tmux reads it as its command separator), and one beginning
+ * with `-` fails as an unknown flag. `-H` takes each byte as two hex digits,
+ * so there is nothing in a message for tmux to parse: not a flag, not a key
+ * name like `Enter` or `C-c`, not a separator. What a byte MEANS to the
+ * program in the pane is that program's business and the caller's to have
+ * checked (core/text.js messageProblem, core/messages.js).
+ *
+ * One `send-keys` per call: pacing the pieces is the caller's, because it is
+ * the only one that can wait (typeText).
+ *
+ * @param {string} name
+ * @param {Uint8Array} bytes
+ */
+export function typeBytes(name, bytes) {
+  if (!bytes.length) return { status: 0, stdout: '', stderr: '' };
+  return tmux(['send-keys', '-t', paneTarget(name), '-H', ...Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))]);
+}
+
+/**
+ * Type text into a session's pane the way a person's typing arrives: in
+ * small pieces, a moment apart (TYPE_PIECE_BYTES). Resolves false, having
+ * stopped, the first time tmux refuses a piece: the session went away, and
+ * what was typed so far is all that was.
+ *
+ * @param {string} name
+ * @param {string} text
+ * @param {{ sleep?: (ms: number) => Promise<void>, piece?: number, gap?: number }} [opts]
+ * @returns {Promise<boolean>}
+ */
+export async function typeText(name, text, { sleep = (ms) => new Promise((r) => setTimeout(r, ms)), piece = TYPE_PIECE_BYTES, gap = TYPE_GAP_MS } = {}) {
+  const pieces = typingPieces(new TextEncoder().encode(text), piece);
+  for (let i = 0; i < pieces.length; i++) {
+    if (typeBytes(name, pieces[i]).status !== 0) return false;
+    if (i + 1 < pieces.length) await sleep(gap);
+  }
+  return true;
+}

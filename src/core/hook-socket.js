@@ -97,6 +97,28 @@ export const ENGINE_CREDENTIAL_PATH = '/internal/engine-credential';
  */
 export const FLEET_PATH = '/internal/fleet';
 
+/**
+ * Where an engine runner asks for the next message sent to its session
+ * (`send`, protocol 34; core/messages.js). The runner draws no prompt of
+ * Claude Code's: it reads lines from a terminal in cooked mode, which cuts a
+ * long line short without an error and reads a line break as the end of one
+ * message, and it has no key handling for Esc. So it does not take a message
+ * through its pane. It asks here, while it waits at its prompt, and is handed
+ * the message whole; and it asks here, while a turn runs, whether somebody
+ * asked for it to be interrupted.
+ *
+ *   GET  /internal/message?hello=1     the runner says it collects its own
+ *   GET  /internal/message?wait=<ms>   the next message, or none in that long
+ *   GET  /internal/message?interrupt=<ms>  true as soon as an interrupt is asked
+ *
+ * The session is the socket, as everywhere here: a session asks for ITS OWN
+ * next message and can reach nobody else's. What it gains by asking is the
+ * words its own person sent it.
+ */
+export const MESSAGE_PATH = '/internal/message';
+/** The longest one ask is held: under the runner's own timeout, so the runner asks again rather than giving up. */
+export const MESSAGE_HOLD_MS = 25_000;
+
 /** Where the session's directory appears INSIDE the container, and the socket
  * in it. Fixed, because the session does not know (and must not need to know)
  * its own name on the host. The launcher also says it in the environment, as
@@ -212,6 +234,11 @@ export class HookSocketServer {
     this.engineCredential = engineCredential || null;
     /** @type {FleetAsks|null} */
     this.fleetAsks = fleetAsks || null;
+    // The messages waiting to be handed to sessions whose engine runner
+    // collects its own (MESSAGE_PATH): set by the session manager, which
+    // owns the queue (sessions.js). Null is a hub that keeps none.
+    /** @type {import('./messages.js').Messages|null} */
+    this.messages = null;
     this.log = logger || { info: () => {}, warn: () => {} };
     /** @type {Map<string, import('node:http').Server>} */
     this.servers = new Map();
@@ -307,6 +334,8 @@ export class HookSocketServer {
     // An ask it still holds is answered first, or the server would not close
     // until the fleet had: not known, since it may already have gone (H8).
     this.fleetAsks?.drop(name);
+    // And a runner's ask for a message, for the same reason.
+    this.messages?.letGo(name);
     const server = this.servers.get(name);
     if (server) {
       this.servers.delete(name);
@@ -329,6 +358,7 @@ export class HookSocketServer {
    */
   async closeAll() {
     this.fleetAsks?.drop(null);
+    this.messages?.letGo(null);
     const servers = [...this.servers.values()];
     this.servers.clear();
     await Promise.all(servers.map((server) => new Promise((resolve) => server.close(() => resolve(null)))));
@@ -354,6 +384,7 @@ export class HookSocketServer {
     if (route === SESSION_EVENT_PATH) return this.#event(name, req, res);
     if (route === ENGINE_CREDENTIAL_PATH) return this.#engineCredential(name, req, res);
     if (route === FLEET_PATH) return this.#fleet(name, req, res);
+    if (route === MESSAGE_PATH) return this.#message(name, req, res);
     if (route !== HOOK_PATH) {
       return json(res, 404, { ok: false, error: 'not found' });
     }
@@ -546,6 +577,46 @@ export class HookSocketServer {
     const answer = this.engineCredential(name, kind, keeping ? body.value : null);
     this.log.info(`engine-credential: ${answer.ok ? (keeping ? 'kept a renewed' : 'served') : 'refused'} ${kind.slice(0, 20) || '(none)'} ${keeping ? 'from' : 'for'} ${name}${answer.ok ? '' : ` — ${answer.error}`}`);
     return json(res, answer.ok ? 200 : 404, answer);
+  }
+
+  /**
+   * An engine runner asking for its next message, or whether to stop
+   * (MESSAGE_PATH). Answered from the hub's queue for THIS socket's session
+   * and no other.
+   *
+   * @param {string} name
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:http').ServerResponse} res
+   */
+  async #message(name, req, res) {
+    if (!this.messages) return json(res, 404, { ok: false, error: 'not found' });
+    if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'GET only' });
+    // ONE CONNECTION AN ASK. A runner asks every couple of seconds for as
+    // long as its session lives, and on a connection kept alive between
+    // asks this socket could never be closed: closing waits for every
+    // connection, and that one is never idle long enough to be dropped. A
+    // hub being stopped would wait on every engine session it has.
+    res.setHeader('connection', 'close');
+    const query = new URLSearchParams((req.url || '').split('?')[1] ?? '');
+    const held = (/** @type {string} */ key) => {
+      const n = Number(query.get(key));
+      return Number.isFinite(n) && n > 0 ? Math.min(n, MESSAGE_HOLD_MS) : 0;
+    };
+    if (query.has('hello')) {
+      this.messages.hello(name);
+      return json(res, 200, { ok: true });
+    }
+    req.socket.setTimeout(MESSAGE_HOLD_MS + 5_000);
+    // A RUNNER THAT STOPPED WAITING (its turn ended, or it is gone) closes
+    // its request unanswered: the queue is told, so nothing is handed to a
+    // request nobody reads and no later interrupt is answered to a turn that
+    // is over.
+    const gone = (/** @type {() => void} */ left) => void res.on('close', () => {
+      if (!res.writableEnded) left();
+    });
+    if (query.has('interrupt')) return json(res, 200, { ok: true, interrupt: await this.messages.interruptAsked(name, held('interrupt'), gone) });
+    const message = await this.messages.collect(name, held('wait'), gone);
+    return json(res, 200, { ok: true, message: message ? { id: message.id, text: message.text } : null });
   }
 
   /**
