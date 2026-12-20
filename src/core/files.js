@@ -309,6 +309,12 @@ cat > "$t"
  * branch is the one; without, the first found. Read-only, with no network,
  * like every read here.
  *
+ * THE BRANCH AS A FULL REF, never git's short name for it: with a tag of the
+ * same name git shortens refs/heads/task/t12 to "heads/task/t12", and a
+ * checkout on the task's own branch would then not be found as on it. The
+ * second line is the full ref, or HEAD when detached; a checkout with no
+ * commit yet is passed over, as it always was.
+ *
  * Kept as text so a test runs the same script against a directory.
  */
 export const CHECKOUT_FACTS_SCRIPT = `
@@ -317,12 +323,13 @@ found=""
 for d in "$t" "$t"/*/; do
   d="\${d%/}"
   [ -d "$d/.git" ] || continue
-  b=$(git -c safe.directory='*' -C "$d" rev-parse --abbrev-ref HEAD 2>/dev/null) || continue
-  if [ -z "$want" ] || [ "$b" = "$want" ]; then found="$d"; break; fi
+  git -c safe.directory='*' -C "$d" rev-parse -q --verify HEAD >/dev/null 2>&1 || continue
+  r=$(git -c safe.directory='*' -C "$d" symbolic-ref -q HEAD 2>/dev/null)
+  if [ -z "$want" ] || [ "$r" = "refs/heads/$want" ]; then found="$d"; break; fi
 done
 [ -n "$found" ] || exit 7
 if [ "$found" = "$t" ]; then echo "."; else basename "$found"; fi
-git -c safe.directory='*' -C "$found" rev-parse --abbrev-ref HEAD
+git -c safe.directory='*' -C "$found" symbolic-ref -q HEAD 2>/dev/null || echo HEAD
 echo "@@status"
 git -c safe.directory='*' -C "$found" status --short 2>/dev/null | head -n 40
 echo "@@log"
@@ -337,32 +344,44 @@ git -c safe.directory='*' -C "$found" log -5 --oneline 2>/dev/null
  * NOT PUSHED, and no hook of the repository's runs: this is the box writing
  * one file it composed, in a container with no network, and a pre-commit
  * hook is the session's code.
+ *
+ * The branch is compared as the full ref, for the reason CHECKOUT_FACTS_SCRIPT
+ * gives.
  */
 export const COMMIT_HANDOFF_SCRIPT = `
 [ -d "$t/.git" ] || { echo "not a checkout" >&2; exit 4; }
-[ "$(git -c safe.directory='*' -C "$t" rev-parse --abbrev-ref HEAD 2>/dev/null)" = "$2" ] || { echo "not on that branch" >&2; exit 4; }
+[ "$(git -c safe.directory='*' -C "$t" symbolic-ref -q HEAD 2>/dev/null)" = "refs/heads/$2" ] || { echo "not on that branch" >&2; exit 4; }
 cat > "$t/HANDOFF.md" || exit 4
 git -c safe.directory='*' -C "$t" add -- HANDOFF.md || exit 4
 git -c safe.directory='*' -c core.hooksPath=/dev/null -c user.name=Fleetwright -c user.email=fleetwright@localhost -C "$t" commit -q --no-verify -m "Handoff note: one engine stopped and the next continues" -- HANDOFF.md
 `;
 
 /**
+ * @typedef {{ where: string, ref: string|null, branch: string, status: string, log: string }} CheckoutFacts
+ *   `ref` is the full ref (refs/heads/...), null when detached, and is what a
+ *   branch is compared with. `branch` is for a person to read: the branch's
+ *   name, or HEAD when detached.
+ */
+
+/**
  * What the facts script printed, as fields. Null when it found no checkout.
  *
  * @param {string} out
- * @returns {{ where: string, branch: string, status: string, log: string }|null}
+ * @returns {CheckoutFacts|null}
  */
 export function readCheckoutFacts(out) {
   const lines = String(out ?? '').split('\n');
   const s = lines.indexOf('@@status');
   const l = lines.indexOf('@@log');
   if (s !== 2 || l < s || !lines[0] || !lines[1]) return null;
-  return { where: lines[0].trim(), branch: lines[1].trim(), status: lines.slice(s + 1, l).join('\n'), log: lines.slice(l + 1).join('\n').trimEnd() };
+  const head = lines[1].trim();
+  const ref = head.startsWith('refs/heads/') ? head : null;
+  return { where: lines[0].trim(), ref, branch: ref ? ref.slice('refs/heads/'.length) : head, status: lines.slice(s + 1, l).join('\n'), log: lines.slice(l + 1).join('\n').trimEnd() };
 }
 
 /**
  * @param {import('../config.js').Config} cfg @param {string} name @param {string|null} [branch]
- * @returns {{ where: string, branch: string, status: string, log: string }|null}
+ * @returns {CheckoutFacts|null}
  */
 export function checkoutFacts(cfg, name, branch = null) {
   if (!cfg.sandbox) return null;
