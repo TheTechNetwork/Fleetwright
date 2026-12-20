@@ -28,6 +28,7 @@ import { PassThrough } from 'node:stream';
 import { CoordinatorCore } from '../src/fleet/coordinator/core.js';
 import { mcpTasksRoute, MCP_TASK_WORK_MS, MCP_TASK_TTL_MS } from '../src/fleet/coordinator/mcp-tasks.js';
 import { tasksRoute } from '../src/fleet/coordinator/org-tasks.js';
+import { OrgMembers } from '../src/fleet/coordinator/org-members.js';
 import { McpServer } from '../src/mcp/server.js';
 import { PROTOCOL_VERSION, MESSAGE_ID_PROTOCOL } from '../src/fleet/protocol/intents.js';
 import { NO_SUCH_TASK } from '../sandbox/mcp-wire.mjs';
@@ -357,6 +358,108 @@ test('a box’s event ends only the MCP tasks of people who may act on the sessi
   await health();
   await says('ops', { event: 'session.awaiting-input', name: 'probe', prompt: { question: 'Do you want to proceed?' } });
   assert.equal(core.mcpTasks.byId.get(taskId)?.status, 'completed');
+});
+
+test('a session its box stopped listing still ends what follows it: a message dropped, a session ended, and a poll that finds it gone', async () => {
+  // A session stopped, or its machine restarted, and the box's next health
+  // no longer listed it. Then the box said the message waiting for it was
+  // never typed, because the session ended first (watcher.js says that
+  // again after a restart, as the one thing a restart did), or that the
+  // session ended. With no claim left in the registry those events told
+  // nobody, and a poll of a run found nothing to ask, so both MCP tasks
+  // stayed working for a day. Whose each was had been settled when it was
+  // made; an end tells that person of their own session's end, and a
+  // question, which is somebody's words, still tells nobody.
+  const { core, records, says, health } = await fleet();
+  const { ask } = serverAs(core, NINA);
+  const send = (await ask(call(1, 'fleet_send', { name: 'ninas', text: WORDS }))).result;
+  const ended = (await ask(call(2, 'fleet_start', { name: 'probe', task: 'go', host: 'ops' }))).result;
+  const asking = (await ask(call(3, 'fleet_start', { name: 'probe-q', task: 'go', host: 'ops' }))).result;
+  const gone = (await ask(call(4, 'fleet_start', { name: 'probe-g', task: 'go', host: 'ops' }))).result;
+  for (const r of [send, ended, asking, gone]) assert.equal(r.resultType, 'task', JSON.stringify(r).slice(0, 200));
+  for (const name of ['ninas', 'probe', 'probe-q', 'probe-g']) delete records[name];
+  await health();
+  await says('ops', { event: 'session.message-dropped', name: 'ninas', by: `fleet:${NINA.email}`, bytes: WORDS.length, why: 'ended', messageId: 'msg-1' });
+  await says('ops', { event: 'session.ended', name: 'probe' });
+  await says('ops', { event: 'session.awaiting-input', name: 'probe-q', prompt: { question: 'SOMEBODYS-QUESTION: deploy?' } });
+  const s = (await ask(modern(5, 'tasks/get', { taskId: send.taskId }))).result;
+  assert.deepEqual([s.status, s.result?.isError], ['completed', true], JSON.stringify(s).slice(0, 300));
+  assert.match(s.result.content[0].text, /was never typed: the session ended first\. It is not typed late; send it again if it is still wanted\.$/);
+  assert.equal(core.mcpTasks.byId.get(ended.taskId)?.status, 'completed');
+  assert.match(String(core.mcpTasks.byId.get(ended.taskId)?.result?.content[0].text), /probe has ended\. Its output is still readable with fleet_read_log/);
+  assert.equal(core.mcpTasks.byId.get(asking.taskId)?.status, 'working', 'a question about a session nobody holds ended an MCP task');
+  assert.doesNotMatch(JSON.stringify(core.mcpTasks.serialise()), /SOMEBODYS-QUESTION/);
+  // No event came for probe-g: the poll reads the box's own list, which a
+  // health frame after the MCP task was made no longer has it in.
+  const g = (await ask(modern(6, 'tasks/get', { taskId: gone.taskId }))).result;
+  assert.equal(g.status, 'completed', JSON.stringify(g).slice(0, 300));
+  assert.match(g.result.content[0].text, /probe-g is no longer on ops: its box’s list of sessions does not have it, so it has ended\./);
+});
+
+test('a send’s MCP task is made and ended only for the person who sent the message, as the box records the send', async () => {
+  // The memory of what boxes said of messages was keyed by box, message and
+  // session and not by sender, and the follow rule was "may act on the
+  // session": manages as well as starts as. So Kim, who manages Debbie,
+  // could follow Nina's message to a session running as Debbie, and a box
+  // naming somebody else as its sender ended Nina's. The feed shows a
+  // message's events to its session's person and an admin, and a drop's
+  // push goes to its sender; an MCP task about a message is its sender's.
+  const { core, records, says, health } = await fleet();
+  const ELI = { email: 'eli@example.test', admin: true };
+  const org = new OrgMembers({ now: () => Date.now() });
+  for (const [id, m] of /** @type {Array<[string, any]>} */ ([
+    ['eli', { name: 'Eli', kind: 'person', email: ELI.email, role: 'owner' }],
+    ['kim', { name: 'Kim', kind: 'person', email: KIM.email, role: 'team lead', reportsTo: 'eli' }],
+    ['nina', { name: 'Nina', kind: 'person', email: NINA.email, role: 'engineer', reportsTo: 'eli' }],
+    ['debbie', { name: 'Debbie', kind: 'agent', role: 'software engineer', reportsTo: 'kim' }],
+  ])) assert.equal(org.set(ELI, id, m).ok, true, id);
+  core.org = org;
+  core.memberCustody = new Map([['debbie', [NINA.email]]]);
+  records.loosies = { name: 'loosies', status: 'running', createdBy: 'fleet:debbie@members.invalid', member: 'debbie', startedBy: 'fleet:gone@example.test', createdAt: 1_000 };
+  await health();
+  // Nina may start as Debbie, so the fleet sends for her to a session
+  // running as Debbie that somebody else started (send-coordinator.test.js).
+  const sent = await core.dispatch({ verb: 'send', params: { name: 'loosies', text: WORDS }, actor: NINA.email, requester: NINA });
+  assert.equal(sent.messageId, 'msg-1', JSON.stringify(sent).slice(0, 300));
+  /** @param {any} who */
+  const make = (who) => mcpTasksRoute(core, 'POST', '/api/mcp/tasks', who, async () => ({ kind: 'send', session: 'loosies', hostId: 'ops', messageId: 'msg-1' }));
+  // Kim may read and stop loosies, as Debbie's manager, and did not send
+  // msg-1: no MCP task over it is hers, in the words a session she may
+  // not follow gets.
+  const kims = await make(KIM);
+  assert.deepEqual([kims?.status, kims?.body?.ok, kims?.body?.text], [400, false, 'No session named loosies on ops is yours to follow.']);
+  const made = await make(NINA);
+  assert.equal(made?.body?.ok, true, made?.body?.text);
+  const mine = made?.body?.task;
+  // A box that says somebody else sent msg-1 ends nothing of Nina's.
+  await says('ops', { event: 'session.message-delivered', name: 'loosies', by: `fleet:${KIM.email}`, bytes: 3, waitedMs: 0, confirmed: 'hook', messageId: 'msg-1' });
+  assert.equal(core.mcpTasks.byId.get(mine.taskId)?.status, 'working', 'a message another person sent ended this MCP task');
+  // Nor one that names nobody, on a session whose person is not Nina: the
+  // drop's push would tell its person, Gus, and nobody else.
+  await says('ops', { event: 'session.message-delivered', name: 'loosies', by: null, bytes: 3, waitedMs: 0, confirmed: 'hook', messageId: 'msg-1' });
+  assert.equal(core.mcpTasks.byId.get(mine.taskId)?.status, 'working', 'a message that names no sender ended an MCP task its session’s person did not make');
+  // Nina's own word ends it.
+  await says('ops', { event: 'session.message-delivered', name: 'loosies', by: `fleet:${NINA.email}`, bytes: WORDS.length, waitedMs: 0, confirmed: 'hook', messageId: 'msg-1' });
+  assert.equal(core.mcpTasks.byId.get(mine.taskId)?.status, 'completed');
+});
+
+test('a box’s word about a message ends a send’s MCP task only while its person may still send to that session, and only the session it was said of', async () => {
+  // Two guards nothing held before: an event about a session that is now
+  // somebody else's, and what a box said early of a message under another
+  // session's name, each end nothing.
+  const { core, records, says, health, answer } = await fleet();
+  const { ask } = serverAs(core, NINA);
+  const handed = (await ask(call(1, 'fleet_send', { name: 'ninas', text: WORDS }))).result;
+  records.ninas = { ...records.ninas, createdBy: `fleet:${KIM.email}` };
+  await health();
+  await says('ops', { event: 'session.message-delivered', name: 'ninas', by: `fleet:${NINA.email}`, bytes: WORDS.length, waitedMs: 0, confirmed: 'hook', messageId: 'msg-1' });
+  assert.equal(core.mcpTasks.byId.get(handed.taskId)?.status, 'working', 'a session that is now Kim’s ended Nina’s MCP task');
+  records.ninas = { ...records.ninas, createdBy: `fleet:${NINA.email}` };
+  await health();
+  answer.early = (messageId) => [{ event: 'session.message-delivered', name: 'olds', by: `fleet:${NINA.email}`, bytes: WORDS.length, waitedMs: 1000, confirmed: 'hook', messageId }];
+  const early = (await ask(call(2, 'fleet_send', { name: 'ninas', text: WORDS }))).result;
+  assert.equal(early.resultType, 'task');
+  assert.equal(core.mcpTasks.byId.get(early.taskId)?.status, 'working', 'what was said of another session ended this MCP task');
 });
 
 test('a message typed before its MCP task was made ends that MCP task when it is made', async () => {
