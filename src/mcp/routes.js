@@ -104,34 +104,40 @@ function originAllowed(origin, allowed) {
 export const ANTHROPIC_CLIENT_ORIGINS = Object.freeze(['https://claude.ai', 'https://claude.com', 'https://www.claude.com']);
 
 /**
- * What an `Mcp-Name` header says, decoded (SEP-2243): a value a header cannot
- * carry as it is, a name outside printable ASCII, arrives as `=?base64?…?=`,
- * and a client may percent-encode one. Every reading it has, so a name
- * encoded right is the name it encodes; compared as it came, it was refused
- * as a mismatch. A value no reading makes the body's is still refused.
+ * What an `Mcp-Name` header says, read the one way SEP-2243 writes it, or
+ * null for a value it does not write.
+ *
+ * TWO FORMS, AND ONLY TWO. A value whose every character a header carries as
+ * it is (a printable ASCII character, a space or a tab, and nothing at either
+ * end that a header's parsing trims) is the name as it is. Anything else is
+ * sent as `=?base64?…?=`, the markers in lower case, around the UTF-8 in
+ * base64; a value that has those markers is always that, never a name that
+ * happens to look like one. A value in neither form names nothing.
+ *
+ * IT READ MORE THAN THAT, and every extra reading was a way through. It
+ * decoded percent-escapes and took the markers in any case, which the
+ * revision does not, so a gateway that refuses `fleet_stop` by its header,
+ * as SEP-2243 means a gateway to, let `fleet_sto%70` or `=?BASE64?…?=`
+ * through, and this server, reading the header as the body's name, called
+ * it a match: the split "Server Validation" exists to stop. And it took a
+ * character no header carries as it is as itself.
  *
  * @param {string|null} value
- * @returns {string[]}
+ * @returns {string|null}
  */
-function namesIn(value) {
-  if (value === null) return [];
-  const out = [value];
-  const b64 = /^=\?base64\?([A-Za-z0-9+/]*={0,2})\?=$/i.exec(value.trim());
-  if (b64) {
+function nameIn(value) {
+  if (value === null) return null;
+  if (value.startsWith('=?base64?') && value.endsWith('?=')) {
+    // Whole groups of four, padded at the end and nowhere else.
+    const b64 = value.length >= 11 ? value.slice(9, -2) : '!';
+    if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(b64)) return null;
     try {
-      out.push(new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(b64[1]), (ch) => ch.charCodeAt(0))));
+      return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)));
     } catch {
-      // Not base64 of UTF-8: no reading but the one it came as.
+      return null;
     }
   }
-  if (value.includes('%')) {
-    try {
-      out.push(decodeURIComponent(value));
-    } catch {
-      // A stray `%` is a character, not an escape.
-    }
-  }
-  return out;
+  return value !== '' && value === value.trim() && /^[\t\x20-\x7e]*$/.test(value) ? value : null;
 }
 
 /** Which field of the body `Mcp-Name` repeats, by method. */
@@ -182,7 +188,7 @@ function headerRefusal(body, header) {
   // A Map, because the key is the client's method: on an object literal,
   // `constructor` would find Object and read the body's params by it.
   const field = NAMED_BY.get(String(body.method));
-  if (field && typeof body.params?.[field] === 'string' && !namesIn(header('mcp-name')).includes(body.params[field])) {
+  if (field && typeof body.params?.[field] === 'string' && nameIn(header('mcp-name')) !== body.params[field]) {
     return mismatch(`Header mismatch: Mcp-Name does not match the body's ${field}`);
   }
   return null;
@@ -190,9 +196,11 @@ function headerRefusal(body, header) {
 
 /**
  * The HTTP status of a modern request's answer, where the spec gives one: a
- * method this server does not have is 404, an unsupported version and a
- * malformed request 400 (Streamable HTTP, 2026-07-28). Everything a handler
- * answers stays in-band on 200, as every legacy answer does.
+ * method this server does not have is 404, an unsupported version, a
+ * missing client capability and a malformed request 400 (Streamable HTTP,
+ * 2026-07-28; -32020 is headerRefusal's). Everything else a handler answers
+ * stays in-band on 200, an unknown MCP task's -32602 included, as every
+ * legacy answer does.
  *
  * @param {any} body @param {any} reply
  */
@@ -200,7 +208,10 @@ function modernStatus(body, reply) {
   if (Array.isArray(body) || !eraOf(body).modern || !reply?.error) return 200;
   const code = reply.error.code;
   if (code === CODES.methodNotFound) return 404;
-  if (code === CODES.unsupportedVersion || code === CODES.invalidRequest || code === CODES.parse) return 400;
+  // AND A MISSING CAPABILITY (-32021), which the revision says is 400 on
+  // HTTP however it arises: a client that did not declare MCP tasks asking
+  // for one was answered it on 200.
+  if (code === CODES.unsupportedVersion || code === CODES.invalidRequest || code === CODES.parse || code === CODES.missingCapability) return 400;
   return 200;
 }
 
