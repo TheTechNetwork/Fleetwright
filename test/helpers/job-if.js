@@ -44,3 +44,31 @@ export function jobRuns(job, { github, needs = {}, cancelled = false }) {
     github, ctx, success, () => true, () => !success() && !cancelled, () => cancelled,
   );
 }
+
+/**
+ * A `with:` or `env:` value as GitHub hands it to a step on one run: each
+ * `${{ }}` in it evaluated and put back as text, which is what an action's
+ * input is (`true` is the string "true"). For the values that decide what a
+ * run does and that nothing else executes: sandbox.yml's builds read whether
+ * they may use a cache from one. The same operators as above, and `format()`.
+ *
+ * @param {unknown} value
+ * @param {object} run
+ * @param {Record<string, any>} run.github
+ * @param {Record<string, string>} [run.env]
+ * @param {Record<string, string>} [run.matrix]
+ * @param {Record<string, { outputs: Record<string, string> }>} [run.steps]
+ * @returns {string}
+ */
+export function valueOn(value, { github, env = {}, matrix = {}, steps = {} }) {
+  const format = (/** @type {string} */ text, /** @type {unknown[]} */ ...args) => text.replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)]));
+  return String(value).replace(/\$\{\{([\s\S]*?)\}\}/g, (_, /** @type {string} */ inner) => {
+    const expr = inner.trim();
+    for (const name of expr.replace(/'[^']*'/g, '').match(/[A-Za-z_][\w.-]*/g) || []) {
+      assert.match(name, /^(github\.(event_name|repository_owner)|env\.\w+|matrix\.\w+|steps\.\w+\.outputs\.\w+|format)$/,
+        `the value names ${name}, which this evaluator does not know — extend it rather than guess`);
+    }
+    const js = expr.replace(/([!=])=/g, '$1==');
+    return String(new Function('github', 'env', 'matrix', 'steps', 'format', `return (${js});`)(github, env, matrix, steps, format));
+  });
+}
