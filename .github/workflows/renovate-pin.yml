@@ -22,6 +22,14 @@ name: Renovate pin
 # the red is the Android build itself, whose wrapper refuses a download that
 # does not match.
 #
+# AND TRIVY'S DIGEST, an eighth, for a version in a script of ours.
+# Renovate moves TRIVY_VERSION in scripts/trivy.mjs, and the script refuses
+# the archive it downloads unless its SHA-256 is the one on the next line.
+# scripts/pin-trivy.mjs writes that from the release's own checksum file,
+# once the release and both files are three days old and GitHub's own digest
+# of the archive agrees. Until it has, test/trivy.test.js is red, and so is
+# trivy.yml's first step.
+#
 # The pull request used to tell a person to run the script and commit what it
 # wrote, and the person was the slowest part of every one of those updates:
 # #1098 sat red for four days, was rebased three times as main moved, and lost
@@ -138,7 +146,7 @@ jobs:
       # neighbours in src/; the same install CI's test job does.
       - run: npm install --no-audit --no-fund
 
-      # ALL SEVEN, EVERY TIME. One pull request moves one name, and the
+      # ALL EIGHT, EVERY TIME. One pull request moves one name, and the
       # scripts whose name has not moved say "already pinned" and touch
       # nothing, so there is nothing to decide here about which to run. Each
       # runs to its own end: a refusal (a build inside its soak, a guest agent
@@ -149,12 +157,13 @@ jobs:
         id: pin
         env:
           # pin-xo-installer and pin-homebrew-install ask GitHub for the
-          # commit's date; past the anonymous rate limit with this.
+          # commit's date, and pin-trivy for a release's; past the anonymous
+          # rate limit with this.
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -u
           failed=0
-          for script in pin-images pin-edge-image pin-guest-agent pin-xo-installer pin-homebrew-install pin-node-pkg pin-gradle-wrapper; do
+          for script in pin-images pin-edge-image pin-guest-agent pin-xo-installer pin-homebrew-install pin-node-pkg pin-gradle-wrapper pin-trivy; do
             echo "::group::node scripts/$script.mjs"
             node "scripts/$script.mjs" || failed=1
             echo "::endgroup::"
@@ -184,6 +193,9 @@ jobs:
       # and the Gradle wrapper's properties, where pin-gradle-wrapper writes
       # the distribution's checksum beside its address.
       #
+      # AND scripts/trivy.mjs, by name and not all of scripts/: the one line
+      # pin-trivy writes is in the script that downloads Trivy.
+      #
       # A push that is refused is a branch Renovate moved while this ran; the
       # push that moved it has already started this again on the new commit.
       - name: Commit and push what was written
@@ -198,7 +210,7 @@ jobs:
           git diff --stat
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -A src install/fleetwright-pve-setup install/install.sh apps/ios/Fleetwright/vnc.html apps/android/app/src/main/assets/vnc.html apps/android/gradle/wrapper/gradle-wrapper.properties
+          git add -A src install/fleetwright-pve-setup install/install.sh apps/ios/Fleetwright/vnc.html apps/android/app/src/main/assets/vnc.html apps/android/gradle/wrapper/gradle-wrapper.properties scripts/trivy.mjs
           git commit -q -F - <<'MSG'
           Pin the rest of what Renovate moved
 

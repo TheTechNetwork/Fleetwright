@@ -27,6 +27,10 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `ios.yml` — `release-app-store` | **full** release (not a prerelease) | App Store Connect |
 | `ios-profile.yml` | manual (`workflow_dispatch`) | App Store Connect API key (`ASC_*`) |
 | `codeql.yml` | every push and PR, plus weekly; Swift, the one on a macOS runner, never on a PR and on a push only when `apps/ios` or the workflow changed since the last commit on `main` it passed on ([below](#macos-runners-are-the-scarce-kind)) | none |
+| `trivy.yml` — `repository` | every PR, merge-queue run and push to `main`, and daily against `main`: Trivy over the three npm lockfiles, the four Containerfiles and every file for a secret. On a PR it scans the commit the PR is merged onto and the merge, and **fails only for a critical or high finding with a fix that the PR brings**; see [below](#trivy-beside-renovate) | none |
+| `trivy.yml` — `image` | PRs, for the images their files go into (`scripts/trivy.mjs`, `targetsTouched`), built from the tree; daily, all four, the session image as published on GHCR. Reports what is installed in each and fails for no finding | none |
+| `trivy.yml` — `report` | after the two above, except on a fork's PR and in a merge queue: uploads each scan to code scanning under its own category (`trivy-repository`, `trivy-session`, …) | none — `GITHUB_TOKEN` with `security-events: write`, in a job that never has Trivy |
+| `trivy.yml` — `gate` (`Trivy passed`) | every run | none |
 | `sandbox.yml` — `image` | pushes touching `sandbox/`, once `smoke` has passed on that push | none — `GITHUB_TOKEN` with `packages: write`, publishing the session image to GHCR as `latest`, `web` (with a browser), `engines` (with Codex and OpenCode) and `web-engines` (with both). Each architecture is built on its own runner, amd64 on `ubuntu-26.04` and arm64 natively on `ubuntu-26.04-arm` (it was emulated under QEMU, which killed Node one run in forty), and pushed untagged by digest; `publish` then gives each variant its names on an index of both halves, so neither architecture is published without the other. What `smoke` ran is its own build of the same Containerfile at the same commit, on each architecture; what is published is built again from it minutes later |
 | `edge-image.yml` | PRs and pushes touching `scripts/edge-image/`, `scripts/opnsense-room.mjs` or itself; manual, with a release to build | none — `GITHUB_TOKEN` with `contents: write` publishing the edge router image as a release, which the host downloads (`EDGE_IMAGE`) and Renovate moves the pin to; `id-token`/`attestations: write` for its provenance; a PR only uploads an artifact. See [`scripts/edge-image/README.md`](../scripts/edge-image/README.md) |
 | `host-release.yml` — `package` | PRs and pushes to main touching what a host runs (`bin/`, `src/`, `install/`, `sandbox/`, the builders) | none — builds the tarball twice and compares, runs every entry point the way the unit does |
@@ -1451,6 +1455,165 @@ attached to; `--no-build-cache`, because a restored cache entry makes
 nothing. Both mistakes produce a **green run with an empty database**, which is
 worse than a red one.
 
+## Trivy, beside Renovate
+
+> We should use trivy side by side with renovate
+
+Renovate moves a version forward and says nothing about the ones it has not
+moved. `trivy.yml` says which of what is here **now** has a published
+vulnerability, which Containerfile is written a way Trivy's checks object to,
+and whether anybody committed a secret. The two do not talk to each other.
+Where they meet is one line in `renovate.json`, `osvVulnerabilityAlerts`:
+Renovate reads OSV and opens a fix for a *direct* npm or Maven dependency
+that has an advisory, with no soak (`vulnerabilityAlerts`). What that leaves
+is what Renovate cannot see and Trivy can: a dependency of a dependency, a
+package in an image, a Containerfile, a secret.
+
+### What is scanned, and what is not
+
+| | what Trivy reads | on |
+|---|---|---|
+| `repository` | `package-lock.json`, `worker/package-lock.json`, `push-relay/package-lock.json`, development dependencies included; `sandbox/Containerfile`, `sandbox/egress/Containerfile`, `sandbox/machine/Containerfile` and `worker/Containerfile`, by the Dockerfile checks compiled into the pinned binary; every tracked file, for a secret | every PR, merge-queue run, push to `main`, and daily |
+| `image (session)` | the session image with a browser and both engines, which holds every package the other three variants do: Debian's packages, npm's, the Go binaries | a PR that changes `sandbox/` (built from its tree); daily, the image **as published** on GHCR |
+| `image (egress)`, `(coordinator)`, `(machine)` | the same, for the egress proxy, the coordinator's container and the machine image | a PR whose files go into one; daily, built from `main` |
+
+Left out, because Trivy has nothing to read:
+
+- **The Android app's Gradle dependencies.** Trivy reads `gradle.lockfile` and
+  there is none. Turning on Gradle's dependency locking and committing the
+  lockfile would bring them in (Renovate can keep such a file current); that is
+  a change to the app's build, so it is its own pull request. Until then
+  `osvVulnerabilityAlerts` covers the direct ones.
+- **The iOS app's Swift packages.** Trivy reads `Package.resolved`, which
+  Xcode writes beside the project XcodeGen generates, and neither is
+  committed. Three packages, pinned exactly in `apps/ios/project.yml`;
+  nothing here or in Renovate checks them against an advisory.
+- **The edge router's disk image**, which is FreeBSD (OPNsense), and the
+  cloud images a VM is made from: not ours, pinned by digest, patched by
+  their vendors.
+- **The workflows.** Trivy has no checks for GitHub Actions; CodeQL's
+  `actions` analysis reads them (`codeql.yml`). Trivy's secret scan does.
+- `xo-plugin/`, which has a `package.json` with no dependencies.
+
+### What fails a pull request
+
+A finding that is **critical or high, has a fix, and was not there before the
+pull request.** Everything else is reported and blocks nothing.
+
+Trivy cannot say "introduced by this pull request". So the `repository` job
+scans twice against one copy of the database, the commit the pull request is
+merged onto and then the merge, and subtracts. A finding is the same finding
+when the file, the rule and the package at its version are the same (for a
+misconfiguration its sentence, for a secret the matched line), never a line
+number. Each scan takes about a second.
+
+- A package the pull request moves to another version that is still
+  vulnerable counts as new: the pull request is touching it, and the fix is
+  one version further.
+- A misconfiguration or a committed secret is always "has a fix": it is in a
+  file the pull request is editing.
+- **No image fails anything.** What is in an image is what Debian served on
+  the day it was built, not what the pull request wrote; and a bump of
+  Claude Code that brings a vulnerable package inside it is not something a
+  version of ours can fix.
+- **The daily run fails for no finding.** Its findings are under *Security →
+  Code scanning*, tool *Trivy*, and in the run's summary.
+
+That makes "new since the base" the baseline, and it is why turning this on
+blocked nobody on its first day: the eight critical and high findings `main`
+had were all there before every pull request. **The price is that a finding
+already on `main` never fails anything.** It is an open alert, and a person
+or Renovate closes it.
+
+GitHub puts a check of its own on a pull request, *Code scanning results /
+Trivy*, which goes red for a new alert at or above the level set under
+*Settings → Code security → Code scanning → Protection rules*. It is a
+second opinion with its own threshold (it does not ask whether there is a
+fix) and it is not the gate. The gate is **`Trivy passed`**, which is
+`if: always()` over the jobs above like the two in
+[The merge gate](#the-merge-gate), and can be required the same way. It is
+not required by anything in the repository; that is a ruleset, and yours to
+turn on.
+
+A job here can also be red for something that is not a finding, and then it
+says which: an image that did not build (`image`), a database neither
+registry would serve, a scan that could not be uploaded (`report`). Those are
+"cannot tell", and are not reported as "nothing found".
+
+### Accepting a finding
+
+In [`.trivyignore.yaml`](../.trivyignore.yaml), in the pull request that needs
+it, where a reviewer sees it:
+
+```yaml
+vulnerabilities:
+  - id: CVE-2026-00000
+    purls:
+      - pkg:npm/example@1.2.3
+    expired_at: 2027-03-01
+    statement: Only reached from the test suite; the fix is a major we take in March.
+```
+
+Every entry needs a reason (`statement`), the day it lapses (`expired_at`),
+and the files (`paths`) or, for a vulnerability, the packages (`purls`) it is
+accepted for. `test/trivy.test.js` fails an entry without all three, so there
+is no way to accept an id everywhere and for good. Trivy stops honouring an
+entry on its date and reports the finding again. The same file is read for
+the images.
+
+An alert can also be dismissed under *Security → Code scanning*, which stops
+it being shown and changes nothing a pull request is failed for.
+
+### How Trivy gets here, and how its pin moves
+
+In March 2026 the tags of `aquasecurity/trivy-action` and
+`aquasecurity/setup-trivy` were moved to commits that stole the secrets of
+every workflow that ran them, and a malicious Trivy v0.69.4 was published as
+a release, with packages and images, for about three hours
+([GHSA-69fq-xp46-6x23](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23),
+CVE-2026-33634). So:
+
+- **No action of Aqua's.** `node scripts/trivy.mjs install` downloads one
+  archive from the release named by `TRIVY_VERSION` and refuses it unless its
+  SHA-256 is `TRIVY_SHA256`, before anything is unpacked.
+- **Renovate moves the version** (`github-releases`, never automerged) once
+  the release is three days old, which a release pulled within hours never
+  is. `renovate-pin.yml` then runs `scripts/pin-trivy.mjs`, which writes the
+  digest from the release's own checksum file after checking three dates
+  again (the release's, the archive's and the checksum file's) and that
+  GitHub's own digest of the archive agrees. Until that commit is on the
+  pull request, `test/trivy.test.js` and `trivy.yml`'s first step are red.
+- **Every action in `trivy.yml` is GitHub's own, named by commit**, with the
+  version in a comment that Renovate moves with it.
+- **No job that runs Trivy can write anything or is given a token**; the
+  upload is a job of its own that never has the binary. The workflow reads no
+  secret, so a fork's pull request runs it unchanged, less the upload.
+- **The database** is pulled from `mirror.gcr.io/aquasec/trivy-db`, then
+  `ghcr.io/aquasecurity/trivy-db`, named in `scripts/trivy.mjs` and not left
+  to Trivy's default. It is two gigabytes, rebuilt upstream every six hours,
+  and cannot usefully be pinned: it is data the scanner reads, not code it
+  runs. The daily run saves it to the Actions cache and deletes the copy
+  before; other runs restore it, and Trivy fetches a new one itself once the
+  copy is past the day it says it is good for. The misconfiguration checks
+  are code, so those are the
+  ones inside the pinned binary and none is downloaded (Trivy logs that as an
+  error on every run; it is the intent).
+
+To scan locally: `node scripts/trivy.mjs install /tmp/trivy`, then
+`TRIVY=/tmp/trivy/trivy node scripts/trivy.mjs repository /tmp/out` (Linux,
+x86-64).
+
+### Nothing to turn on, and two things that are yours
+
+Code scanning is already on for `codeql.yml`, and this needs no secret.
+
+- **Requiring `Trivy passed`** is a ruleset (*Settings → Rules*), as for the
+  two checks in [The merge gate](#the-merge-gate).
+- **Dependabot alerts** (*Settings → Advanced Security*) are what Renovate's
+  `vulnerabilityAlerts` reads for dependencies of dependencies. Whether they
+  are on cannot be seen from inside the repository. `osvVulnerabilityAlerts`
+  does not need them.
+
 ## apt — a signed repository on a Worker
 
 `apt-repo.yml` publishes the stable releases whose rollout is complete to
@@ -1545,6 +1708,8 @@ The floor is `contents: read`. The jobs that raise their own:
 | `image-size.yml` — `changes`, `comment` | `pull-requests: write` | writes and edits the one size comment on the pull request; a fork's pull request gets a token that cannot, and the table is then only in the job's summary |
 | `ios.yml`, `mac-host.yml`, `codeql.yml` — `changes` | `actions: read` | lists the workflow's own runs on `main`, to compare a push with the last commit it passed on |
 | `renovate-pin.yml` | `contents: read`, `pull-requests: read` | lists Renovate's open pull requests; the push uses `RENOVATE_PIN_TOKEN`, not the workflow token (below) |
+| `trivy.yml` — `report` | `security-events: write` | uploads the scans to code scanning. The jobs that run Trivy hold `contents: read` and no token; this one holds the permission and no Trivy (`test/trivy.test.js`) |
+| `trivy.yml` — `prune` | `actions: write` | deletes every saved copy of Trivy's database from the Actions cache but the newest, daily |
 
 ## Renovate pins itself
 
@@ -1552,12 +1717,13 @@ Renovate moves a name and cannot write what follows from it: a cloud image's
 address, digest and sizes, the edge router image's pin from its release's
 manifest, the guest agent's file, the Xen Orchestra installer's `base` and
 file digests, the SHA-256 of Homebrew's installer script, the Gradle
-wrapper's `distributionSha256Sum`
+wrapper's `distributionSha256Sum`, the SHA-256 of the Trivy release CI
+downloads
 ([dependencies.md](dependencies.md), *Everything else that is downloaded*).
 The last is a built-in manager's: Renovate writes that checksum only where
 its host allows `gradleWrapper` in `allowedUnsafeExecutions`, an option
 `renovate.json` cannot set, and the hosted app does not.
-`renovate-pin.yml` runs the six `scripts/pin-*.mjs` on
+`renovate-pin.yml` runs every `scripts/pin-*.mjs` on
 Renovate's branch when its pull request opens or moves, and once a day over
 every open one, and pushes what they write as `github-actions[bot]`.
 `renovate.json` names that address in `gitIgnoredAuthors`, so Renovate still
