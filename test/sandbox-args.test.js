@@ -4,7 +4,9 @@ import { existsSync, readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { load } from 'js-yaml';
 import { unsafeSandboxArgs, unsafeSandboxMessage, egressBypassArgs, splitArgs } from '../src/core/sandbox-args.js';
+import { jobRuns, valueOn } from './helpers/job-if.js';
 
 test('the options that end containment are refused', () => {
   const cases = [
@@ -175,45 +177,175 @@ test('the browser is a variant, not a bigger default', () => {
   assert.match(workflow, /type=raw,value=web/);
 });
 
+/** sandbox.yml as GitHub reads it, and as text for what is only said in a script. */
+const SANDBOX_TEXT = readFileSync(new URL('../.github/workflows/sandbox.yml', import.meta.url), 'utf8');
+const SANDBOX = /** @type {any} */ (load(SANDBOX_TEXT));
+/** The events whose run gives an image a name a box pulls. */
+const PUBLISHING = ['push', 'schedule', 'workflow_dispatch'];
+const VARIANTS = ['minimal', 'web', 'engines', 'web-engines'];
+/** Whether a step runs on an event, every step before it having passed. */
+const stepRuns = (/** @type {any} */ step, /** @type {string} */ event) => jobRuns({ if: step.if }, { github: { event_name: event } });
+/** A job's `run:` scripts on an event, one string each. */
+const scripts = (/** @type {any} */ job, /** @type {string} */ event) => job.steps.filter((/** @type {any} */ s) => s.run && stepRuns(s, event)).map((/** @type {any} */ s) => String(s.run));
+
 test('the session image is run before it is published, under any of its four names', () => {
   // `latest`, `web` and `engines` were pushed by the job that built them, and
   // the job that runs the image came after it: on main a smoke that failed
   // left the image it had just failed under the name every box pulls.
-  const workflow = readFileSync(new URL('../.github/workflows/sandbox.yml', import.meta.url), 'utf8');
+  const { image, smoke, publish } = SANDBOX.jobs;
+  assert.equal(image.needs, undefined, 'the job that builds waits for nothing');
+  assert.deepEqual([smoke.needs].flat(), ['image'], 'the job that runs the image runs what was built');
+  assert.deepEqual([publish.needs].flat(), ['smoke'], 'and the job that names it waits for both architectures to have run it');
+  for (const event of PUBLISHING) {
+    assert.equal(jobRuns(publish, { github: { event_name: event } }), true, `${event} names what it ran`);
+    for (const result of ['failure', 'cancelled', 'skipped']) {
+      assert.equal(jobRuns(publish, { github: { event_name: event }, needs: { smoke: { result } } }), false, `on ${event}, a smoke that ${result} names nothing`);
+    }
+    // `skipped` is what a smoke is when a build failed.
+    assert.equal(jobRuns(smoke, { github: { event_name: event }, needs: { image: { result: 'failure' } } }), false);
+  }
+  assert.equal(jobRuns(publish, { github: { event_name: 'pull_request' } }), false, 'a pull request names nothing');
+  // On every architecture it publishes: an architecture built by `image` and
+  // not run by `smoke` is one a box pulls without anything having started it.
+  const arches = (/** @type {any} */ job) => job.strategy.matrix.include.map((/** @type {any} */ m) => m.arch).sort();
+  assert.deepEqual(arches(smoke), arches(image));
+  assert.deepEqual(arches(image), ['amd64', 'arm64']);
+  // Every push is in `image`, and is by digest: a push there gives nothing a
+  // name a box pulls. Names are given only by `publish`.
   /** One job's text, from its name to the next job's or the end. */
   const job = (/** @type {string} */ name) => {
-    const from = workflow.indexOf(`\n  ${name}:\n`);
+    const from = SANDBOX_TEXT.indexOf(`\n  ${name}:\n`);
     assert.ok(from > 0, `no job called ${name}`);
-    const next = /\n {2}[a-z][\w-]*:\n/.exec(workflow.slice(from + 1));
-    return workflow.slice(from, next ? from + 1 + next.index : undefined);
+    const next = /\n {2}[a-z][\w-]*:\n/.exec(SANDBOX_TEXT.slice(from + 1));
+    return SANDBOX_TEXT.slice(from, next ? from + 1 + next.index : undefined);
   };
-  assert.match(job('image'), /^ {4}needs: smoke$/m, 'the job that pushes waits for the job that runs it');
-  assert.match(job('publish'), /^ {4}needs: image$/m, 'and the job that names what was pushed waits for both architectures');
-  assert.doesNotMatch(job('smoke'), /^ {4}needs:/m, 'and the job that runs it waits for nothing');
-  // On every architecture it publishes: an architecture built by `image` and
-  // not by `smoke` is one a box pulls without anything having started it.
-  const arches = (/** @type {string} */ text) => [...text.matchAll(/^ {10}- arch: (\S+)$/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(arches(job('smoke')), arches(job('image')));
-  assert.deepEqual(arches(job('image')), ['amd64', 'arm64']);
-  // Every push is in the job that waits, and is by digest: a push there gives
-  // nothing a name a box pulls. Names are given only by `publish`.
   const pushes = (/** @type {string} */ text) => (text.match(/push-by-digest=true,name-canonical=true,push=/g) ?? []).length;
-  assert.deepEqual([pushes(job('image')), pushes(workflow)], [4, 4]);
-  assert.doesNotMatch(workflow, /^ {10}push: /m, 'no build pushes by tag');
+  assert.deepEqual([pushes(job('image')), pushes(SANDBOX_TEXT)], [4, 4]);
+  assert.doesNotMatch(SANDBOX_TEXT, /^ {10}push: /m, 'no build pushes by tag');
   const naming = (/** @type {string} */ text) => (text.match(/imagetools create/g) ?? []).length;
-  assert.deepEqual([naming(job('publish')), naming(workflow)], [1, 1]);
+  assert.deepEqual([naming(job('publish')), naming(SANDBOX_TEXT)], [1, 1]);
   // AND EVERY VARIANT PUSHED IS CHECKED FOR BOTH HALVES AND THEN NAMED. One
   // recorded and missing from either loop is pushed by digest and never
   // tagged, or tagged without the check: a box put on it pulls nothing, or
   // half of an image.
   const recorded = [...job('image').matchAll(/^ {10}record (\S+) /gm)].map((m) => m[1]);
-  assert.deepEqual(recorded, ['minimal', 'web', 'engines', 'web-engines']);
+  assert.deepEqual(recorded, VARIANTS);
   const loops = [...job('publish').matchAll(/^ {10}for variant in (.+); do$/gm)].map((m) => m[1].split(' '));
   assert.deepEqual(loops, [recorded, recorded]);
   // `:web-engines` is the browser and the engines together: the tag a box
   // put on both pulls, built from the one file with both of its arguments.
   assert.match(job('image'), /type=raw,value=web-engines,enable=\{\{is_default_branch\}\}/);
   assert.match(job('image'), /build-args: \|\n {12}WITH_CHROMIUM=1\n {12}WITH_ENGINES=1\n/);
+});
+
+test('what gets a name is the image the smoke pulled and ran, and a pull request still builds its own', () => {
+  // The smoke built copies of its own, three of them with a plain `docker
+  // build` that had no cache to read, and `image` then published what the
+  // layer cache held: on 15 December 2026 all four variants in six seconds
+  // each. The Chromium a box pulled had been started by nothing.
+  const { smoke, publish } = SANDBOX.jobs;
+  const builds = (/** @type {string} */ event) => smoke.steps.filter((/** @type {any} */ s) => String(s.uses).startsWith('docker/build-push-action@') && stepRuns(s, event));
+  /** The names docker runs an image under. Not `localhost/…`, which is Podman's name for the one docker hands it. */
+  const names = (/** @type {string[]} */ texts) => [...new Set(texts.flatMap((t) => [...t.matchAll(/(?<![\w/])fleetwright-session:([a-z-]+)\b/g)].map((m) => m[1])))].sort();
+  for (const event of PUBLISHING) {
+    assert.deepEqual(builds(event), [], `on ${event} the smoke builds no image of its own`);
+    const run = scripts(smoke, event);
+    // Every `docker build` left in a script is a pull request's.
+    for (const text of run) {
+      const lines = text.split('\n').map((l) => l.trim());
+      lines.forEach((line, i) => {
+        if (!line.startsWith('docker build ')) return;
+        assert.equal(lines[i - 1], 'if [ "$GITHUB_EVENT_NAME" = pull_request ]; then', `on ${event} this is built, not pulled: ${line}`);
+        assert.equal(lines[i + 1], 'fi');
+      });
+    }
+    // The four names it runs are the four it pulled by digest, one to a variant.
+    const pull = run.filter((t) => t.includes('docker pull "$image@sha256:$digests"'));
+    assert.equal(pull.length, 1, `on ${event} one step pulls what image pushed, by digest`);
+    const pairs = /for pair in (.+); do/.exec(pull[0])?.[1].split(' ') ?? [];
+    assert.deepEqual(pairs.map((p) => p.split(':')[0]), VARIANTS, 'every variant that is named is pulled');
+    assert.match(pull[0], /docker tag "\$image@sha256:\$digests" "fleetwright-session:\$tag"/);
+    assert.deepEqual(names(run.filter((t) => t !== pull[0])), pairs.map((p) => p.split(':')[1]).sort(), 'and nothing is run under a name the pull did not give');
+    // What it pulled is what `image` pushed for its own architecture.
+    const handed = smoke.steps.filter((/** @type {any} */ s) => String(s.uses).startsWith('actions/download-artifact@') && stepRuns(s, event));
+    assert.deepEqual(handed.map((/** @type {any} */ s) => s.with.name), ['session-digests-${{ matrix.arch }}']);
+  }
+  // A pull request pushes nothing, so it has nothing to pull: it builds.
+  assert.equal(builds('pull_request').length, 1);
+  assert.equal(scripts(smoke, 'pull_request').some((t) => t.includes('docker pull')), false);
+  assert.equal(scripts(smoke, 'pull_request').filter((t) => /^\s*docker build /m.test(t)).length, 3);
+
+  // `publish` IS HANDED ONLY WHAT A SMOKE LEG WROTE DOWN AFTER ITS LAST
+  // CHECK: the upload is the leg's last step, runs only if every step
+  // before it passed, and no step may fail quietly on the way there.
+  const last = smoke.steps.at(-1);
+  assert.match(String(last.uses), /^actions\/upload-artifact@/);
+  assert.equal(last.with.name, 'session-smoked-${{ matrix.arch }}');
+  assert.doesNotMatch(String(last.if ?? ''), /always|failure|cancelled/, 'a leg that failed uploads nothing');
+  for (const event of PUBLISHING) assert.equal(stepRuns(last, event), true);
+  assert.equal(stepRuns(last, 'pull_request'), false);
+  assert.deepEqual(smoke.steps.filter((/** @type {any} */ s) => s['continue-on-error']), []);
+  assert.equal(smoke['continue-on-error'], undefined);
+  const read = publish.steps.filter((/** @type {any} */ s) => String(s.uses).startsWith('actions/download-artifact@'));
+  assert.deepEqual(read.map((/** @type {any} */ s) => s.with.pattern ?? s.with.name), ['session-smoked-*'], 'publish reads what was run, not what was built');
+});
+
+test('the weekly run and a run by hand build every layer new, and a push still builds from the cache', () => {
+  // A push built from the layer cache, and nothing else ever rebuilt a
+  // package: the image published on 15 December 2026 held a Chromium with
+  // 165 critical or high findings Debian had already fixed.
+  const builds = SANDBOX.jobs.image.steps.filter((/** @type {any} */ s) => String(s.uses).startsWith('docker/build-push-action@'));
+  assert.equal(builds.length, VARIANTS.length);
+  /** Each build's inputs on one event, as the action is handed them. */
+  const on = (/** @type {string} */ event) => {
+    const github = { event_name: event };
+    const env = Object.fromEntries(Object.entries(SANDBOX.env ?? {}).map(([k, v]) => [k, valueOn(v, { github })]));
+    const run = { github, env, matrix: { arch: 'arm64' }, steps: { name: { outputs: { image: 'ghcr.io/o/fleetwright-session' } } } };
+    return builds.map((/** @type {any} */ b) => Object.fromEntries(Object.entries(b.with).filter(([k]) => k !== 'labels').map(([k, v]) => [k, valueOn(v, run)])));
+  };
+  for (const event of ['schedule', 'workflow_dispatch']) {
+    const [first, ...rest] = on(event);
+    // The first uses nothing: no layer from anywhere, and the registry's base.
+    assert.deepEqual([first['no-cache'], first.pull], ['true', 'true'], `${event}: the first build`);
+    // Those after it read nothing from the store, so all they can reuse is
+    // what this job built minutes before.
+    for (const b of rest) assert.deepEqual([b['cache-from'], b.pull], ['', 'true'], `${event}: a later build reads the cache`);
+    // And each leaves its layers for the week's pushes to start from.
+    [first, ...rest].forEach((b, i) => {
+      assert.equal(b['cache-to'], `type=gha,mode=max,scope=session-${VARIANTS[i]}-arm64`);
+      assert.ok(b.outputs.endsWith(',push=true'), 'and is pushed, by digest, for the smoke to pull');
+    });
+  }
+  for (const event of ['push', 'pull_request']) {
+    on(event).forEach((b, i) => {
+      assert.notEqual(b['no-cache'], 'true', `${event}: built from the cache`);
+      assert.equal(b['cache-from'], `type=gha,scope=session-${VARIANTS[i]}-arm64`, `${event}: each variant reads its own cache`);
+      assert.equal(b['cache-to'], `type=gha,mode=max,scope=session-${VARIANTS[i]}-arm64`);
+      assert.ok(b.outputs.endsWith(`,push=${event === 'push'}`));
+    });
+  }
+});
+
+test('the session image is rebuilt once a week, when the runners are not short and before the day’s Trivy scan', () => {
+  const crons = (SANDBOX.on.schedule ?? []).map((/** @type {any} */ s) => s.cron);
+  assert.equal(crons.length, 1, 'one schedule');
+  const [minute, hour, day, month, weekday] = crons[0].split(' ');
+  assert.deepEqual([day, month], ['*', '*']);
+  assert.match(weekday, /^[0-6]$/, 'one day of the week');
+  assert.match(`${minute} ${hour}`, /^\d+ \d+$/, 'one time of that day');
+  // 13:00 to 22:00 UTC is when this repository's runners have been short
+  // (docs/ci.md), and the top of an hour is when every schedule starts late.
+  assert.ok(Number(hour) < 13 || Number(hour) >= 22, `${hour}:00 UTC is inside the hours the runners are short`);
+  assert.ok(Number(minute) % 30 !== 0, 'off the hour and the half hour');
+  // Trivy's daily run scans the image as published. Before it, with room for
+  // the run itself, or that day's scan is of the image this replaces.
+  const trivy = /** @type {any} */ (load(readFileSync(new URL('../.github/workflows/trivy.yml', import.meta.url), 'utf8'))).on.schedule[0].cron.split(' ');
+  assert.deepEqual(trivy.slice(2), ['*', '*', '*'], 'Trivy scans every day, so on the day of the rebuild too');
+  const gap = (Number(trivy[1]) * 60 + Number(trivy[0])) - (Number(hour) * 60 + Number(minute));
+  assert.ok(gap >= 180, `the rebuild starts ${gap} minutes before Trivy's scan; it and its smoke need most of an hour, and a schedule starts late`);
+  // It names every variant on both architectures, as a push does: no job is
+  // told to sit the schedule out.
+  for (const name of ['image', 'smoke', 'publish']) assert.equal(jobRuns(SANDBOX.jobs[name], { github: { event_name: 'schedule' } }), true, name);
 });
 
 test('the image points the browser drivers at the browser it has', () => {

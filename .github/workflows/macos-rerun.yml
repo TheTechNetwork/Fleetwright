@@ -1,8 +1,10 @@
 name: macOS re-run
 
-# ONE AUTOMATIC RE-RUN, for a run whose macOS job GitHub never found a Mac
-# for. scripts/macos-rerun.mjs says when, and why each condition is there;
-# docs/ci.md, "macOS runners are the scarce kind", says why this exists.
+# TWO AUTOMATIC RE-RUNS AT MOST, for a run whose macOS job GitHub never found
+# a Mac for: one after its first attempt and one after its second, each asked
+# for at once. scripts/macos-rerun.mjs says when, and why each condition is
+# there; docs/ci.md, "macOS runners are the scarce kind", says why this exists
+# and why it is two.
 #
 # THE WORKFLOWS ARE NAMED BY THEIR `name:`, which is how `workflow_run` finds
 # them: every workflow here with a macOS job, except ephemeral-mac.yml. That
@@ -11,8 +13,10 @@ name: macOS re-run
 # test/macos-rerun.test.js fails when a workflow with a macOS job is missing
 # from the list, or a name here no longer names one.
 #
-# NO `if:` ON THE JOB, so every completed run gets the one line saying why it
-# was or was not re-run, a passing one included. A Linux job of seconds.
+# NO `if:` ON THE JOB, so every completed attempt of a run gets the one line
+# saying why it was or was not re-run, a passing one included. `completed` is
+# sent for a re-run as it is for a first attempt, which is how the second
+# attempt is seen at all. A Linux job of seconds.
 #
 # Nothing from the run is checked out or executed: a `workflow_run` job runs
 # on main's copy of this file and of the script, with a token for this
@@ -27,7 +31,7 @@ permissions:
 
 jobs:
   rerun:
-    name: one re-run for jobs that never got a runner
+    name: a re-run for jobs that never got a runner, twice at most
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     # `actions: write` is the re-run, and the read of the run, its jobs and its
@@ -43,7 +47,7 @@ jobs:
           sparse-checkout: scripts/macos-rerun.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Re-run, once, the jobs that never got a runner
+      - name: Re-run the jobs that never got a runner, twice at most for one run
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/macos-rerun.mjs

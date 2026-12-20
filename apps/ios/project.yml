@@ -47,11 +47,11 @@ packages:
   SwiftNIOSSH:
     url: https://github.com/apple/swift-nio-ssh
     # renovate: datasource=github-tags depName=apple/swift-nio-ssh
-    exactVersion: 0.15.4
+    exactVersion: 0.15.5
   SwiftNIO:
     url: https://github.com/apple/swift-nio
     # renovate: datasource=github-tags depName=apple/swift-nio
-    exactVersion: 2.106.0
+    exactVersion: 2.106.1
 
 # THE VERSION, ONCE, FOR EVERY TARGET. App Store Connect refuses an upload
 # whose extension carries a different CFBundleShortVersionString or
