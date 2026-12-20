@@ -91,9 +91,10 @@ function alive(pid) {
 }
 
 /**
- * @typedef {{ id: string, kind: 'capture'|'engineer', pid: number, started: string, goal: string, url?: string, runId?: string, stopped?: boolean, mcpCancelled?: boolean }} Job
- *   `mcpCancelled`: a client cancelled the MCP task following this job, which
- *   then says `cancelled` for good; the job itself is untouched.
+ * @typedef {{ id: string, kind: 'capture'|'engineer', pid: number, started: string, goal: string, url?: string, runId?: string, stopped?: boolean, mcpEnded?: Record<string, unknown> }} Job
+ *   `mcpEnded`: what the MCP task following this job ended with, the first
+ *   time it was seen to end, a cancel included, which it then answers for
+ *   good (taskOf); the job itself is untouched by it.
  */
 
 /** @returns {Job[]} newest first */
@@ -418,10 +419,13 @@ const TASK_POLL_MS = 10_000;
  * when it ended without a client. Null for a job this session does not
  * have: the one answer an unknown id gets.
  *
- * CANCELLED STAYS CANCELLED. A cancel answered "cancelled" and the next
- * poll said working again, or completed once the job ended; the job's file
- * now says so (`mcpCancelled`), on the session's volume with the rest, and
- * nothing the job does after changes it (SEP-2663).
+ * AN END IS FINAL (SEP-2663). What one ends with, the first time it is
+ * seen to end, is written to the job's file (`mcpEnded`), on the session's
+ * volume with the rest, and answered as it was from then on, whatever the
+ * job does after. A cancel answered "cancelled" and the next poll said
+ * working again, or completed once the job ended; and one that ended past
+ * its time saying this stopped following the job said "Finished" when the
+ * job then did. Each was a second end.
  *
  * PAST ITS TIME IT ENDS, SAYING SO. It was "no such task" three hours on,
  * as if it had never been made, about a job whose file is right there. One
@@ -432,17 +436,18 @@ const TASK_POLL_MS = 10_000;
 function taskOf(id) {
   const job = jobs().find((j) => j.id === id);
   if (!job) return null;
+  if (job.mcpEnded && typeof job.mcpEnded === 'object') return job.mcpEnded;
   const events = eventsOf(job);
   const result = events.findLast((e) => e?.event === 'result');
   const running = isRunning(job, events);
   const said = status(job.id).content[0].text;
   const base = { taskId: job.id, createdAt: job.started, lastUpdatedAt: new Date().toISOString(), ttlMs: TASK_TTL_MS, pollIntervalMs: TASK_POLL_MS };
-  if (job.mcpCancelled) return { ...base, status: 'cancelled', statusMessage: `Stopped following ${job.id}. The job is untouched: reverse_api_stop ends it.` };
-  if (running && Date.now() - Date.parse(job.started) > TASK_TTL_MS) {
-    return { ...base, status: 'completed', result: { content: [{ type: 'text', text: `This MCP task stopped following ${job.id} after three hours, while it was still running. reverse_api_status says how it is going; reverse_api_stop ends it.` }] } };
-  }
-  if (running) return { ...base, status: 'working', statusMessage: said.split('\n').slice(1).join(' ').slice(0, 300) };
-  return { ...base, status: 'completed', result: { content: [{ type: 'text', text: said }], ...(result?.status === 'ok' ? {} : { isError: true }) } };
+  if (running && Date.now() - Date.parse(job.started) <= TASK_TTL_MS) return { ...base, status: 'working', statusMessage: said.split('\n').slice(1).join(' ').slice(0, 300) };
+  const ended = running
+    ? { ...base, status: 'completed', result: { content: [{ type: 'text', text: `This MCP task stopped following ${job.id} after three hours, while it was still running. reverse_api_status says how it is going; reverse_api_stop ends it.` }] } }
+    : { ...base, status: 'completed', result: { content: [{ type: 'text', text: said }], ...(result?.status === 'ok' ? {} : { isError: true }) } };
+  save({ ...job, mcpEnded: ended });
+  return ended;
 }
 
 /**
@@ -454,12 +459,11 @@ function taskOf(id) {
  */
 function cancelTask(id) {
   const task = taskOf(id);
-  if (!task) return null;
-  if (task.status === 'working') {
-    const job = /** @type {Job} */ (jobs().find((j) => j.id === id));
-    save({ ...job, mcpCancelled: true });
-  }
-  return task;
+  if (!task || task.status !== 'working') return task;
+  const job = /** @type {Job} */ (jobs().find((j) => j.id === id));
+  const cancelled = { ...task, lastUpdatedAt: new Date().toISOString(), status: 'cancelled', statusMessage: `Stopped following ${job.id}. The job is untouched: reverse_api_stop ends it.` };
+  save({ ...job, mcpEnded: cancelled });
+  return cancelled;
 }
 
 const TOOL_HINTS = /** @type {Record<string, { readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean }>} */ ({
