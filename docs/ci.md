@@ -480,7 +480,11 @@ the Containerfile was not, and the coordinator image stopped building with
 `Could not resolve "../../sandbox/mcp-wire.mjs"` (#2223). So the same check
 reads the build stage's `COPY` lines and fails a bundled file none of them
 copies, naming the `COPY` to add. It copies that one file of `sandbox/`, not
-the directory, which is the session image's.
+the directory, which is the session image's. Where a `COPY` lands follows the
+`WORKDIR` in force at its line, as the builder resolves it, and the bundle has
+to be made in the repository's `worker/`: #2221 moved the esbuild step into
+`WORKDIR /src/worker`, and a check that knew only `WORKDIR /src` failed every
+deploy on a layout that builds.
 
 ## The pinned Claude Code, sent a message
 
