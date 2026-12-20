@@ -1079,7 +1079,8 @@ export class McpServer {
     if (!MCP_TASK_ID_RE.test(taskId)) return null;
     let res;
     try {
-      res = await this.fetch(`${this.coordinator}/api/mcp/tasks/${taskId}${method === 'POST' ? '/cancel' : ''}`, {
+      const at = method === 'POST' ? `${this.coordinator}/api/mcp/tasks/${taskId}/cancel` : `${this.coordinator}/api/mcp/tasks/${taskId}`;
+      res = await this.fetch(at, {
         method,
         headers: { authorization: `Bearer ${this.credential}`, ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) },
         ...(method === 'POST' ? { body: '{}' } : {}),
