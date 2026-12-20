@@ -78,7 +78,7 @@ HOMEBREW_INSTALL_SHA256=1a3e980f037257256f665a6dd3a67091d6f760e62459ea73c1bbd2e4
 # what pkgutil names as the package's first certificate.
 # renovate: datasource=node-version depName=node versioning=node
 NODE_VERSION=26.15.1
-NODE_PKG_SHA256=2fc13a2c6e32b393d0d088edfab3751c8fe965651c353108e2f788f984e563fb # node-v26.15.0.pkg
+NODE_PKG_SHA256=802f062759077dbe235c89c59d61e07854ccb9f0b52566d98f8b510b41d7474e # node-v26.15.1.pkg
 NODE_PKG_SIGNER='Developer ID Installer: Node.js Foundation (HX7739G8FX)'
 
 # WHERE THE PAYLOAD IS — beside this script, unless told otherwise.
