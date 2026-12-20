@@ -637,29 +637,31 @@ test('a runner collects its own session’s messages over its socket, is told to
   // A RUNNER THAT STOPPED ASKING (its turn ended, it crashed): its place is
   // given up as its request closes, so an interrupt sent afterwards is not
   // answered to a turn that is over, and a message is not handed to nobody.
-  const abandoned = new Promise((resolve) => {
-    const req = httpRequest({ socketPath: mine, method: 'GET', path: `${MESSAGE_PATH}?interrupt=5000`, headers: { host: 'hub' } });
-    req.on('error', () => resolve(null));
-    req.end();
-    setTimeout(() => {
-      req.destroy();
-      resolve(null);
-    }, 80);
-  });
-  await abandoned;
-  const dying = new Promise((resolve) => {
-    const req = httpRequest({ socketPath: mine, method: 'GET', path: `${MESSAGE_PATH}?wait=5000`, headers: { host: 'hub' } });
-    req.on('error', () => resolve(null));
-    req.end();
-    setTimeout(() => {
-      req.destroy();
-      resolve(null);
-    }, 80);
-  });
-  await dying;
-  await new Promise((r) => setTimeout(r, 80));
-  const late = await queue.send({ name: 'mine', text: 'after it stopped asking', by: 'fleet:e@example.com', interrupt: true, id: 'sock-0003' });
+  /** An ask the runner gives up before it is answered. @param {string} query */
+  const giveUp = async (query) => {
+    await new Promise((resolve) => {
+      const req = httpRequest({ socketPath: mine, method: 'GET', path: `${MESSAGE_PATH}?${query}`, headers: { host: 'hub' } });
+      req.on('error', () => resolve(null));
+      req.end();
+      setTimeout(() => {
+        req.destroy();
+        resolve(null);
+      }, 80);
+    });
+    await new Promise((r) => setTimeout(r, 80));
+  };
+  // It was waiting for a message and went away: the next one waits in line,
+  // and is not said to have been handed over.
+  await giveUp('wait=5000');
+  const unheard = await queue.send({ name: 'mine', text: 'after it stopped asking', by: 'fleet:e@example.com', id: 'sock-0003' });
+  assert.equal(unheard.sent, 'queued', unheard.message);
+  assert.equal(queue.waiting('mine'), 1);
+  // It was mid-turn asking whether to stop, and the turn ended: an interrupt
+  // sent now has nothing to stop, and says so.
+  await giveUp('interrupt=5000');
+  const late = await queue.send({ name: 'mine', text: 'and this, urgently', by: 'fleet:e@example.com', interrupt: true, id: 'sock-0004' });
   assert.deepEqual([late.sent, late.interrupted], ['queued', false], late.message);
+  assert.deepEqual((await get(mine, 'wait=0')).body.message, { id: 'sock-0004', text: 'and this, urgently' });
   assert.deepEqual((await get(mine, 'wait=0')).body.message, { id: 'sock-0003', text: 'after it stopped asking' });
 
   // Only GET, and a hub with no queue (one from before messages) has no route.

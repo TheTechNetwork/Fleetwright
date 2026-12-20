@@ -4010,6 +4010,10 @@ export class Sidecar {
         // as the hub counts them: a whole number for a running session, and
         // null when the hub did not say, which is cannot tell and never zero.
         queuedMessages: waitingCount(s),
+        // WHETHER AN INTERRUPT WOULD STOP IT, when the hub said: a yes or a
+        // no, and absent from a hub that did not (cannot tell, so no phone
+        // offers the switch).
+        ...(typeof s.interruptible === 'boolean' ? { interruptible: s.interruptible } : {}),
       };
     });
   }
@@ -4375,6 +4379,7 @@ export class Sidecar {
             // HOW MANY MESSAGES WAIT TO BE TYPED INTO IT (`send`, protocol
             // 34): the hub's count, or null when it did not say.
             queuedMessages: waitingCount(s),
+            ...(typeof s.interruptible === 'boolean' ? { interruptible: s.interruptible } : {}),
             // HOW THIS RUN HAS SPENT ITS TIME — working, blocked on a person,
             // at its own prompt — from its own hooks (src/core/activity.js
             // advancePhases). Closed totals and the moment the open stretch

@@ -403,7 +403,12 @@ export class SessionManager {
         // HOW MANY MESSAGES WAIT TO BE TYPED INTO IT (`send`, protocol 34).
         // A count, for a row to say "1 message waiting"; who sent each and
         // how big is `queued` on the record, and the words are nowhere.
-        ...(rec.status === 'running' ? { queuedMessages: this.messages.waiting(rec.name) } : {}),
+        // AND WHETHER AN INTERRUPT WOULD STOP IT (messages.js canInterrupt),
+        // so a phone offers "Interrupt it first" only where pressing it does
+        // something (C-2).
+        ...(rec.status === 'running'
+          ? { queuedMessages: this.messages.waiting(rec.name), interruptible: this.messages.canInterrupt(rec.name, rec.engines?.[rec.engineAt ?? 0]?.engine ?? DEFAULT_ENGINE) }
+          : {}),
         // HOW FULL ITS WINDOW IS, from whichever reader can see the transcript:
         // the hook inside a sandbox, or this process for a session on the
         // box. Null is CANNOT TELL — not running, no assistant turn yet, no
