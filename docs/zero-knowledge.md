@@ -1,8 +1,26 @@
 # Zero knowledge for hosted fleets
 
-**Status: designed, not built.** Written on 15 December 2026 for the owner's
-review. Nothing here is in the code, and no screen, page or store listing may
-describe a fleet as sealed until the last round below has shipped.
+**Status: adopted on 20 December 2026, not built.** Written on 15 December
+2026 for the owner's review, beside a second design, the blind relay. On 20
+December the owner chose this one, in these words:
+
+> Keeper box is a single point of failure and means for one to use the
+> product they need a box
+
+and then:
+
+> go with 2157 and close the blind relay
+
+[#2157](https://github.com/TheTechNetwork/Fleetwright/pull/2157) is this
+page's pull request, and the blind relay's is closed
+([The design that was not chosen](#the-design-that-was-not-chosen)). The
+thirteen questions this page asked are answered as it recommended
+([Decisions](#decisions)), and the page was read against the code again on
+the day it was adopted
+([Checked against the code](#checked-against-the-code)). Nothing here is in
+the code, and no screen, page or store listing may describe a fleet as sealed
+until the last round below has shipped. The first round to build is
+[Round 0](#round-0-the-logs-carry-no-content).
 
 > Even hosted I would want zero knowledge.
 
@@ -73,6 +91,10 @@ could move it behind a seal at a cost this design does not pay yet.
 | Member display names, roles, descriptions, instructions | **sealed** (fleet key) | the coordinator only needs the id | — |
 | Machine ids | yes, as opaque ids | sockets, intents and signatures name a machine | — |
 | Machine names people chose (`acme-prod-db`) | **sealed** (fleet key), as a label beside the id | a name chosen by a person is content | — |
+| A lasting machine's name (protocol 32) | **sealed** (fleet key), as any machine's label | on main the name is the machine's id: the join token is minted for it and the ring says it (`#lasting`, `core.js:11850`, `:11866`). In a sealed fleet the token is minted for an opaque id ([Machines made on a hypervisor](#machines-made-on-a-hypervisor)) | — |
+| The hypervisor a machine was made on: its kind (`proxmox` or `xo`) | yes | which page lists the machine, and which words its refusals use | — |
+| That hypervisor's address, the names of its images and networks, and the lasting machines on it | **sealed**, to the person whose hypervisor it is; a made machine's address to the admin key as well | an address on somebody's own network, which `lastingOn` shows to those two and nobody else today (`core.js:13392`) | — |
+| A machine's settings said in fixed words: its egress mode and where that came from (`egress`, `egressSource`, `egressWhy`), whether its sessions may reach its own network (`egressLan`, protocol 33), whether it can run microVMs (`platform.kvm`), whether an image's machines can have nested virtualization | yes | each is one word from a list the protocol holds it to (`egressFacts`, `registry.js:415-446`; `nestedOf`, `lasting.js:139`), nobody wrote any of them, and the coordinator refuses a lasting machine on the last (`core.js:11827`) | yes: the phone could make the same refusal from a sealed report |
 | Session ids | yes, as opaque ids the box assigns | stop, resume, peek, ownership, push collapse | — |
 | Session names (`fix-billing-leak`) | **sealed**, to the session's audience | they routinely carry what the work is | — |
 | A session's state, owner, member, task id, tree | yes | visibility, budgets, locks, placement | — |
@@ -88,6 +110,8 @@ could move it behind a seal at a cost this design does not pay yet.
 | Timing: when anything happens, how often a machine reports | yes | a relay cannot deliver at an unknown time | no |
 | Sizes | yes, **rounded up** | records are padded to the next of 256 B, 1 KiB, 2 KiB, 4 KiB, 16 KiB, 64 KiB; file transfers to 4 KiB | — |
 | Browse destinations | **sealed** | the tunnel is sealed end to end from Round 4 | — |
+| Sites: the names a machine's sessions reached, were refused, or were allowed from a phone (protocols 30, 31 and 33) | **sealed** | a hostname is what somebody's session asked for, and can carry a secret it leaked in a subdomain; the operator's view already leaves both reports out for that reason (`operatorView`, `operator.js:359-371`). [Sites a session reaches](#sites-a-session-reaches) | — |
+| That a site was refused, that one was allowed or taken off, and for whom (`scope`) | yes | the coordinator gates *for everybody* on who administers the machine (`#egressAllowing`, `core.js:5038`), and the ring says a refusal happened without the site (`core.js:1531-1552`) | — |
 | Rate counters, neurons, push counters, the operator's record | yes | they are the coordinator's own bookkeeping | — |
 
 [`security.md`](./security.md) §10 already lists traffic analysis as a
@@ -161,7 +185,7 @@ Each item from the coordinator's data map, with its verdict:
 
 | Item | Verdict | What happens instead |
 |---|---|---|
-| Task words (`start.task`, up to 8,000 characters) | sealed, to the machine | the phone puts the words in the intent's sealed part, to the machine's agreement key; the signature covers a salted digest of them, and the machine checks the words against it |
+| Task words (`start.task`, up to 8,000 bytes) | sealed, to the machine | the phone puts the words in the intent's sealed part, to the machine's agreement key; the signature covers a salted digest of them, and the machine checks the words against it |
 | The words kept for a runner's held start (`runnerTickets`, `runnerStarts`) | sealed, to the starter | the runner does not exist yet, so its key is not known. The starter's phone seals the words to the runner's key once the runner reports one, checked against GitHub's job token for it ([Joining](#joining)); until a device of the starter does, the start waits and says so |
 | The first 160 characters shown to an approver (`told`) | sealed, to the approval's audience | [Approvals](#approvals) |
 | Session name | sealed, to the session's audience | the machine assigns an opaque id; the name travels sealed and is shown by the apps |
@@ -230,7 +254,10 @@ audience, and the phone renders the prose that the coordinator renders today.
 Health per session keeps clear what routes (id, status, resumable, owner,
 member, task id, tree, spend) and seals the rest: cwd, the Claude account's
 address, title, prompt, engine log, turn, context, egress. The recycle bin's
-titles are sealed the same way.
+titles are sealed the same way. What a machine says of itself in the same
+frame (the sites its sessions reached, the hypervisors it manages) has its
+own tables: [Sites a session reaches](#sites-a-session-reaches) and
+[Machines made on a hypervisor](#machines-made-on-a-hypervisor).
 
 Session trees, where a parent peeks a child on another machine, become
 machine-to-machine requests sealed to a one-request key of the parent's
@@ -246,6 +273,77 @@ machine, under a delegation the person who started the parent signed.
 | GitHub App client secret on the config frame | to the operator's own boxes | unchanged; a tenant's machines are never the operator's boxes |
 | Vault requests, Claude deposits, org proofs, runner mint replies, sign-in answers | sealed to the minter or to a one-request key | unchanged in transport; what the minter can read is [The vault](#the-vault) |
 
+### Sites a session reaches
+
+Egress rounds 3 and 4, and the round that refused a machine's own network
+(protocols 30, 31 and 33), reached main after this page was written, and
+[`egress.md`](./egress.md#for-the-zero-knowledge-round) left their fields for
+this design to decide. A hostname is metadata that can carry content: a
+session that leaks a secret into a subdomain has written it into every list
+below.
+
+| Item | Verdict | What happens instead |
+|---|---|---|
+| The sites a machine's sessions reached: health `egressSeen`, per person, each site's name, port, counts and times, and the sessions that asked (`SeenSite`, `egress.js:299-311`) | sealed, each person's entry whole, to that person's key and to whoever administers the machine (the admin key, and on a machine that acts for one member, that member's key) | on main the coordinator keeps the report in memory only, from a machine on 30 (`registry.js:423-432`), and `egressSeenBy` (`core.js:12859`) shows each entry to its person and every entry to whoever administers the machine. The machine names the person inside what it seals, so the coordinator's lookup from a tag to an address (`#peopleByOwner`, `core.js:8293`) goes. `recording` and `readAt` stay clear: they say whether the machine records, and nothing about anybody |
+| The sites allowed from a phone: health `egressAllowed`, the machine's list and each person's (`AllowedReport`, `egress.js:461-470`) | sealed: the machine's list to whoever its sessions are run for and the admin key, each person's own list to their key and the admin key | `egressAllowedBy` (`core.js:12902`) serves them by those rules today |
+| The `site` of `egressallow` (`intents.js:1851-1860`) | sealed, to the machine | in the intent's sealed part, with a salted digest of it in what the phone signs, as task words are. `kind`, `scope` and `op` stay clear, because the coordinator refuses *for everybody* from anyone who does not administer the machine (`core.js:5038`). Its own check that a site is a name and not an address (`allowSite`, `core.js:5030`) is made on the phone before it seals and on the machine after it opens |
+| A refused site: `site`, `siteKind`, `more` and, since 33, `siteWhy` on `session.egress-blocked` (`watcher.js:988`, `core.js:1539-1552`) | sealed, to the session's audience | the machine seals the four in the event's record. The ring keeps one clear sentence, that a site was refused, where on main the coordinator picks between two by `siteWhy` (`core.js:1550-1551`); the app says which site, and whether the list refused it or the machine's own network did. The notification that names the site (`egressBlockedBody`, `core.js:2492`) is composed on the phone like any other ([Push composition](#push-composition)) |
+| `egresslan { to }` and health `egressLan` | clear | a switch with two positions (`LAN_SWITCH`, `egress.js:504`), carrying no name and no address. The machine takes it only signed by whoever administers it, which a sealed fleet's roster lets it check without the minter |
+
+### Machines made on a hypervisor
+
+A lasting machine (protocol 32, [`hypervisors.md`](./hypervisors.md)) is a VM
+a person makes from the phone on their own Proxmox VE cluster or Xen
+Orchestra pool, which joins the fleet and stays until it is removed. It
+brought the coordinator a name a person chose, an address on that person's
+network, and a join nobody types a line for.
+
+| Item | Verdict | What happens instead |
+|---|---|---|
+| `lasting`'s `name` (`intents.js:1913-1920`) | sealed, to the machine that makes it, and afterwards a label under the fleet key | on main the name is the new machine's id. The coordinator checks it against every name the fleet has had (`core.js:11839`), mints the join token for it (`:11850`) and writes it into the ring twice, as the request's name (`:5301`) and beside the image's name (`:11866`). In a sealed fleet the coordinator mints the token for an opaque id of its own choosing, the phone refuses a label it can already read on another machine, the machine that makes the VM gives it the name it opened, and the ring's line says ids only |
+| `template` and `network` (ids), `cpus`, `memory`, `disk` | clear | ids the machine published and whole numbers, which the coordinator checks against what that machine reported (`core.js:11815-11836`) |
+| `token`, the join token the coordinator mints and adds outside what was signed (`intents.js:1950-1957`, `core.js:11855`) | clear to the coordinator, and not enough to join | a join token commits to no key ([Joining](#joining)). The phone puts the root's fingerprint and a binding secret in the sealed part of the same request, the machine that makes the VM writes both into its first boot beside the token, and the new machine is signed into the roster by the person who asked for it, once their phone has checked its HMAC |
+| Where it was made: `madeOn { kind, address }`, kept on the join token and then on the machine's row (`join-tokens.js:178`, `hosts.js:438`) | `kind` clear; `address` sealed, to the person whose hypervisor it is and the admin key | `lastingOn` (`core.js:13392`) shows the address to those two. The coordinator also matches a machine to its hypervisor by that address (`#lastingRow`, `core.js:11392`) and keys the Hypervisors page by it (`hypervisorsFor`, `core.js:11290`). In a sealed fleet it knows a hypervisor by an opaque id the owner's phone gave its vault record, and the address is inside the seal |
+| What a machine reports of a hypervisor in health `xo[]`: its address, the names of its images and networks and, since 32, the lasting machines on it with their names, networks, nodes and VM ids (`lastingMachineShape`, `lasting.js:115-132`) | names and addresses sealed, to the person whose hypervisor it is; ids, sizes, counts and the fixed words clear | the 15 December text did not list `xo[]` at all, and the lasting machine made the gap matter. The coordinator's own decisions read ids and fixed words only (an image's id, `nested`, a network's id, a disk's size), so they keep working. Merging what several machines saw of one hypervisor into one row moves to the phone |
+
+### Arriving, and not on main yet
+
+Two protocol versions are being built as this page is adopted. Neither is on
+main, so nothing below has a line to point at: the facts are from their
+plans, and each row gets its file and line when its round lands. Both carry
+content through the coordinator in a parameter, so both belong to
+[Round 2](#round-2-what-a-machine-is-told-and-what-it-answers-sealed).
+
+**Protocol 34, `send`**: a message typed into a running session. The words,
+up to 8,000 bytes, travel through the coordinator as a field beside the
+command line, the way a task's words do, under the sender's signature or a
+grant the sender made. The plan keeps them out of the ring, the journals and
+every notification: they exist in transit, then in the machine's memory until
+they are typed.
+
+| Item | Verdict | What happens instead |
+|---|---|---|
+| The message's words (`send.text`) | sealed, to the machine | in the intent's sealed part with a salted digest signed, as task words are. The coordinator's checks on them (not empty, no control character but a line break, the size) are made on the phone and again on the machine |
+| That a message was sent, to which session, by whom, and whether with an interrupt | clear | the ring's line and the three events a machine reports (queued, delivered, dropped) are the coordinator's own sentences about ids |
+| The message's size in bytes, which the plan puts in the ring's line and in each event | clear, as its padding bucket | an exact count says more about the words than the size row of [What stays visible](#what-stays-visible-and-why) allows, so the machine reports the bucket |
+| Who may send | unchanged, and stricter in one case | the plan lets a machine that checks no signature take a `send` on the coordinator's word, for a temporary machine that has no key to check with. A sealed fleet has no such machine: every one is in the roster, and takes content only signed and sealed |
+| `fleet_send`, the MCP tool | the local client only | the hosted `/mcp` serves a sealed fleet no tools ([MCP inside the coordinator](#mcp-inside-the-coordinator)) |
+
+**Protocol 35, checkpoint settings on `start`**: `checkpointEvery`, a number
+of minutes, and `checkpointBranch`, the branch a machine pushes a snapshot of
+the session's checkout to on that interval. A phone signs both. What happened
+is on the session's record and reaches the phones through the session list.
+Its plan was written against 34 as well; it takes the number after `send`.
+
+| Item | Verdict | What happens instead |
+|---|---|---|
+| `checkpointBranch` | sealed, to the machine | a branch name is chosen by a person and says what the work is, as a task's slug does. The coordinator's refusals of a name (`main`, `master`, `HEAD`, `gh-pages`, and a branch equal to the task's) are made on the phone before it seals and on the machine after it opens, where the plan already runs the same pattern |
+| `checkpointEvery`, and that a start asks for checkpoints at all | clear | a number of minutes. The coordinator has to know a start carries the setting, to refuse a machine too old to honour it |
+| On the session's record: the repository (`checkpointRepo`), the branch, the last commit's id, and the machine's sentence about the last pass (`checkpointText`), which can quote GitHub's words | sealed, to the session's audience | in the session's block of the health frame |
+| On the same record: whether the last pass landed (`checkpointOk`), when, and why not, as one word from a fixed list (`checkpointWhy`) | clear | the coordinator writes its own sentence for `session.checkpoint-failed` from the word, and notifies the session's person |
+| A start held for a runner, which keeps both settings | as the held words are | sealed to the runner once its key is known ([Starting a session](#starting-a-session)) |
+| Whether a machine can make checkpoints (`checkpoints`, `checkpointsWhy`) | clear | fixed words, and placement chooses by them |
+
 ### Invitations, notifications, Workers AI, export, logs
 
 These need plaintext today in a way a seal does not fix by itself.
@@ -254,7 +352,8 @@ verdict.
 
 ### What the coordinator does instead
 
-The nine places the coordinator reads content to decide something:
+The nine places the coordinator read content to decide something when this
+page was written, and the three main has gained since:
 
 **Task words equality (`wordsFor`).** Today a start on a task is refused
 unless `params.task === wordsFor(task)` (`core.js`), which stopped a session
@@ -278,7 +377,7 @@ which sees branch names anyway. The apps show the slug from the sealed title.
 machine sends the outcome word in clear and the text sealed.
 
 **Size checks.** The coordinator checks ciphertext against the limit plus the
-seal's overhead and the padding bucket. The exact limits (8,000 characters of
+seal's overhead and the padding bucket. The exact limits (8,000 bytes of
 task, a first message's cap with the member's instructions, 4 KiB of
 instructions) are checked on the phone before it seals and again on the
 machine after it opens, which already composes the first message itself
@@ -302,6 +401,15 @@ sealed blocks.
 **Profile summaries.** Sealed by the machine in its answer; secret names the
 same.
 
+**Three more, since 15 December.** Egress and the lasting machine added
+them, and each is answered in its table above: the check that a site is a
+name (`allowSite`, `core.js:5030` for a request and `:1540` for a refusal a
+machine reports), the notification that names a refused site
+(`core.js:2492`), and a lasting machine's name, checked against the fleet's
+other names and written into the ring (`core.js:11839`, `:5301`, `:11866`).
+`send` and the checkpoint settings will add two when they land: the checks
+on a message's characters and on a branch's name.
+
 ## Keys
 
 ### One construction, already in three places
@@ -317,14 +425,14 @@ three implementations:
   `fleetwright-mint/v1`, and a purpose string as AES-GCM's additional data.
   It already seals vault requests on both phones and answers on machines.
 
-**Recommended: the seal.js construction for everything sealed here**, with
+**Chosen: the seal.js construction for everything sealed here**, with
 new purpose strings, and no third construction. It is HPKE's base mode in
 shape, it binds the recipient, it carries a purpose, and its three
 implementations are already held together by parity fixtures. CryptoKit has
 RFC 9180 HPKE on every iPhone this app runs on (iOS 26 is the deployment
 target), but Android and WebCrypto do not, so adopting it would mean writing
 HPKE twice by hand to gain one native implementation and RFC test vectors.
-That trade is [open question 2](#open-questions).
+That trade was weighed, and the decision is [decision 2](#decisions).
 
 A sealed record:
 
@@ -374,6 +482,9 @@ Today's visibility rules, read from the code, and the audience each becomes:
 | Machine and session labels, the fleet's name | everybody in the fleet | the fleet key (session names: the session's audience) |
 | A person's vault | that person; boxes they approved | the person key, each approved machine's agreement key |
 | An agent member's vault | its custodians and managers ([`vault.md`](./vault.md#a-members-vault)) | the member key, each approved machine's agreement key |
+| The sites a person's sessions reached on a machine | `egressSeenBy` (`core.js:12859`): that person, and whoever administers the machine | the person's key, the admin key, and on a machine that acts for one member, that member's key |
+| The sites allowed from a phone on a machine | `egressAllowedBy` (`core.js:12902`): the machine's list to whoever its sessions are run for, a person's own list to them, all of it to whoever administers the machine | the same keys, the machine's list also to the fleet key where the machine runs sessions for the fleet |
+| A hypervisor's address and what is on it | the person whose hypervisor it is; where a lasting machine was made, the admins too (`lastingOn`, `core.js:13392`) | that person's key, and the admin key for a made machine's address |
 
 A member key exists because `maySee` and custody follow the org tree, not one
 person. The admin key holds a wrap of every member key, so an admin can
@@ -396,7 +507,7 @@ Three ways to get one:
 | **Admin-signed membership** | a roster of signed entries, each person's and machine's keys signed in by an admin (or by the person, for their own devices), chaining to a root the founder's phone made | one comparison per join, with an admin, not with everybody; matches "admin is the ceiling" ([`security.md`](./security.md) §1) | an admin's phone that is compromised can sign in a key; the join step is where a person has to pay attention |
 | **Key transparency** | roster heads published to an append-only log that clients audit, with outside witnesses | catches the operator showing two parties different rosters | detects rather than prevents; needs a witness that is not the operator, which is a service this project does not have |
 
-**Recommended: admin-signed membership, with a hash chain.** Each roster
+**Chosen: admin-signed membership, with a hash chain.** Each roster
 entry names the hash of the one before it, so a roster is a chain with one
 head. Every signed intent carries the signer's head, and a machine that sees
 a head it cannot reach from its own asks for the entries between, and refuses
@@ -503,6 +614,16 @@ meets the runner checks GitHub's signature on its job token against GitHub's
 own keys, as the minter does for mints. GitHub is a platform party, so this
 adds no trust the fleet does not already place in it.
 
+A lasting machine (protocol 32) is made by a machine the roster lists, on the
+hypervisor of the person who asked, and joins with a join token the
+coordinator minted. It is that person's machine, so the machine that made it
+does not sign it in. What a typed line would carry travels in the sealed part
+of the `lasting` request instead: the machine that makes the VM writes the
+root's fingerprint, the binding secret and the installer's SHA-256 into its
+first boot, and the new machine is signed in by the phone of the person who
+asked, or by an admin's, after the HMAC check a typed line gets
+([Machines made on a hypervisor](#machines-made-on-a-hypervisor)).
+
 ### Leaving and removal
 
 An admin's phone removes a person by signing a removal into the roster, and
@@ -539,7 +660,7 @@ admin's phone can open each record's `dek` and add a wrap for the person's
 new key, without re-encrypting the record. Ring, tasks and approvals are
 bounded (200, 500 and 200 records), so it takes seconds.
 
-**Recommended:**
+**Chosen:**
 
 - **Members recover through an admin.** They keep no words. Their new phone
   signs in, an admin confirms them as for a join, and the admin's phone
@@ -573,7 +694,7 @@ Options:
   works on API 30). The agreement happens in the app's memory.
 - **Refuse**: an Android 11 phone cannot join a sealed fleet.
 
-**Recommended: the software key**, listed in the roster as software so admins
+**Chosen: the software key**, listed in the roster as software so admins
 see it. It is what every iPhone's push key already is: a software
 `P256.KeyAgreement` key in the Keychain, not the Secure Enclave
 ([`push-encryption.md`](./push-encryption.md)). And the person key is
@@ -611,7 +732,7 @@ In a sealed fleet:
   little while the operator holds the App's private key, which reaches every
   repository the App is installed on. A fleet could bring its own GitHub App
   and Cloudflare client, whose secrets live on its own machines
-  ([open question 7](#open-questions)); this design does not, and the claim
+  ([decision 7](#decisions)); this design does not, and the claim
   names both as outside it.
 
 ## Features that need plaintext
@@ -633,7 +754,7 @@ In a sealed fleet:
 
 Two ways to do it: the machine composes each notification and seals it to
 each device's push key, or the coordinator passes on the sealed record and the
-phone composes. **Recommended: the phone composes.** The machine already
+phone composes. **Chosen: the phone composes.** The machine already
 seals the event to its audience; the coordinator decides which devices are
 pushed from clear metadata (the actor, the member, the managers, the admins),
 as it does today, and puts the sealed record in the push, inside
@@ -643,6 +764,12 @@ unwraps the person key's or admin key's copy and writes "`<session name>` on
 `<machine label>`" and the question from what it opened. Machines then need
 no device keys at all, and a phone added tomorrow can open a notification
 sealed today.
+
+Main already holds one thing to this rule. A site a session was refused is
+left out of a notification to a phone with no push key, which is told the
+event's own words instead (`SITE_FIELDS` and `clearBody`,
+`src/fleet/push.js:115`, `:190-191`). A sealed fleet treats every event's
+words that way.
 
 Notifications the coordinator writes about its own metadata (a deletion
 scheduled, operator access on, the fleet moving, a budget reached) stay its
@@ -669,7 +796,7 @@ design: it changes what the credential gate protects and who pays.
 ### MCP inside the coordinator
 
 MCP clients get tool results the coordinator writes, and a standard MCP client
-cannot open a seal. **Recommended: a local client.** `fleetwright mcp` runs
+cannot open a seal. **Chosen: a local client.** `fleetwright mcp` runs
 on the person's computer, started by the MCP client over stdio; the same
 program answers in a terminal, and this page calls it the local client. It is
 a device in the roster, with its own signing and agreement keys, linked from a
@@ -694,6 +821,10 @@ link to join, or compare six words with you in the app."
 
 Nothing to add: Look shows what the coordinator holds, which is now only
 metadata, and the existing filters in `operator.js` stay as a second line.
+Since protocols 30 and 31 those filters also leave out the sites a machine's
+sessions reached and the sites allowed there (`operatorView`,
+`operator.js:359-371`), which is this page's judgement of a hostname made in
+the code.
 Look and fix's verbs reach a sealed fleet's machines only where a person
 signed, since those machines refuse anything unsigned. A recovery admin is
 metadata only ([Lost-phone recovery](#lost-phone-recovery)).
@@ -718,15 +849,26 @@ records as well can be restored into a new sealed fleet with the same keys.
 Two leaks, both fixed in Round 0 for every fleet, legacy included:
 
 - **Workers Logs** get the first 80 characters of every machine frame
-  (`console.log` in `webSocketMessage`, `worker/src/fleet-do.js`), which for a
-  health frame is session titles and prompts, and lines naming a session.
-  The line becomes the frame's type and length.
+  (`worker/src/fleet-do.js:3764`). A frame starts with its envelope
+  (`{ v, kind, hostId, … }`, `src/fleet/host/sidecar.js:1016`, `:1042`), so
+  those characters are the frame's kind, the machine's name and, for an
+  event, the event's kind and the start of the session's name:
+  `session.ready` from a machine named `deb132` leaves room for seven
+  characters of it. The 15 December text said a health frame's 80 characters
+  were session titles and prompts. They are not: they end inside the frame's
+  first fields ([Checked against the code](#checked-against-the-code)). What
+  does carry a session's whole name is the coordinator's own line for each
+  event a machine reports (`core.js:1593`, and `:1649` with a person's
+  address beside it), which reaches Workers Logs through the Durable
+  Object's logger (`fleet-do.js:236-241`). The frame line becomes the
+  frame's kind and length, and those two lines stop naming the session.
 - **Sentry** scrubs URLs, headers, cookies, bodies, the user and span
   attributes (`worker/src/sentry.js`), and does not scrub a breadcrumb's
-  message. Console lines are breadcrumbs if the SDK's console integration is
-  on, which the research did not confirm against a live event. Round 0 drops
-  console breadcrumbs in `beforeBreadcrumb` whatever the default is, and
-  keeps exception messages to sentences the code wrote.
+  message: `beforeBreadcrumb` rewrites a crumb's URL and nothing else
+  (`sentry.js:219-222`). Console lines are breadcrumbs if the SDK's console
+  integration is on, which the research did not confirm against a live
+  event. Round 0 drops console breadcrumbs in `beforeBreadcrumb` whatever
+  the default is, and keeps exception messages to sentences the code wrote.
 
 ### Browse
 
@@ -747,14 +889,15 @@ operator from the start, and sealing it now would not take that back. Every
 feature this page turns off for sealed fleets keeps working there: decide,
 routing, the remote MCP server, `/me`, plaintext pushes to keyless phones. If
 the owner wants `bbb`'s work sealed, the honest route is a new sealed fleet
-and its machines enrolled again ([open question 11](#open-questions)).
+and its machines enrolled again ([decision 11](#decisions)).
 
 **Sealed fleets start sealed.** Because no second fleet exists, there is no
 hosted fleet to convert and no mixed state to support. The directory row
 gains `sealed: true` when a fleet is made, and never changes.
 
 **Protocol versions.** Sealing needs one new protocol version, called Z
-here: the next one free when Round 1 starts. In a sealed fleet:
+here: the next one free when Round 1 starts. Main is at 33 as this page is
+adopted, with 34 and 35 being built, so Z is 36 or later. In a sealed fleet:
 
 | Who | What it sees |
 |---|---|
@@ -773,19 +916,40 @@ One pull request per layer per round, opened together
 layers it touches ([`CLAUDE.md`](../CLAUDE.md), "A feature ships whole"). No
 round claims "sealed" on any screen; Round 6 switches the claim on.
 
+**What reading it against main on 20 December changed.** There are still
+seven rounds, 0 to 6. Round 0 is the same size with different lines in it:
+the frame line leaks less than this page said, and the lines that name a
+session cannot name it by an id it does not have yet. Round 1 is the same
+work, and says that a lasting machine waits for Round 2. Rounds 2 and 3 are
+larger. Round 2 gains the site of `egressallow`, a lasting machine's request
+and, once they are on main, a `send`'s words and a start's checkpoint branch.
+Round 3 gains the sites a machine's sessions reached and were allowed, a
+refused site in its event and its notification, what a machine reports of a
+hypervisor, and a checkpoint's record. Rounds 4, 5 and 6 are unchanged; the
+local client of Round 4 offers `fleet_send` because its tools are made from
+the same table of verbs.
+
 ### Round 0: the logs carry no content
 
 **Layers:** coordinator, docs.
 
-The Workers Logs frame line becomes type and length; log lines that name a
-session name it by id; Sentry drops console breadcrumbs; exception messages
-are code-written sentences. For every fleet.
+The Workers Logs frame line (`worker/src/fleet-do.js:3764`) becomes the
+frame's kind and length. The coordinator's two lines for an event a machine
+reports (`core.js:1593`, `:1649`) stop naming the session: a session has no
+id but its name until Round 3 gives it an opaque one, so there is nothing to
+name it by yet, and the machine and the event's kind remain. Sentry drops
+console breadcrumbs. Exception messages are code-written sentences, the line
+for an unhandled request among them (`worker/src/worker.js:863`). For every
+fleet. Machine names and people's addresses stay in the lines that have
+them: both are on the list of [what stays visible](#what-stays-visible-and-why),
+and those lines are how an outage is read.
 
-**Tests:** a health frame carrying a known title and prompt produces no log
-line containing either, in Node and in workerd (`worker/test/live.test.js`); a
-breadcrumb with a message survives `beforeBreadcrumb` only if it is not a
-console crumb; an exception carrying a session's words reaches Sentry's
-`beforeSend` without them. **On a device:** nothing.
+**Tests:** an event frame for a session with a known name and known words
+produces no log line containing either, in Node and in workerd
+(`worker/test/live.test.js`), and neither does a health frame with a known
+title and prompt; a breadcrumb with a message survives `beforeBreadcrumb`
+only if it is not a console crumb; an exception carrying a session's words
+reaches Sentry's `beforeSend` without them. **On a device:** nothing.
 
 ### Round 1: membership the operator cannot change
 
@@ -798,7 +962,10 @@ to the device agreement key, machine agreement keys, the install line with
 the root and the binding secret, machines checking signatures against the
 roster, and the coordinator gating its routes from the roster. Content is not
 sealed yet, and nothing says it is. What a person gets: in a sealed fleet, no
-key the operator makes is ever taken by a machine.
+key the operator makes is ever taken by a machine. A sealed fleet's
+hypervisor pages offer no lasting machine in this round: its binding secret
+travels in a request's sealed part, which Round 2 builds, and a button
+appears only when the action exists (C-2).
 
 **Tests:**
 
@@ -826,7 +993,10 @@ phone with the software key.
 
 Signed intents carry a reply key and a sealed part. Task words, `memberBrief`,
 profile and secret names, `link.secret`, `setuptoken`'s code and repositories
-go to the machine sealed. Peek, logs, files, `readfile`, `writefile`, copy and
+go to the machine sealed. So do the site of `egressallow`, a lasting
+machine's name with the root and the binding secret its first boot carries
+and, once protocols 34 and 35 are on main, a `send`'s words and a start's
+checkpoint branch. Peek, logs, files, `readfile`, `writefile`, copy and
 delete answer sealed. The salted digests for task words and approvals, the
 version check in place of `wordsFor`, size checks on ciphertext. Machines of a
 sealed fleet refuse anything unsigned that carries content, and send no decide
@@ -838,11 +1008,15 @@ coordinator; a reply key changed in flight breaks the signature; every reply
 in a sealed fleet's recorded traffic is ciphertext (the end-to-end test
 records every frame the coordinator relays and searches it for the words it
 sent); the coordinator asking a sealed machine for a decide frame gets
-nothing.
+nothing; a site allowed from a phone is in no frame the coordinator relays,
+and a name that is an address is refused by the machine that opened it; a
+lasting machine made from a sealed request is signed in only after its HMAC
+checks, and one whose first boot carried another secret never is.
 
 **On a device:** start a session with a task from each phone on a real
 machine and peek it; read and write a file; a Claude sign-in made on a
-machine.
+machine; allow a site from each phone for a session that is running; make a
+lasting machine on a real hypervisor and see it join.
 
 ### Round 3: the fleet's record, sealed
 
@@ -852,17 +1026,24 @@ Sealed records with audience wraps: events, health blocks, tasks, results,
 notes, approvals' `told` and notes, the org chart, machine and session labels,
 the fleet's name; opaque session ids; the outcome word from the machine; the
 branch slug on the machine; padding; audience-key rotation on removal; admin
-re-wrap for a member's lost phone; pushes composed on the phone.
+re-wrap for a member's lost phone; pushes composed on the phone. And what
+main has gained: the sites a machine's sessions reached and were allowed, a
+refused site in its event, what a machine reports of a hypervisor, where a
+lasting machine was made and, once protocol 35 is on main, a checkpoint's
+repository, branch and commit on a session's record.
 
 **Tests:** the audience of each kind of record against the table in
 [Who can read what](#who-can-read-what), as a test that reads
-`visibleEvents`, `maySee` and `#managersOf` and fails if a rule changes
-without the audience changing with it; a removed person's phone cannot open a
+`visibleEvents`, `maySee`, `#managersOf`, `egressSeenBy` and
+`egressAllowedBy` and fails if a rule changes without the audience changing
+with it; a removed person's phone cannot open a
 record written after the removal; a re-wrapped record opens on the new key
 and its content is byte for byte the same; a sealed push stays under 4 KB at
 the largest event; nothing the coordinator stores for a sealed fleet contains
 a planted string (the end-to-end test writes one into every field a person or
-session can set and searches the Durable Object's storage for it).
+session can set, a hostname a session asked for and a hypervisor's address
+among them, and searches the Durable Object's storage and every answer it
+serves for it).
 
 **On a device:** notifications opened on the lock screen on both phones,
 including a question answered from the notification; an iPhone with the app
@@ -924,79 +1105,188 @@ in both apps, as `test/tenancy-docs.test.js` holds the operator's.
 **On a device:** the whole path once, on both phones and a fresh machine:
 make a fleet, join, add a machine, run a task, answer a notification, export.
 
-## Open questions
+## Decisions
 
-Each needs the owner's decision. The recommendation is first.
+Thirteen questions were put to the owner with this page, each with a
+recommendation. He adopted the design on 20 December 2026 without answering
+them one by one, so each recommendation is recorded here as the decision,
+dated that day. Any of them can still be overruled, and until one is, the
+rounds build what it says. None was contradicted by the owner's words that
+day, or by the code as it was read again
+([Checked against the code](#checked-against-the-code)).
 
-1. **Session and machine names: sealed, with opaque ids routed?**
-   Recommended: yes, for sealed fleets. The other option is keeping them
-   clear, which is simpler and leaks what the work is in every log line and
-   push collapse id.
-2. **The construction: seal.js's, or RFC 9180 HPKE?** Recommended: seal.js's,
-   which runs in production in all three implementations. HPKE gains
-   CryptoKit's native implementation on iOS and the RFC's test vectors, and
-   costs a hand-written HPKE in JavaScript and in Kotlin.
-3. **Who vouches: admin-signed roster, the minter's directory, or key
-   transparency?** Recommended: the admin-signed roster with a hash chain.
-   The minter is the operator's; a transparency log needs a witness this
-   project does not have.
-4. **Joining: a shared link, six words, or both?** Recommended: both, the link
-   first. Words alone are a call nobody wants to make; a link alone fails a
-   person who joins without one.
-5. **Lost phones.** Recommended: members recover through an admin's re-wrap
-   and keep no words; admins keep a recovery key, required for the founder.
-   The options are a recovery key for everyone (history kept, more people
-   locked out by lost words) or none (any admin's lost phone can lose the
-   fleet).
-6. **Android 11: a software key, or refuse?** Recommended: the software key,
-   shown as software in the roster.
-7. **GitHub, Cloudflare and the App key.** Recommended: say plainly that they
-   stay readable by the operator. The option is a fleet's own GitHub App and
-   Cloudflare client, kept on its own machines, which is a feature of its
-   own.
-8. **The browser.** Recommended: no sealed content in a browser, because every
-   page is served by the operator. The local client is the route for a member
-   with no phone.
-9. **MCP.** Recommended: the local client, and no tools on `/mcp` for a
-   sealed fleet. The options are a remote server serving metadata tools only,
-   or no MCP for sealed fleets.
-10. **Decide and routing.** Recommended: legacy fleet only. Moving decide to
-    the machine is a later design.
-11. **The legacy fleet.** Recommended: it stays as it is, and `bbb` moves to
-    sealing, if ever, as a new sealed fleet with its machines enrolled again.
-12. **Padding.** Recommended: yes, the buckets above. The cost is storage and
-    push size; the gain is that a record's size says much less about its words.
-13. **Every hosted fleet sealed?** Recommended: yes. A hosted fleet that is
-    not sealed is the thing the owner said he did not want, and offering both
-    makes the claim depend on which one a person happened to get.
+1. **Session and machine names are sealed, and the coordinator routes by
+   opaque ids.** Decided 20 December 2026, adopted from the recommendation.
+   Keeping names clear was simpler, and was turned down because a name says
+   what the work is in every log line and push collapse id. A lasting
+   machine's name, which reached main after the question was written, is one
+   of these names.
+2. **The construction is seal.js's, not RFC 9180 HPKE.** Decided 20 December
+   2026, adopted from the recommendation. It runs in production in all three
+   implementations. HPKE would have gained CryptoKit's native implementation
+   on iOS and the RFC's test vectors, at the cost of an HPKE written by hand
+   in JavaScript and in Kotlin.
+3. **An admin-signed roster with a hash chain vouches for keys.** Decided 20
+   December 2026, adopted from the recommendation. The minter's directory was
+   turned down because the minter is the operator's, and key transparency
+   because it needs a witness this project does not have.
+4. **People join by a shared link or by six words, the link first.** Decided
+   20 December 2026, adopted from the recommendation. Words alone are a call
+   nobody wants to make, and a link alone fails a person who joins without
+   one.
+5. **An admin keeps a recovery key, and a member recovers through an admin.**
+   Decided 20 December 2026, adopted from the recommendation. Every admin
+   has recovery words to keep for years, and the founder cannot finish
+   making a fleet without writing them down and typing four back. A member
+   keeps no words: one who loses their only phone gets their history back
+   when an admin confirms their new phone and not before, and their vault
+   does not come back at all, so they sign in to their providers again. A
+   fleet whose every admin has lost both phone and words loses its content
+   and its roster for good, and the operator cannot help; the way out is a
+   new fleet. That is a single point of failure of its own kind. It is
+   smaller than the one the owner turned the blind relay down for, because
+   the fleet's machines keep running and what is lost is its record and the
+   power to admit anybody, and it is why the app asks for a second admin
+   while a fleet has one. The alternatives were a recovery key for everyone,
+   which keeps history and locks more people out by lost words, or none,
+   under which any admin's lost phone can lose the fleet.
+6. **An Android 11 phone joins with a software agreement key**, shown as
+   software in the roster. Decided 20 December 2026, adopted from the
+   recommendation. Refusing those phones would have bought little, because
+   the person key is software on every phone.
+7. **GitHub and Cloudflare sign-ins, and every repository the GitHub App is
+   installed on, stay readable by the operator, and the claim says so.**
+   Decided 20 December 2026, adopted from the recommendation. The
+   alternative is a fleet's own GitHub App and Cloudflare client, kept on its
+   own machines, which is a feature of its own and is in none of these
+   rounds.
+8. **No sealed content opens in a browser.** Decided 20 December 2026,
+   adopted from the recommendation. Every page is served by the operator, so
+   `/me` shows a sealed fleet metadata and a sentence saying why. A member
+   with no phone uses the local client.
+9. **A sealed fleet has no tools on the hosted `/mcp` endpoint, and uses the
+   local client instead.** Decided 20 December 2026, adopted from the
+   recommendation. An MCP client that connects to a sealed fleet's address
+   is answered with one sentence saying where the local client is, and can
+   call nothing. That includes every MCP client that runs in somebody's
+   cloud and not on the person's own computer: it has no way to reach a
+   sealed fleet at all. A sealed fleet is driven over MCP only by
+   `fleetwright mcp`, on a computer of the person's own, linked from their
+   phone like a second device. The legacy fleet's `/mcp` is unchanged. The
+   alternatives were a hosted server offering metadata tools only, or no MCP
+   for sealed fleets.
+10. **AI decide and AI routing remain on the legacy fleet only.** Decided 20
+    December 2026, adopted from the recommendation. A sealed fleet has
+    neither. No model answers a session's prompt there on anybody's behalf,
+    and a task goes to a member by its pin, by the owner's rules for its kind
+    of work, to the only member that takes that kind, or by a person choosing
+    on their phone, never by a model reading it. Both features read plaintext
+    in the operator's account, which is what a sealed fleet does not give it.
+    Moving decide to the machine is a later design of its own.
+11. **The legacy fleet stays as it is**, and `bbb` moves to sealing, if ever,
+    as a new sealed fleet with its machines enrolled again. Decided 20
+    December 2026, adopted from the recommendation.
+12. **Sealed records are padded**, to the buckets in
+    [What stays visible](#what-stays-visible-and-why). Decided 20 December
+    2026, adopted from the recommendation. The cost is storage and push size;
+    the gain is that a record's size says much less about its words. The
+    alternative was no padding.
+13. **Every hosted fleet is sealed.** Decided 20 December 2026, adopted from
+    the recommendation. A hosted fleet that is not sealed is the thing the
+    owner said he did not want, and offering both would make the claim depend
+    on which one a person happened to get. It holds for a fleet with no
+    machine of its own: a fleet of runners only is sealed like any other,
+    which is half of why this design was chosen. The one condition is in
+    [Starting a session](#starting-a-session): a start held for a runner
+    waits until a device of the person who asked is reachable to seal its
+    words to the runner.
+
+## The design that was not chosen
+
+The blind relay
+([#2180](https://github.com/TheTechNetwork/Fleetwright/pull/2180), closed on
+20 December 2026; its text is `docs/blind-relay.md` on that pull request's
+branch) answered the same sentence another way. One of the fleet's own
+machines, the keeper, would run the coordinator: the same Worker bundle and
+the minter under `workerd`, as the self-hosting container runs them. The
+operator would host only a relay that splices ciphertext between the keeper,
+the phones and the other machines, over TLS 1.3 pinned to the keeper's key,
+and holds no key. Every feature that reads content would keep working there,
+because the code that reads it would run on the tenant's own machine, and no
+phone would hold a key of the fleet's.
+
+**Why it was not chosen.** The owner's two reasons are at the top of this
+page. A keeper is up when its box, its power and its network are, where a
+Durable Object is up whenever Cloudflare is. While a keeper is away nothing
+new starts and nobody is notified, and moving the fleet to another box takes
+a person with the recovery code. And a kept fleet needs one machine that
+stays on, so a fleet of GitHub runners only, which is how somebody uses the
+product without owning a box, could not be one. That design could remove
+neither. The first needs a second machine that stays on, and failing over to
+it is still a person's act. The other way out of both is the tenant running
+the coordinator in a Cloudflare account of their own, which gives up signing
+up with nothing but a code.
+
+**What it would have saved, which is what this design costs beside it.** By
+its own estimate it was about five rounds the size of an egress round,
+against roughly eleven for this one. It put no key on any phone, so it had no
+recovery words and nothing to re-wrap. And it left the operator without the
+addresses, roster, session states and spend that this page lists as visible.
+
+**What its Round 0 measured.** On 15 December 2026, on one Linux x64 machine
+(Node 24.22.3, OpenJDK 21, `workerd` from `worker/node_modules`), with nothing
+committed. Several of these are facts about this repository's own code, and
+they outlast the decision.
+
+| Run | Result |
+|---|---|
+| The coordinator's bundle and the minter's under one bare `workerd serve`, the minter bound as `MINTER` | `/healthz` answered protocol 31, the minter served its keys from its own storage, both wrote their SQLite to a scratch directory, and the process sat at about 110 MB resident. `workerd` takes every named export of a module as an entrypoint, so the minter needs a two-line entry that re-exports only `default` and `ClaudeLogins` |
+| What the coordinator assumes of Cloudflare | `CoordinatorCore` and the rest of `src/fleet/coordinator/`, `protocol/`, `push.js`, `push-crypto.js`, `seal.js` and `minter/` import nothing from `node:`. The Durable Objects hold keys only (`storage.sql` appears nowhere in `fleet-do.js`, `minter.js` or `tenants-do.js`), so a full `storage.list()` with the alarm beside it is a complete snapshot. Both were true again at `7e781324` |
+| A dump of both objects restored into an empty `workerd` (24 keys and 2, 3.9 kB) | a credential worked with no sign-in, an enrolled machine held its socket again without enrolling, a task was there word for word, a spent pin stayed spent, the minter's keys were byte for byte the same, and the alarm, restored to the millisecond, fired and armed its next pass |
+| What the restore found | the alarm is not a key, so a dump of every key loses it; a restored object answers from what it loaded before the restore until `workerd` restarts; the minter stores a value holding `undefined`, which JSON drops |
+| TLS 1.3 through a relay that only splices, Node at both ends | one round trip to the handshake and the first answer on the second; a wrong pin refused before anything was sent; HTTP/1.1, HTTP/2 with twenty calls at once on one channel, and a WebSocket idle for 20 s inside it. Over 3,000 requests the channel added 0.7 ms at the median. A resumed handshake shows Node no certificate, so a client stores the pin with the ticket |
+| Android's side on a JVM, not on a phone | OkHttp 5.5.1 given a `SocketFactory` of sockets made of the relay's frames: HTTP/2 over TLS 1.3, a 200 kB POST back intact, a wrong pin refused, 1.35 ms a request at the median |
+| SSH on the same relay | the first answer on the seventh round trip, the tenth with a public key, and two for every request after, which is why it was set aside |
+| A new channel on a slow path, the relay holding each frame 50 ms on the phone's side and 10 ms on the keeper's | the handshake in 145 ms and the answer 126 ms after |
+| A stand-in relay at size: one keeper, 50 machines each sending a 2 KiB health frame every 15 s, five phones asking every 2 s, three minutes | 15 frames a second for 0.2% of one core and 71 MiB resident; 97 MiB with 500 machines |
+
+It did not run iOS (that machine had no Swift toolchain), the relay as a
+Worker, a keeper on a small box, or a snapshot of a large fleet, and it could
+not say how often a box at somebody's home is down.
 
 ## Checked against the code
 
 The design rests on two research reports, the data map and the key survey.
-Each claim used here was checked at `origin/main` (`efb6abcd`). Where the code
-said otherwise:
+Each claim used here was checked at `origin/main` on 15 December
+(`efb6abcd`), and again on 20 December, the day the design was adopted
+(`7e781324`, protocol 33). Every file and symbol this page names is still
+there, and the lines given are that commit's. Where the code said otherwise:
 
 - **The GitHub App's private key.** [`security.md`](./security.md) §3's row
-  says it is "nowhere in this system (ASPIRATIONAL)". The minter reads it as
-  `FLEETWRIGHT_GITHUB_APP_KEY` (`worker/src/minter.js`, the runner mint), and
-  a box may hold it too (`src/fleet/host/minter-config.js`). The key survey
-  had this right; the security document's row is stale and should be fixed in
-  its own change.
+  says it is "nowhere in this system (ASPIRATIONAL)" (`docs/security.md:108`).
+  The minter reads it as `FLEETWRIGHT_GITHUB_APP_KEY` for the runner mint
+  (`worker/src/minter.js:966`, `:975`), and a box may hold it too
+  (`src/fleet/host/minter-config.js:26-57`). The key survey had this right;
+  the security document's row is stale and should be fixed in its own
+  change.
 - **Who sees a session's events.** The data map gives the audience of a
-  session's events as owner and admins. In the code, `visibleEvents` and
-  `ownedBy` match the actor's exact address or an admin; whoever acts for a
-  member does not see that member's session events, while `maySee` does let
-  them see its tasks. The audiences above follow the code.
+  session's events as owner and admins. In the code, `visibleEvents`
+  (`core.js:13125-13132`) and `ownedBy` (`core.js:12591-12597`) match the
+  actor's exact address or an admin; whoever acts for a member does not see
+  that member's session events, while `maySee` (`org-tasks.js:84-86`) does
+  let them see its tasks. The audiences above follow the code.
 - **The first-message size check.** The data map lists it as the
-  coordinator reading the words with the member's instructions. That check is
-  an early answer: the machine composes the first message itself
-  (`composeTaskMessage`) and refuses one too long, so sealing loses only the
-  early answer.
+  coordinator reading the words with the member's instructions
+  (`core.js:8074`). That check is an early answer: the machine composes the
+  first message itself (`composeTaskMessage`, `src/fleet/protocol/tasks.js:602`,
+  called at `src/fleet/host/sidecar.js:2063`) and refuses one too long, so
+  sealing loses only the early answer.
 - **CryptoKit's HPKE.** The key survey dates it to iOS 26. It has been in
   CryptoKit since iOS 17; iOS 26 matters here only as the app's deployment
   target, which means every phone the app runs on has it.
 - **Removing a device key.** The key survey is right that no app sends
-  `devicekey` with `remove: true` (`PhoneVault.swift`, `PhoneVault.kt`);
+  `devicekey` with `remove: true`: each sends a key and a label
+  (`PhoneVault.swift:419`, `PhoneVault.kt:436`).
   [`signed-intents.md`](./signed-intents.md#the-trust-root-is-the-minter-not-the-enrolment-pin)
   says a key is removed that way or when the device is forgotten in the app,
   which no app code does. A sealed fleet's roster removal replaces this for
@@ -1004,3 +1294,40 @@ said otherwise:
 - **Sentry's console breadcrumbs.** Neither report confirmed against a live
   event that console lines arrive as breadcrumbs. This page does not claim
   they do; Round 0 drops them either way.
+
+What the second reading changed in this page:
+
+- **The frame line in Workers Logs leaks less than this page said.** It
+  said the first 80 characters of a health frame were session titles and
+  prompts. A frame's envelope comes first (`sidecar.js:1016`, `:1042`), so
+  they are the frame's kind, the machine's name and, for an event, the start
+  of a session's name. The same was true on 15 December: the line has not
+  changed (`fleet-do.js:3764`). The whole name is in the coordinator's own
+  lines (`core.js:1593`, `:1649`).
+  [Workers Logs and Sentry](#workers-logs-and-sentry) and Round 0 now say
+  this.
+- **Round 0 promised an id sessions do not have.** "Log lines that name a
+  session name it by id" cannot be built before Round 3 gives sessions
+  opaque ids, because on main a session's id is its name. Round 0 now leaves
+  the session out of those lines.
+- **A task is 8,000 bytes, not 8,000 characters** (`TASK_MAX`,
+  `src/core/text.js:54`, counted as UTF-8 at
+  `src/fleet/protocol/intents.js:3358-3364`).
+- **Main gained content this page did not list.** Egress rounds 3 and 4
+  (protocols 30 and 31), the lasting machine (32) and the machine's own
+  network (33) added hostnames, a chosen machine name and a hypervisor's
+  address to what the coordinator handles. They are in
+  [Sites a session reaches](#sites-a-session-reaches) and
+  [Machines made on a hypervisor](#machines-made-on-a-hypervisor), with three
+  more places the coordinator reads content
+  ([What the coordinator does instead](#what-the-coordinator-does-instead)).
+  The lasting machine also showed a gap that was already there: this page
+  never listed what a machine reports of a hypervisor in health `xo[]`.
+- **A lasting machine joins with a token the coordinator mints**, which
+  commits to no key. [Joining](#joining) now says how one is signed into a
+  sealed fleet's roster, and Round 1 says the button waits for Round 2.
+- **Trivy and the CI changes** (the scan beside Renovate, the macOS re-run)
+  handle no fleet's content, and change nothing here.
+- **`send` (protocol 34) and checkpoint settings (35) are not on main.**
+  They are in [Arriving, and not on main yet](#arriving-and-not-on-main-yet),
+  from their plans, without lines.
