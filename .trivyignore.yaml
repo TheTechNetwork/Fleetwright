@@ -1,0 +1,30 @@
+# Findings this repository has decided to live with, read by Trivy on every
+# scan (scripts/trivy.mjs passes it with --ignorefile; .github/workflows/trivy.yml
+# says when that runs, and docs/ci.md, "Trivy", says how a finding gets here).
+#
+# AN ENTRY IS A DECISION, SO IT SAYS WHOSE AND UNTIL WHEN. Each one needs all
+# of these, and test/trivy.test.js fails the pull request that adds one
+# without them:
+#
+#   id          the finding: a CVE, a misconfiguration's id (DS-0031), a
+#               secret rule's id
+#   paths       the files it is accepted in, or
+#   purls       the packages it is accepted for (vulnerabilities only), so
+#               that no entry is an id accepted everywhere it ever turns up
+#   expired_at  the day the acceptance lapses, yyyy-mm-dd. Trivy stops
+#               honouring the entry on that day and reports the finding
+#               again, which is the point: accepted is not forever.
+#   statement   why, in a sentence somebody can disagree with
+#
+#   vulnerabilities:
+#     - id: CVE-2026-00000
+#       purls:
+#         - pkg:npm/example@1.2.3
+#       expired_at: 2027-03-01
+#       statement: Only reached from the test suite; the fix is a major we take in March.
+#
+# Nothing is accepted yet. What the first scan found is listed, with what
+# would fix each, in the pull request that added this file.
+vulnerabilities: []
+misconfigurations: []
+secrets: []
