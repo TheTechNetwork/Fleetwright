@@ -106,7 +106,8 @@ async function fleet(t) {
 /**
  * @typedef {object} Server
  * @property {string} name
- * @property {(t: import('node:test').TestContext) => Promise<{ server: ReturnType<typeof stdio>, done?: (ask: ReturnType<typeof stdio>['ask'], said: any) => Promise<void> }>} start
+ * @property {(t: import('node:test').TestContext) => Promise<{ server: ReturnType<typeof stdio>, finish?: (ask: ReturnType<typeof stdio>['ask']) => Promise<void>, done?: (ask: ReturnType<typeof stdio>['ask'], said: any) => Promise<void> }>} start
+ *   `finish` ends the work an MCP task follows, and returns once it has; `done` does that and holds the MCP task to what it then says
  * @property {'isError'|number} unknownTool   what an unknown tool is answered with
  * @property {{ name: string, arguments: any }} slow  a call that takes long enough to cancel
  * @property {{ name: string, arguments: any }|null} task  a call answered with an MCP task, where one is
@@ -132,11 +133,14 @@ const SERVERS = [
       const { base, token, c } = await fleet(t);
       const server = stdio(path.join(root, 'bin/fleetwright-mcp'), { FLEETWRIGHT_COORDINATOR_URL: base, FLEETWRIGHT_CREDENTIAL: token, FLEETWRIGHT_MCP_WATCH_SECONDS: '0' });
       t.after(() => server.close());
+      // The box says the message was typed.
+      const finish = () => c.core.onHostMessage('box', { v: PROTOCOL_VERSION, kind: 'event', event: 'session.message-delivered', name: 'probe', by: 'fleet:owner@example.com', bytes: 5, waitedMs: 2000, confirmed: 'hook', messageId: 'msg-1' });
       return {
         server,
-        // The box says the message was typed: the MCP task ends, in the feed's words.
+        finish,
+        // And the MCP task ends, in the feed's words.
         done: async (ask, said) => {
-          await c.core.onHostMessage('box', { v: PROTOCOL_VERSION, kind: 'event', event: 'session.message-delivered', name: 'probe', by: 'fleet:owner@example.com', bytes: 5, waitedMs: 2000, confirmed: 'hook', messageId: 'msg-1' });
+          await finish();
           const r = await ask('tasks/get', { taskId: said.taskId, _meta: meta(true) });
           assert.equal(r.result.status, 'completed', JSON.stringify(r));
           assert.match(r.result.result.content[0].text, /was typed at its prompt after waiting 2 seconds, and the session took it\.$/);
@@ -175,8 +179,10 @@ for (const s of SERVERS) {
     const list = await server.ask('tools/list', { _meta: meta() });
     assert.deepEqual([list.result.resultType, list.result.cacheScope, typeof list.result.ttlMs], ['complete', 'private', 'number']);
     assert.ok(list.result.tools.every((/** @type {any} */ x) => x.annotations && typeof x.annotations.readOnlyHint === 'boolean'), 'a tool with no annotations');
+    // Refused with EVERY version it speaks, as discover lists them, so the
+    // client can choose again from all of them.
     const old = await server.ask('tools/list', { _meta: { ...meta(), 'io.modelcontextprotocol/protocolVersion': '1900-01-01' } });
-    assert.deepEqual([old.error.code, old.error.data.supported], [-32022, [MODERN]]);
+    assert.deepEqual([old.error.code, old.error.data.supported], [-32022, d.result.supportedVersions]);
     assert.equal((await server.ask('ping', { _meta: meta() })).error.code, -32601, 'ping is not a method of the modern revision');
     assert.equal((await server.ask('nonesuch/method', { _meta: meta() })).error.code, -32601);
     assert.equal((await server.ask('nonesuch/method')).error.code, -32601);
@@ -263,10 +269,39 @@ for (const s of SERVERS) {
       assert.ok(handle.result.pollIntervalMs >= 250 && handle.result.pollIntervalMs <= 30_000);
       const polled = await server.ask('tasks/get', { taskId: handle.result.taskId, _meta: meta(true) });
       assert.equal(polled.result.taskId, handle.result.taskId);
+      // A CLIENT THAT DID NOT DECLARE THE EXTENSION is told which capability
+      // it is missing, for every MCP task method (SEP-2663, MUST).
+      for (const method of ['tasks/get', 'tasks/update', 'tasks/cancel']) {
+        const r = await server.ask(method, { taskId: handle.result.taskId, _meta: meta(false) });
+        assert.equal(r.error?.code, -32021, `${method}: ${JSON.stringify(r).slice(0, 200)}`);
+        assert.deepEqual(r.error.data, { requiredCapabilities: { extensions: { 'io.modelcontextprotocol/tasks': {} } } }, method);
+      }
+      // An update to one it knows is acknowledged, and with nothing else.
+      const updated = await server.ask('tasks/update', { taskId: handle.result.taskId, inputResponses: {}, _meta: meta(true) });
+      assert.deepEqual(Object.keys(updated.result ?? {}).filter((k) => k !== '_meta'), ['resultType'], JSON.stringify(updated).slice(0, 200));
+      assert.equal(updated.result.resultType, 'complete');
       await done?.(server.ask, handle.result);
       const unknown = await server.ask('tasks/get', { taskId: 'nonesuch', _meta: meta(true) });
       assert.equal(unknown.error.code, -32602);
       assert.equal((await server.ask('tasks/result', { taskId: handle.result.taskId, _meta: meta(true) })).error.code, -32601);
+    });
+
+    test(`${s.name}: a cancel is acknowledged with an empty result, and a cancelled MCP task stays cancelled when the work ends`, async (t) => {
+      // SEP-2663: "the server MUST acknowledge the request with an empty
+      // result", and a `tasks/get` on a cancelled task MUST say `cancelled`.
+      // Answering the cancel with the task, and then letting the work's own
+      // end overwrite it, told a client two different things.
+      const { server, finish } = await s.start(t);
+      const handle = await server.ask('tools/call', { ...task, _meta: meta(true) });
+      assert.equal(handle.result.resultType, 'task', JSON.stringify(handle).slice(0, 300));
+      const cancelled = await server.ask('tasks/cancel', { taskId: handle.result.taskId, _meta: meta(true) });
+      assert.deepEqual(Object.keys(cancelled.result ?? {}).filter((k) => k !== '_meta'), ['resultType'], JSON.stringify(cancelled).slice(0, 300));
+      assert.equal(cancelled.result.resultType, 'complete');
+      assert.equal((await server.ask('tasks/get', { taskId: handle.result.taskId, _meta: meta(true) })).result.status, 'cancelled');
+      await finish?.(server.ask);
+      const after = await server.ask('tasks/get', { taskId: handle.result.taskId, _meta: meta(true) });
+      assert.equal(after.result?.status, 'cancelled', JSON.stringify(after).slice(0, 300));
+      assert.equal(after.result.result, undefined, 'a cancelled MCP task was given a result');
     });
   }
 }

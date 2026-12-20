@@ -7490,24 +7490,64 @@ export class CoordinatorCore {
   }
 
   /**
+   * May this person have an MCP task made over this session at all? Only
+   * over one the registry lists on that box, which they may act on, now.
+   *
+   * NOT #mayStillFollow, whose "the registry does not list it, so it is not
+   * taken from them" is right for a session followed since it was settled as
+   * theirs, and was wrong here, where nothing had been settled: a name the
+   * registry did not list was taken as the person's own, so anybody could be
+   * following a name nobody held yet, and be told of the session the next
+   * person to take that name started (mcp-tasks.js, "who may be told"). A
+   * start's own session is listed by now: the coordinator files what its
+   * reply says before the reply reaches anybody (dispatch, noteSessions).
+   *
+   * And NOT AN ADMIN'S ROLE, which is the rule for reading and stopping:
+   * events end an MCP task by the same rule this applies (#onMcpTaskEvent),
+   * which has no credential to read a role off. An admin awaiting somebody
+   * else's session is answered by fleet_await's own loop, as before.
+   *
+   * @param {{ email?: string|null, admin?: boolean }} requester @param {string} session @param {string} hostId
+   */
+  #mayFollowFromNow(requester, session, hostId) {
+    const asker = { email: requester.email, members: this.#actsFor(requester) };
+    return this.registry.findSessions(session).some((c) => c.host?.hostId === hostId && mayActOn(c, asker));
+  }
+
+  /**
    * What a box's session event means to an MCP task following it: a message
    * typed, waiting or dropped (protocol 36 names which), or a session back
    * at its prompt, waiting for a person, ended or failed.
    *
+   * ONLY FOR THE PEOPLE WHO MAY ACT ON THAT SESSION, as the registry has it
+   * when the event arrives: the claim on this box, the one #mayPush reads,
+   * and mayActOn, the rule every pinned verb applies. An MCP task's person
+   * who may not act on it is told nothing, and a session the registry does
+   * not list on this box tells nobody anything; the next poll asks the box,
+   * as the person (#reconcileMcpTask).
+   *
    * @param {string} hostId @param {{ event: string, name: string, text: string|null }} event @param {any} msg
    */
   #onMcpTaskEvent(hostId, event, msg) {
+    const claim = this.registry.findSessions(event.name).find((c) => c.host?.hostId === hostId) ?? null;
+    /** @type {Map<string, boolean>} */
+    const asked = new Map();
+    const mayFollow = (/** @type {string} */ owner) => {
+      if (!claim) return false;
+      if (!asked.has(owner)) asked.set(owner, mayActOn(claim, { email: owner, members: this.#actsFor({ email: owner }) }));
+      return /** @type {boolean} */ (asked.get(owner));
+    };
     if (MESSAGE_EVENTS.includes(event.event)) {
       // WHICH MESSAGE, only from a box that says it (protocol 36), and held
       // to the shape of an id. A box under 36 says no id, and its messages'
       // MCP tasks are never made (mcpTaskCreate), so there is nothing to tell.
       const speaks = Number(this.registry.get(hostId)?.health?.protocol);
       const id = speaks >= MESSAGE_ID_PROTOCOL && typeof msg?.messageId === 'string' && MESSAGE_ID_RE.test(msg.messageId) ? msg.messageId : null;
-      return id ? this.mcpTasks.onMessage(hostId, event.event, id, String(event.text ?? '')) : false;
+      return id ? this.mcpTasks.onMessage(hostId, event.name, event.event, id, String(event.text ?? ''), mayFollow) : false;
     }
     // The question as the box read it, held to one line (askingFrom's rule).
     const asking = typeof msg?.prompt?.question === 'string' ? oneLine(msg.prompt.question, 300) : '';
-    return this.mcpTasks.onSession(hostId, event.name, event.event, asking);
+    return this.mcpTasks.onSession(hostId, event.name, event.event, asking, mayFollow);
   }
 
   /**
@@ -7543,8 +7583,9 @@ export class CoordinatorCore {
     }
     const fleetTask = kind === 'delegate' && typeof input?.fleetTask === 'string' ? input.fleetTask : null;
     if (kind === 'delegate' && (!fleetTask || this.taskFor(requester, fleetTask).ok !== true)) return { ok: false, error: { code: 'not_found' }, text: 'That fleet task is not one you can see.' };
-    const draft = /** @type {import('./mcp-tasks.js').McpTask} */ ({ kind, session, hostId, fleetTask });
-    if (kind !== 'delegate' && !this.#mayStillFollow(requester, draft)) return { ok: false, error: { code: 'not_found' }, text: `No session named ${session} on ${hostId} is yours to follow.` };
+    // ONE SENTENCE FOR A NAME NOBODY HOLDS AND ONE SOMEBODY ELSE DOES, so a
+    // refusal says nothing about which sessions a box holds.
+    if (kind !== 'delegate' && !this.#mayFollowFromNow(requester, session, hostId)) return { ok: false, error: { code: 'not_found' }, text: `No session named ${session} on ${hostId} is yours to follow.` };
     // fleet_await follows the record a start made rather than a second one.
     const already = kind === 'run' ? this.mcpTasks.openRun(owner, hostId, session) : null;
     if (already) return { ok: true, task: this.mcpTasks.view(already) };
@@ -7553,6 +7594,9 @@ export class CoordinatorCore {
     const lead = typeof input?.lead === 'string' ? input.lead.trim() : '';
     const made = this.mcpTasks.create(owner, { kind: /** @type {any} */ (kind), session, hostId, messageId, fleetTask, lead, statusMessage: typeof input?.statusMessage === 'string' ? oneLine(input.statusMessage, 300) : '' });
     if (!made.ok) return { ok: false, error: { code: 'too_many' }, text: made.text };
+    // A MESSAGE THE BOX ALREADY TYPED, or dropped, before this was asked
+    // for: told now, rather than waited on for a day (McpTasks#catchUp).
+    this.mcpTasks.catchUp(made.task);
     this.onStateChanged?.();
     return { ok: true, task: this.mcpTasks.view(made.task) };
   }
