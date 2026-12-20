@@ -1179,6 +1179,9 @@ test('a message of forty lines and 8,000 bytes is one turn, whole, and a line ty
   /** @type {string[]} */
   const out = [];
   const stdin = new PassThrough();
+  // Closed whatever happens: a runner left at its prompt by a failed
+  // assertion goes on asking, and the file would not end.
+  t.after(() => void stdin.end());
   stdin.write('typed at the pane\n');
   const running = run({ engine: 'codex', model: 'gpt-5.1-codex', mode: 'safe', prompt: '' }, { socket, home, env: {}, out: (s) => out.push(s), stdin, spawnEngine: () => server.child, collectMs: 40 });
   const turns = () => server.seen.filter((m) => m.method === 'turn/start').map((m) => m.params.input[0].text);
@@ -1209,6 +1212,9 @@ test('a message sent with an interrupt stops a Codex turn, which ends as cancell
   /** @type {string[]} */
   const out = [];
   const stdin = new PassThrough();
+  // Closed whatever happens: a runner left at its prompt by a failed
+  // assertion goes on asking, and the file would not end.
+  t.after(() => void stdin.end());
   const running = run({ engine: 'codex', model: 'gpt-5.1-codex', mode: 'safe', prompt: 'Refactor all of it.' }, { socket, home, env: {}, out: (s) => out.push(s), stdin, spawnEngine: () => server.child, collectMs: 40, interruptMs: 2_000 });
   await until(() => box.asks.some((a) => a.what === 'interrupt'), 'the runner asking whether to stop');
   assert.equal(server.methods().includes('turn/interrupt'), false, 'a turn was stopped before anybody asked');
@@ -1229,6 +1235,9 @@ test('a turn that ends by itself gives up asking whether to stop, and an interru
   const { socket, home, posts } = await sessionSocket(t, (kind) => ({ ok: true, kind, value: JSON.stringify({ tokens: { refresh_token: 'r' } }) }), box.answer);
   const server = codexServer({ turn: (send) => setTimeout(() => completed(send, { status: 'completed', error: null }), 60) });
   const stdin = new PassThrough();
+  // Closed whatever happens: a runner left at its prompt by a failed
+  // assertion goes on asking, and the file would not end.
+  t.after(() => void stdin.end());
   const running = run({ engine: 'codex', model: 'gpt-5.1-codex', mode: 'safe', prompt: 'A short job.' }, { socket, home, env: {}, out: () => {}, stdin, spawnEngine: () => server.child, collectMs: 40, interruptMs: 5_000 });
   await until(() => posts.some((p) => p.body.event === 'TurnEnded'), 'the turn ending');
   // Back at its prompt, it is asking for messages again, not waiting on a
@@ -1332,6 +1341,9 @@ test('a message sent to a Codex session reaches its engine whole through the box
   const engine = codexServer({ turn: (send) => { if (++begun !== 2) completed(send, { status: 'completed', error: null }); } });
   const turns = () => engine.seen.filter((m) => m.method === 'turn/start').map((m) => m.params.input[0].text);
   const stdin = new PassThrough();
+  // Closed whatever happens: a runner left at its prompt by a failed
+  // assertion goes on asking, and the file would not end.
+  t.after(() => void stdin.end());
   const running = run({ engine: 'codex', model: 'gpt-5.1-codex', mode: 'safe', prompt: '' }, { socket, home: path.join(dir, 'home'), cwd: '/work', env: {}, out: () => {}, stdin, spawnEngine: () => engine.child, collectMs: 100, interruptMs: 3_000 });
 
   // AT ITS PROMPT: forty lines, which its pane would have read as forty
