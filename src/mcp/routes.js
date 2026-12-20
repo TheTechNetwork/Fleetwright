@@ -19,6 +19,7 @@
 // second lifetime to reason about, to solve a problem this fleet does not have.
 
 import { handleMcpRequest } from './http.js';
+import { eraOf, batchAllowed, CODES, MODERN } from '../../sandbox/mcp-wire.mjs';
 import { authorizationServerMetadata, protectedResourceMetadata, isSafeRedirect } from './oauth.js';
 import { authorizePage } from './authorize-page.js';
 
@@ -68,6 +69,92 @@ function bearer(header) {
 }
 
 /**
+ * Where a request may come from: nowhere a browser says, or this server.
+ *
+ * THE SPEC'S MUST (Streamable HTTP, "Security Warning"): a server validates
+ * `Origin`, and answers 403 to one that is present and not allowed. It is
+ * there for DNS rebinding, a page on another site reaching a server through
+ * the person's own browser. The bearer token already makes that hard to use
+ * here, but a MUST is a MUST.
+ *
+ * ABSENT IS ALLOWED, and it is the ordinary case: no client that speaks to
+ * this endpoint is a browser. Claude Code, the SDK client in
+ * test/mcp-conformance.test.js and scripts/check-mcp-client.mjs send none,
+ * and neither does a claude.ai connector, which is a server's request. A
+ * browser always sends one on a cross-origin POST, so a page elsewhere is
+ * refused, and a page on this coordinator's own address, which would send
+ * its own, is not.
+ *
+ * @param {string|null} origin @param {string[]} allowed
+ */
+function originAllowed(origin, allowed) {
+  if (origin === null || origin === undefined || origin === '') return true;
+  return allowed.some((a) => a && origin.replace(/\/+$/, '').toLowerCase() === a.replace(/\/+$/, '').toLowerCase());
+}
+
+/**
+ * The headers a modern Streamable HTTP request must carry, held to its body
+ * (SEP-2243): `MCP-Protocol-Version` the version its `_meta` names,
+ * `Mcp-Method` its method, and `Mcp-Name` the tool, or for an MCP task its
+ * id. They exist so something in front of the server can route a request
+ * without reading it, which only works if they are true, so a request whose
+ * headers disagree with its body is refused, 400 with -32020, rather than
+ * answered from the body.
+ *
+ * A LEGACY REQUEST IS NOT HELD TO THEM: a 2025-03-26 client sends none, and
+ * from 2025-06-18 one sends `MCP-Protocol-Version` with the version it
+ * agreed, which is all it ever sent (test/mcp-legacy-wire.test.js).
+ *
+ * @param {any} body @param {(name: string) => string|null} header
+ * @returns {{ status: number, json: any }|null}  the refusal, or null when it may go on
+ */
+function headerRefusal(body, header) {
+  const mismatch = (/** @type {string} */ message) => ({ status: 400, json: { jsonrpc: '2.0', id: body?.id ?? null, error: { code: CODES.headerMismatch, message } } });
+  const said = header('mcp-protocol-version');
+  // A BATCH, only where the revision still has them: removed in 2025-06-18.
+  if (Array.isArray(body)) {
+    if ((said && !batchAllowed(said)) || body.some((m) => eraOf(m).modern)) {
+      return { status: 400, json: { jsonrpc: '2.0', id: null, error: { code: CODES.invalidRequest, message: 'Invalid Request: JSON-RPC batches were removed in 2025-06-18; send one message at a time' } } };
+    }
+    return null;
+  }
+  if (!body || typeof body !== 'object') return null;
+  const { modern, version } = eraOf(body);
+  const claimed = body.params?._meta?.['io.modelcontextprotocol/protocolVersion'];
+  if (!modern || typeof claimed !== 'string') {
+    // A modern header on a body that does not say so is the same lie the
+    // other way round.
+    if (said === MODERN) return mismatch('Header mismatch: MCP-Protocol-Version says 2026-07-28 and the body names no version in _meta');
+    return null;
+  }
+  if (!said) return mismatch('Header mismatch: a 2026-07-28 request carries MCP-Protocol-Version');
+  if (said !== version) return mismatch(`Header mismatch: MCP-Protocol-Version is ${said.slice(0, 40)}, and the body names ${String(version).slice(0, 40)}`);
+  const method = header('mcp-method');
+  if (method !== body.method) return mismatch(`Header mismatch: Mcp-Method is ${method === null ? 'missing' : String(method).slice(0, 60)}, and the body's method is ${String(body.method).slice(0, 60)}`);
+  const field = { 'tools/call': 'name', 'prompts/get': 'name', 'resources/read': 'uri', 'tasks/get': 'taskId', 'tasks/update': 'taskId', 'tasks/cancel': 'taskId' }[String(body.method)];
+  if (field && typeof body.params?.[field] === 'string' && header('mcp-name') !== body.params[field]) {
+    return mismatch(`Header mismatch: Mcp-Name does not match the body's ${field}`);
+  }
+  return null;
+}
+
+/**
+ * The HTTP status of a modern request's answer, where the spec gives one: a
+ * method this server does not have is 404, an unsupported version and a
+ * malformed request 400 (Streamable HTTP, 2026-07-28). Everything a handler
+ * answers stays in-band on 200, as every legacy answer does.
+ *
+ * @param {any} body @param {any} reply
+ */
+function modernStatus(body, reply) {
+  if (Array.isArray(body) || !eraOf(body).modern || !reply?.error) return 200;
+  const code = reply.error.code;
+  if (code === CODES.methodNotFound) return 404;
+  if (code === CODES.unsupportedVersion || code === CODES.invalidRequest || code === CODES.parse) return 400;
+  return 200;
+}
+
+/**
  * @typedef {object} Deps
  * @property {import('./oauth.js').Authorizations} authorizations
  * @property {(token: string) => Promise<{ email?: string, admin?: boolean }|null>} verifyCredential
@@ -102,7 +189,8 @@ function bearer(header) {
  * semi-trusted here by design (docs/accounts.md), which is exactly the
  * population this must hold against.
  *
- * @param {{ method: string, path: string, origin: string, query: URLSearchParams, body: any, authorization: string|null }} req
+ * @param {{ method: string, path: string, origin: string, query: URLSearchParams, body: any, authorization: string|null, headers?: { get: (name: string) => string|null } }} req
+ *   `headers`, for the `/mcp` checks that read more than the credential: `Origin`, and a modern request's own headers
  * @param {Deps} deps
  * @returns {Promise<{ status: number, json?: any, html?: string, headers?: Record<string,string> } | null>}
  *   null when this is not an MCP route, so the caller falls through.
@@ -258,8 +346,15 @@ export async function mcpRoutes(req, deps) {
   if (path === '/mcp') {
     if (method !== 'POST') {
       // No SSE stream. GET is how a client opens one, and answering 405 says
-      // there is none rather than leaving it waiting for events.
+      // there is none rather than leaving it waiting for events. In the
+      // modern revision there is no GET stream at all, so this is right in
+      // both.
       return { status: 405, json: { error: 'this endpoint takes POST' } };
+    }
+    const header = (/** @type {string} */ name) => req.headers?.get(name) ?? null;
+    // ORIGIN FIRST, before anything is believed: see originAllowed.
+    if (!originAllowed(header('origin'), [origin, deps.selfOrigin])) {
+      return { status: 403, json: { jsonrpc: '2.0', id: null, error: { code: CODES.invalidRequest, message: 'Forbidden: this endpoint does not take requests from that origin' } } };
     }
     const token = bearer(req.authorization);
     const client = token ? await deps.verifyCredential(token) : null;
@@ -275,6 +370,8 @@ export async function mcpRoutes(req, deps) {
         json: { error: 'invalid_token' },
       };
     }
+    const refused = headerRefusal(req.body, header);
+    if (refused) return refused;
     const { status, body } = await handleMcpRequest({
       body: req.body,
       credential: /** @type {string} */ (token),
@@ -301,7 +398,7 @@ export async function mcpRoutes(req, deps) {
       ...(deps.localFetch ? { fetch: deps.localFetch } : {}),
       notice: deps.notice ?? null,
     });
-    return { status, json: body };
+    return { status: status === 200 ? modernStatus(req.body, body) : status, json: body };
   }
 
   return null;

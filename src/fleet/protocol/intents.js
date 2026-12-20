@@ -778,8 +778,27 @@ export const PVESETUP_STEPS = Object.freeze([
 // gains what its checkpoints are doing (checkpoint.js, checkpointSession);
 // and a box sends `session.checkpoint-failed { name, why }`, a code and
 // never a sentence, when one stops being pushed.
+//
+// v36, 20 Dec 2026: WHICH MESSAGE IT WAS (docs/mcp.md, "MCP tasks"). Asked
+// for as: "How to send a notification to the mcp caller when its requested
+// action was completed?", with a queued `send` as the first example. The
+// hub has always numbered each message (core/messages.js), and its three
+// events were keyed by that number, but neither the reply to `send` nor the
+// event the watcher forwards carried it, so nothing could tell a message
+// that waited from any other message to the same session. From 36 both
+// carry `messageId`: the hub's own id for the message, opaque, unique on
+// that hub, and never its words. The coordinator believes it only from a box
+// that speaks 36, held to the shape of an id (mcp-tasks.js MESSAGE_ID_RE),
+// and an MCP client that declared MCP tasks is told when that message is
+// typed or dropped. No parameter is added and none changes: a box under 36
+// is sent exactly what it was, answers without an id, and its queued
+// messages are answered as they always were, with no MCP task. Nothing to
+// negotiate and nothing to refuse.
 /** @type {number} */
-export const PROTOCOL_VERSION = 35;
+export const PROTOCOL_VERSION = 36;
+
+/** The first protocol whose boxes say which message a `send` reply and its events are about (`messageId`). */
+export const MESSAGE_ID_PROTOCOL = 36;
 
 /** The first protocol whose boxes take `send`, a message typed into a running session. */
 export const SEND_PROTOCOL = 34;

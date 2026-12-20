@@ -217,3 +217,32 @@ test('a code that comes back naming another issuer is refused by the SDK, before
   // And a callback with no `iss` at all is refused too, because we said we send one.
   await assert.rejects(second.finishAuth(new URLSearchParams({ code: issued.code })), IssuerMismatchError);
 });
+
+test('the SDK client, speaking 2026-07-28, discovers our server and calls a tool — the oracle for the modern era', async (t) => {
+  // The same SDK, told to speak only the modern revision: `server/discover`
+  // first, every request with its own `_meta` and its Streamable HTTP
+  // headers (MCP-Protocol-Version, Mcp-Method, Mcp-Name), and each result
+  // read by its `resultType`. Ours refuses a request whose headers disagree
+  // with its body (src/mcp/routes.js), so this passing is the SDK's word
+  // that what a real modern client sends is what we accept.
+  const { c, base } = await coordinator(t);
+  const { token } = await c.core.issueClient({ email: 'owner@example.com', name: 'The Owner' }, 'an MCP client');
+  const provider = /** @type {any} */ ({
+    ...clientStore().provider,
+    tokens: () => ({ access_token: token, token_type: 'Bearer' }),
+  });
+  const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { authProvider: provider });
+  const client = new Client({ name: 'oracle', version: '0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
+  await client.connect(transport);
+  t.after(() => client.close().catch(() => {}));
+  assert.equal(client.getNegotiatedProtocolVersion(), '2026-07-28');
+  const capabilities = /** @type {any} */ (client.getServerCapabilities());
+  assert.ok(capabilities?.tools, 'the discover result declares tools');
+  assert.ok(capabilities?.extensions?.['io.modelcontextprotocol/tasks'], 'and MCP tasks');
+  assert.equal(capabilities?.logging, undefined, 'and no logging, which a modern server may not use unasked');
+  const { tools } = await client.listTools();
+  assert.equal(tools.find((x) => x.name === 'fleet_list')?.annotations?.readOnlyHint, true);
+  const listed = await client.callTool({ name: 'fleet_list', arguments: {} });
+  assert.equal(listed.isError, true);
+  assert.match(String(/** @type {any} */ (listed.content)[0]?.text), /No host has ever connected/);
+});

@@ -28,7 +28,7 @@ import { OrgSpawning } from './org-spawning.js';
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, childEngines, spawnSettingFor } from '../protocol/spawn.js';
 import { CHECKPOINT_PROTOCOL, CHECKPOINT_WHY, CHECKPOINT_HOST_WHY, checkpointProblem, checkpointHost } from '../protocol/checkpoint.js';
 import { RELOCATE_WORDS } from './moving.js';
-import { VERBS, PROTOCOL_VERSION, PROTOCOL_MIN, SIG_RE, KID_RE, FLEET_PROTOCOL, RELOCATE_PROTOCOL, SEND_PROTOCOL, buildIntent, isMutating, checkParams, REPO_RE, JWT_RE, LINK_ROLES, XOSETUP_JOB_RE, IMAGE_REPORT_STEPS, IMAGE_REPORT_TOKEN_RE, IMAGE_REPORT_BYTES_MAX, XOSETUP_STEPS, XOPOLICY_STEPS, XODEPLOY_STEPS, XORECONNECT_STEPS, XOWATCHDOG_STEPS, PVESETUP_STEPS, XOBUILD_DOING, CERT_PIN_RE, SSH_HOST_KEY_RE, XO_UUID_RE, XO_ADDRESS_RE, xoActionArgs, runnerImageProblem, isLargerRunnerImage, PIN_SENTENCES } from '../protocol/intents.js';
+import { VERBS, PROTOCOL_VERSION, PROTOCOL_MIN, SIG_RE, KID_RE, FLEET_PROTOCOL, RELOCATE_PROTOCOL, SEND_PROTOCOL, MESSAGE_ID_PROTOCOL, buildIntent, isMutating, checkParams, REPO_RE, JWT_RE, LINK_ROLES, XOSETUP_JOB_RE, IMAGE_REPORT_STEPS, IMAGE_REPORT_TOKEN_RE, IMAGE_REPORT_BYTES_MAX, XOSETUP_STEPS, XOPOLICY_STEPS, XODEPLOY_STEPS, XORECONNECT_STEPS, XOWATCHDOG_STEPS, PVESETUP_STEPS, XOBUILD_DOING, CERT_PIN_RE, SSH_HOST_KEY_RE, XO_UUID_RE, XO_ADDRESS_RE, xoActionArgs, runnerImageProblem, isLargerRunnerImage, PIN_SENTENCES } from '../protocol/intents.js';
 import { Relays, RELAY_MAX_BYTES } from './relays.js';
 import { Tunnels, TUNNEL_MAX_BYTES, TUNNEL_TTL_MS } from './tunnels.js';
 import { Browses, BROWSE_MAX_BYTES, BROWSE_MAX_STREAMS, BROWSE_TTL_MS } from './browse.js';
@@ -38,6 +38,7 @@ import { PendingAuthorizations, authorizeUrl, relayAuthorizeUrl, exchangeCode, c
 import { checkPublicKey, openWith } from '../push-crypto.js';
 import { PROMPT_CATEGORY } from '../push.js';
 import { Authorizations } from '../../mcp/oauth.js';
+import { McpTasks, MCP_TASK_KINDS, MESSAGE_ID_RE, NO_SUCH_MCP_TASK, runOutcome, delegateOutcome, describeStillness, howLong, pollIntervalOf } from './mcp-tasks.js';
 import { buildConfigFrame } from '../protocol/config-frame.js';
 import { HEARTBEAT_PONG } from '../protocol/heartbeat.js';
 import { RunnerTickets, randomHex, hashSecret, constantTimeEqual, TICKETS_FULL } from './runner-tickets.js';
@@ -815,6 +816,13 @@ export class CoordinatorCore {
     this.org = new OrgMembers({ now });
     // The fleet's tasks: the record above sessions (docs/tasks.md).
     this.tasks = new OrgTasks({ now });
+    /**
+     * MCP TASKS, which are not the fleet's tasks above: an MCP client
+     * following one call it made, until the work it started is done
+     * (mcp-tasks.js, docs/mcp.md). Kept here, for both transports, so a
+     * stdio server that dies with its client loses none of them.
+     */
+    this.mcpTasks = new McpTasks({ now: () => this.now() });
     /** What each member has spent this month, what a budget does, and the approvals a start waits on (org-budgets.js). */
     this.budgets = new OrgBudgets({ now: () => this.now() });
     /** The fleet's routing record and the day's count of asks put to a model (org-routing.js). */
@@ -1577,6 +1585,11 @@ export class CoordinatorCore {
       if (!said || !(speaks >= CHECKPOINT_PROTOCOL)) return;
       event.text = said;
     }
+    // AN MCP TASK FOLLOWING THIS MESSAGE OR SESSION is told, from the event
+    // and not from the ring, which a busy fleet can roll past between two of
+    // its client's polls (mcp-tasks.js). After the checks above, so what it
+    // is told is what the feed believed.
+    if (this.#onMcpTaskEvent(hostId, event, msg)) this.onStateChanged?.();
     // A TEMPORARY MACHINE THAT HAS FINISHED IS COSTING MONEY, and that is the
     // one sentence its owner needs more than "done". The host cannot know it
     // is temporary — the registry does, from the provision that made it — so
@@ -7441,6 +7454,190 @@ export class CoordinatorCore {
     const found = this.tasks.find(this.#who(requester), id);
     if (!found.ok) return found;
     return { ok: true, task: this.#shown(found.task), start: startFor(found.task) };
+  }
+
+  // --- MCP tasks (mcp-tasks.js, docs/mcp.md) --------------------------------
+
+  /**
+   * Whose an MCP task is: the address the credential acts for, or null for a
+   * caller that is nobody in particular, who gets no MCP task and is
+   * answered as before.
+   *
+   * @param {{ email?: string|null }|null|undefined} requester
+   */
+  #mcpOwner(requester) {
+    const email = String(requester?.email ?? '').trim().toLowerCase();
+    return email || null;
+  }
+
+  /**
+   * May this person still follow this session? Asked on every poll, not
+   * only when the MCP task was made: a session can move to a member the
+   * person no longer steers. A session the registry does not list right now
+   * (its box is away, or the start is newer than its next health) is not
+   * taken from them: whose it is was settled when it was made, and the
+   * coordinator cannot tell (C-5).
+   *
+   * @param {{ email?: string|null, admin?: boolean }} requester @param {import('./mcp-tasks.js').McpTask} rec
+   */
+  #mayStillFollow(requester, rec) {
+    if (rec.kind === 'delegate') return this.taskFor(requester, rec.fleetTask).ok === true;
+    if (requester.admin) return true;
+    const claims = this.registry.findSessions(rec.session).filter((c) => !rec.hostId || c.host?.hostId === rec.hostId);
+    if (!claims.length) return true;
+    const asker = { email: requester.email, members: this.#actsFor(requester) };
+    return claims.some((c) => mayActOn(c, asker));
+  }
+
+  /**
+   * What a box's session event means to an MCP task following it: a message
+   * typed, waiting or dropped (protocol 36 names which), or a session back
+   * at its prompt, waiting for a person, ended or failed.
+   *
+   * @param {string} hostId @param {{ event: string, name: string, text: string|null }} event @param {any} msg
+   */
+  #onMcpTaskEvent(hostId, event, msg) {
+    if (MESSAGE_EVENTS.includes(event.event)) {
+      // WHICH MESSAGE, only from a box that says it (protocol 36), and held
+      // to the shape of an id. A box under 36 says no id, and its messages'
+      // MCP tasks are never made (mcpTaskCreate), so there is nothing to tell.
+      const speaks = Number(this.registry.get(hostId)?.health?.protocol);
+      const id = speaks >= MESSAGE_ID_PROTOCOL && typeof msg?.messageId === 'string' && MESSAGE_ID_RE.test(msg.messageId) ? msg.messageId : null;
+      return id ? this.mcpTasks.onMessage(hostId, event.event, id, String(event.text ?? '')) : false;
+    }
+    // The question as the box read it, held to one line (askingFrom's rule).
+    const asking = typeof msg?.prompt?.question === 'string' ? oneLine(msg.prompt.question, 300) : '';
+    return this.mcpTasks.onSession(hostId, event.name, event.event, asking);
+  }
+
+  /**
+   * Make an MCP task for the person asking, before its id is given to
+   * anybody (`POST /api/mcp/tasks`). The MCP server asks right after a start
+   * that went to work, a send that had to wait, a delegate that started, or
+   * an await on a session still going; a refusal here is answered by the
+   * server as the call always was, synchronously.
+   *
+   * @param {{ email?: string|null, admin?: boolean }|null} requester
+   * @param {any} input  `{ kind, session, hostId, messageId?, fleetTask? }`
+   */
+  mcpTaskCreate(requester, input) {
+    const owner = this.#mcpOwner(requester);
+    if (!owner || !requester) return { ok: false, error: { code: 'not_signed_in' }, text: 'An MCP task is kept for a person, and this credential names nobody.' };
+    const kind = String(input?.kind ?? '');
+    if (!MCP_TASK_KINDS.includes(kind)) return { ok: false, error: { code: 'bad_request' }, text: `An MCP task is one of ${MCP_TASK_KINDS.join(', ')}.` };
+    const session = typeof input?.session === 'string' ? input.session : '';
+    const hostId = typeof input?.hostId === 'string' ? input.hostId : '';
+    if (kind !== 'delegate' || session) {
+      if (!SESSION_NAME_RE.test(session) || !hostId || hostId.length > 128) return { ok: false, error: { code: 'bad_request' }, text: 'An MCP task follows one session, named with the box it is on.' };
+    }
+    /** @type {string|null} */
+    let messageId = null;
+    if (kind === 'send') {
+      // A BOX UNDER 36 NEVER SAYS WHICH MESSAGE IT WAS, so nothing could
+      // tell this one when it is typed: refused here, and the send is
+      // answered as it always was.
+      const speaks = Number(this.registry.get(hostId)?.health?.protocol);
+      if (!(speaks >= MESSAGE_ID_PROTOCOL)) return { ok: false, error: { code: 'host_outdated' }, text: `${hostId} does not say which message is which (protocol ${MESSAGE_ID_PROTOCOL}), so the fleet cannot tell this one when it is typed.` };
+      if (typeof input?.messageId !== 'string' || !MESSAGE_ID_RE.test(input.messageId)) return { ok: false, error: { code: 'bad_request' }, text: 'A send’s MCP task needs the id the box gave the message.' };
+      messageId = input.messageId;
+    }
+    const fleetTask = kind === 'delegate' && typeof input?.fleetTask === 'string' ? input.fleetTask : null;
+    if (kind === 'delegate' && (!fleetTask || this.taskFor(requester, fleetTask).ok !== true)) return { ok: false, error: { code: 'not_found' }, text: 'That fleet task is not one you can see.' };
+    const draft = /** @type {import('./mcp-tasks.js').McpTask} */ ({ kind, session, hostId, fleetTask });
+    if (kind !== 'delegate' && !this.#mayStillFollow(requester, draft)) return { ok: false, error: { code: 'not_found' }, text: `No session named ${session} on ${hostId} is yours to follow.` };
+    // fleet_await follows the record a start made rather than a second one.
+    const already = kind === 'run' ? this.mcpTasks.openRun(owner, hostId, session) : null;
+    if (already) return { ok: true, task: this.mcpTasks.view(already) };
+    // What leads its result is the caller's own last answer, held to its
+    // size; it is not a message's words, which no caller here ever has.
+    const lead = typeof input?.lead === 'string' ? input.lead.trim() : '';
+    const made = this.mcpTasks.create(owner, { kind: /** @type {any} */ (kind), session, hostId, messageId, fleetTask, lead, statusMessage: typeof input?.statusMessage === 'string' ? oneLine(input.statusMessage, 300) : '' });
+    if (!made.ok) return { ok: false, error: { code: 'too_many' }, text: made.text };
+    this.onStateChanged?.();
+    return { ok: true, task: this.mcpTasks.view(made.task) };
+  }
+
+  /**
+   * One MCP task as `tasks/get` answers it (`GET /api/mcp/tasks/:id`), for
+   * the person it is theirs and nobody else, with the evidence brought up to
+   * date first when no event has said anything for a poll interval.
+   *
+   * @param {{ email?: string|null, admin?: boolean }|null} requester @param {string} id
+   */
+  async mcpTaskGet(requester, id) {
+    const owner = this.#mcpOwner(requester);
+    if (!owner || !requester) return { ok: false, error: { code: 'not_signed_in' }, text: 'An MCP task is kept for a person, and this credential names nobody.' };
+    const rec = this.mcpTasks.ownedBy(owner, id);
+    if (!rec || !this.#mayStillFollow(requester, rec)) return { ok: false, error: { code: 'not_found' }, text: NO_SUCH_MCP_TASK };
+    const now = this.now();
+    if (rec.status === 'working' && rec.kind !== 'send' && now - rec.checkedAt >= pollIntervalOf(rec, now)) {
+      await this.#reconcileMcpTask(requester, rec);
+      this.onStateChanged?.();
+    }
+    return { ok: true, task: this.mcpTasks.view(rec) };
+  }
+
+  /**
+   * Stop following one (`POST /api/mcp/tasks/:id/cancel`). The work is
+   * untouched: see McpTasks#cancel.
+   *
+   * @param {{ email?: string|null, admin?: boolean }|null} requester @param {string} id
+   */
+  mcpTaskCancel(requester, id) {
+    const owner = this.#mcpOwner(requester);
+    if (!owner || !requester) return { ok: false, error: { code: 'not_signed_in' }, text: 'An MCP task is kept for a person, and this credential names nobody.' };
+    const rec = this.mcpTasks.ownedBy(owner, id);
+    if (!rec || !this.#mayStillFollow(requester, rec)) return { ok: false, error: { code: 'not_found' }, text: NO_SUCH_MCP_TASK };
+    if (this.mcpTasks.cancel(rec)) this.onStateChanged?.();
+    return { ok: true, task: this.mcpTasks.view(rec) };
+  }
+
+  /**
+   * Where no event has said anything, ask: one `status` as the person, read
+   * by the same words fleet_await reads it with (runOutcome), or the fleet
+   * task a delegate handed over, read here. What cannot be read leaves the
+   * MCP task working and says so: a guess is never made final (C-5).
+   *
+   * @param {{ email?: string|null, admin?: boolean }} requester @param {import('./mcp-tasks.js').McpTask} rec
+   */
+  async #reconcileMcpTask(requester, rec) {
+    this.mcpTasks.checked(rec);
+    const now = this.now();
+    if (rec.kind === 'delegate') {
+      const got = this.taskFor(requester, rec.fleetTask);
+      if (got.ok !== true) return;
+      const outcome = delegateOutcome(got.task, String(rec.fleetTask), '');
+      if (outcome) this.mcpTasks.complete(rec, outcome.text, outcome.isError);
+      else {
+        const lock = got.task.lock;
+        this.mcpTasks.progress(rec, `${rec.fleetTask} is being worked on${lock?.session ? ` by ${lock.session} on ${lock.hostId}` : ''}, ${howLong(now - rec.createdAt)} so far.`);
+      }
+      return;
+    }
+    /** @type {any} */
+    let reply;
+    try {
+      reply = await this.dispatch({ verb: 'status', params: { name: rec.session }, actor: requester.email ?? undefined, requester, preferHost: rec.hostId });
+    } catch (e) {
+      reply = { ok: false, text: String(/** @type {Error} */ (e)?.message || e) };
+    }
+    if (reply?.ok === false) {
+      this.mcpTasks.progress(rec, `The fleet could not say how ${rec.session} is going just now: ${oneLine(String(reply.text ?? 'no answer'), 200)}`);
+      return;
+    }
+    const sessions = Array.isArray(reply?.sessions) ? reply.sessions : [];
+    const session = sessions.find((/** @type {any} */ s) => s?.name === rec.session && (!s.hostId || s.hostId === rec.hostId)) ?? null;
+    if (!session) {
+      this.mcpTasks.progress(rec, `${rec.hostId} did not list ${rec.session} just now, so the fleet cannot tell how it is going.`);
+      return;
+    }
+    const outcome = runOutcome(session, rec.session, now);
+    if (outcome) {
+      this.mcpTasks.complete(rec, outcome.text, outcome.isError);
+      return;
+    }
+    const still = describeStillness(session);
+    this.mcpTasks.progress(rec, `${rec.session} is working on ${rec.hostId}, ${howLong(now - rec.createdAt)} so far.${still ? ` ${still}` : ''}`);
   }
 
   /**

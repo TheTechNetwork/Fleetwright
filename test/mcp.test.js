@@ -228,13 +228,18 @@ test('initialize is answered, and a notification is not', async () => {
   assert.equal(written.length, 1, 'a notification must not be replied to');
 });
 
-test('a line that is not JSON never reaches stdout', async () => {
+test('a line that is not JSON is answered with a parse error, and nothing else reaches stdout', async () => {
   // stdout IS the protocol. A stray line there desynchronises the client, and
-  // the symptom is a server that "does not work" with nothing to read.
+  // the symptom is a server that "does not work" with nothing to read. What
+  // does go there is the one answer JSON-RPC has for a line it cannot read:
+  // -32700 with a null id, so the client sees why instead of waiting. It used
+  // to be logged and answered with nothing, which left a client that sent one
+  // waiting for a reply that never came (sandbox/mcp-wire.mjs).
   const logged = [];
   const { server, written } = serverWith({ ok: true }, { log: (m) => logged.push(m) });
   await server.handleLine('this is not json');
-  assert.equal(written.length, 0);
+  assert.equal(written.length, 1);
+  assert.deepEqual({ id: written[0].id, code: written[0].error.code }, { id: null, code: -32700 });
   assert.equal(logged.length, 1);
 });
 

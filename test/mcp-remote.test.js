@@ -1275,3 +1275,100 @@ test('a revoked credential on /mcp is told where to sign in again', async () => 
   assert.ok(mcp > 0 && credential > 0);
   assert.ok(mcp < credential, 'the MCP dispatch must come before the device-credential check');
 });
+
+// --- the 2026-07-28 revision over Streamable HTTP ---------------------------
+
+/** A modern request's `_meta`, declaring MCP tasks. */
+const MODERN_META = {
+  'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+  'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/tasks': {} } },
+};
+
+test('a modern request over HTTP is held to its headers, and answered with the statuses the revision gives', async (t) => {
+  // SEP-2243: MCP-Protocol-Version, Mcp-Method and Mcp-Name say what the
+  // body says, so something in front of the server can route by them, and a
+  // request whose headers disagree is refused 400 with -32020 rather than
+  // answered from the body. An unknown method is 404, an unsupported version
+  // 400 with the versions that are, a batch 400, and a browser page on
+  // another site 403. Through the coordinator's own HTTP server, over a
+  // socket, as a client reaches it.
+  const { c, base } = await coordinator(t);
+  const { token } = await c.core.issueClient({ email: 'owner@example.com', name: 'The Owner' }, 'a test');
+  /** @param {any} body @param {Record<string, string>} [headers] */
+  const post = async (body, headers = {}) => {
+    const res = await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...headers }, body: JSON.stringify(body) });
+    const text = await res.text();
+    return { status: res.status, json: text ? JSON.parse(text) : null };
+  };
+  const list = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: MODERN_META } };
+  const right = { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list' };
+
+  const ok = await post(list, right);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.result.resultType, 'complete');
+  assert.deepEqual([ok.json.result.ttlMs, ok.json.result.cacheScope], [0, 'private']);
+  assert.deepEqual(ok.json.result.tools.find((/** @type {any} */ x) => x.name === 'fleet_stop').annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false });
+
+  const noVersion = await post(list, { 'Mcp-Method': 'tools/list' });
+  assert.deepEqual([noVersion.status, noVersion.json.error.code], [400, -32020]);
+  const wrongMethod = await post(list, { ...right, 'Mcp-Method': 'tools/call' });
+  assert.deepEqual([wrongMethod.status, wrongMethod.json.error.code], [400, -32020]);
+  const wrongName = await post({ jsonrpc: '2.0', id: 2, method: 'tasks/get', params: { taskId: 'mcpt_aaaaaaaaaaaaaaaaaaaaaaaaaa', _meta: MODERN_META } }, { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tasks/get', 'Mcp-Name': 'mcpt_bbbbbbbbbbbbbbbbbbbbbbbbbb' });
+  assert.deepEqual([wrongName.status, wrongName.json.error.code], [400, -32020]);
+  // Named right, it is answered in-band: an unknown MCP task is -32602 on 200.
+  const unknown = await post({ jsonrpc: '2.0', id: 3, method: 'tasks/get', params: { taskId: 'mcpt_aaaaaaaaaaaaaaaaaaaaaaaaaa', _meta: MODERN_META } }, { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tasks/get', 'Mcp-Name': 'mcpt_aaaaaaaaaaaaaaaaaaaaaaaaaa' });
+  assert.deepEqual([unknown.status, unknown.json.error.code], [200, -32602]);
+
+  const nonesuch = await post({ jsonrpc: '2.0', id: 4, method: 'resources/list', params: { _meta: MODERN_META } }, { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'resources/list' });
+  assert.deepEqual([nonesuch.status, nonesuch.json.error.code], [404, -32601]);
+  const future = { ...MODERN_META, 'io.modelcontextprotocol/protocolVersion': '2099-01-01' };
+  const unsupported = await post({ jsonrpc: '2.0', id: 5, method: 'tools/list', params: { _meta: future } }, { 'MCP-Protocol-Version': '2099-01-01', 'Mcp-Method': 'tools/list' });
+  assert.deepEqual([unsupported.status, unsupported.json.error.code, unsupported.json.error.data.supported], [400, -32022, ['2026-07-28']]);
+  const batch = await post([list], right);
+  assert.deepEqual([batch.status, batch.json.error.code], [400, -32600]);
+  // A legacy batch from a client that agreed 2025-06-18 or later is refused
+  // too: batches were removed in that revision. One with no header is not.
+  const lateBatch = await post([{ jsonrpc: '2.0', id: 6, method: 'ping' }], { 'MCP-Protocol-Version': '2025-11-25' });
+  assert.equal(lateBatch.status, 400);
+
+  // A page on another site, through the person's browser: 403, before
+  // anything is believed. This server's own address is allowed, and no
+  // Origin at all, which is every client that is not a browser.
+  const elsewhere = await post(list, { ...right, Origin: 'https://evil.example' });
+  assert.equal(elsewhere.status, 403);
+  assert.equal((await post(list, { ...right, Origin: base })).status, 200);
+});
+
+test('a modern client over HTTP is given an MCP task, and polls it past the 25 seconds one request is allowed', async (t) => {
+  // The cap is MAX_REMOTE_WAIT_MS: over HTTP a fleet_await answers "still
+  // running, call again" before the platform cuts the request. With MCP
+  // tasks each poll is a short request of its own, and the wait is as long
+  // as the work.
+  const { c, base } = await coordinator(t);
+  const { token } = await c.core.issueClient({ email: 'owner@example.com', name: 'The Owner' }, 'a test');
+  // One box, in the registry, holding the owner's session that is working.
+  c.core.registry.connect('box', { send: () => {} });
+  c.core.registry.recordHealth('box', { hostId: 'box', protocol: 36, labels: [], maxSessions: 5, running: 1, free: 4, resumable: [], sessions: [{ name: 'probe', status: 'running', createdBy: 'fleet:owner@example.com' }], loadavg: [0, 0, 0], loggedIn: true, claudeAccounts: 1, hub: { reachable: true } });
+  const made = c.core.mcpTaskCreate({ email: 'owner@example.com', admin: false }, { kind: 'run', session: 'probe', hostId: 'box' });
+  assert.equal(made.ok, true, made.text);
+  const taskId = made.task.taskId;
+  const get = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tasks/get', 'Mcp-Name': taskId },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tasks/get', params: { taskId, _meta: MODERN_META } }),
+  });
+  assert.equal(get.status, 200);
+  const r = /** @type {any} */ (await get.json());
+  assert.deepEqual([r.result.resultType, r.result.taskId, r.result.status], ['complete', taskId, 'working']);
+  // The box says the session came back to its prompt, and the next poll says so.
+  c.core.onHostMessage('box', { v: 36, kind: 'event', event: 'session.ready', name: 'probe' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const after = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tasks/get', 'Mcp-Name': taskId },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tasks/get', params: { taskId, _meta: MODERN_META } }),
+  });
+  const done = /** @type {any} */ (await after.json());
+  assert.equal(done.result.status, 'completed');
+  assert.match(done.result.result.content[0].text, /^probe is back at its prompt after working\./);
+});
