@@ -31,6 +31,18 @@ when that version is cut.
   MCP client needs its own switch first: You, Delegations, "Send messages to
   my sessions". Machines need updating to take one, and say so until then.
 
+- **An agent is told when what it asked the fleet for is done.** An MCP
+  client that takes MCP tasks, such as Claude Code in a terminal, gets a
+  handle back when a message to a session has to wait, when a session it
+  started goes to work, or when it hands work on, and when that ends the
+  client starts a turn of its own with the result: the message was typed or
+  dropped, the session is back at its prompt, is asking something, ended or
+  failed. Nobody has to ask, and `fleet_await` still works for every other
+  client. Only you can follow your own MCP tasks, and a message's never
+  carries its words. The fleet's MCP servers speak MCP's newest revision
+  now, beside the older one, which is answered exactly as before. Machines
+  need updating before a waiting message can be followed.
+
 - **Checkpoint commits: a session's work pushed to a branch while it runs.**
   New session has a *Checkpoints* section: choose how often (5, 15, 30
   minutes or an hour) and name a branch, and the machine commits whatever

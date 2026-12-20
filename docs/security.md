@@ -1279,6 +1279,42 @@ minute.
   tool this round adds is not that connection: it holds no credential, and
   reaches only its own box's socket.
 
+**MCP tasks (protocol 36), and what they add to this bound**
+([mcp.md](./mcp.md), "MCP tasks"). An MCP client that declares them is answered
+a handle for a message that has to wait, a start or a delegation that went to
+work, and an await still going, and follows it with `tasks/get` until the
+coordinator has an outcome. The coordinator keeps each one
+(`src/fleet/coordinator/mcp-tasks.js`, a row each in the Durable Object) under
+the person the credential acts for, and nothing else is a key to it.
+
+- **Who may poll.** `GET /api/mcp/tasks/:id` and its `cancel` answer only the
+  credential's own person, on every request, whichever of their credentials
+  made it. Whether they can still see the session is asked again at each poll
+  (`#mayStillFollow`), so a revoked credential, a lost membership or a session
+  no longer theirs reads the same as an id that never existed: one sentence,
+  `-32602` on the wire, `404` on the route, so it says nothing about which. An
+  id is 128 random bits and is not the authority. `test/mcp-tasks.test.js`
+  holds a second person's poll to that answer.
+- **What a result carries.** The fleet's own sentence about the session or the
+  message, as `fleet_await` and the feed already say it to the same person: a
+  message's MCP task never holds the message's words, which the coordinator
+  never had. Cancelling one stops following it and touches nothing on any box.
+- **What a lying coordinator can do:** what it already could with
+  `fleet_await` and the feed: finish an MCP task early or late, or with words
+  that are false. It cannot use one to act: a task is followed, never obeyed.
+- **What a lying box can do:** say of its own session or its own message that
+  it came back, ended, or was typed, which ends the MCP tasks that follow that
+  session or that message id **on that box**, and no other box's. A box under
+  36 sends no message id, and no MCP task is made for a message to it. The
+  outcome is what the box reported, as `fleet_await` reports it, and the
+  coordinator checks the status itself once a poll interval where no event
+  came, rather than taking silence as an answer.
+- **Over HTTP**, a browser's `Origin` that is not this coordinator's own is
+  refused before anything is read, and a modern request whose
+  `MCP-Protocol-Version`, `Mcp-Method` or `Mcp-Name` disagrees with its body is
+  refused, so a page cannot make a logged-in browser's request look like
+  another method.
+
 ### 4.2 Compromised host (root on the box)
 
 **Bound:** total for that host and everyone who linked on it. Root reads every

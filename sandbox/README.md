@@ -144,7 +144,13 @@ is. In short:
 - **A capture runs in the background.** It takes minutes, so
   `reverse_api_capture` and `reverse_api_engineer` start a job and return;
   `reverse_api_status` follows it and gives the result, `reverse_api_stop`
-  ends it. One job at a time.
+  ends it. One job at a time. Where Claude Code declares MCP tasks on the call,
+  the start answers with the job as an **MCP task** instead
+  ([docs/mcp.md](../docs/mcp.md), "MCP tasks"): Claude Code polls it every
+  10 s and starts a turn of the session's own with the result, for up to three
+  hours. A job that did not produce a client is a tool error. Cancelling the
+  MCP task stops following the job, not the job. The server speaks both eras of
+  MCP through `mcp-wire.mjs`, copied in beside it.
 - **The model is the session's own.** The CLI writes the client with Claude,
   signed in as the session is, so a capture spends from the same account. The
   result says what it cost.

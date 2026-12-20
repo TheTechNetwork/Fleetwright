@@ -643,7 +643,8 @@ an MCP capability, not a defect.
 | | what it is | when it is the right one |
 |---|---|---|
 | **`fleet_await`** | a tool that blocks until the session needs an answer, ends or errors | always works, in every client. The guaranteed path |
-| **`notifications/message`** | the logging capability, emitted when a watched session changes state | reaches a client that is **not** currently in a tool call — an agent that has moved on and would otherwise never look again |
+| **`notifications/message`** | the logging capability, emitted when a watched session changes state | reaches a client that is **not** currently in a tool call — an agent that has moved on and would otherwise never look again. A legacy client's only |
+| **an MCP task** | the call itself is answered later, and the client follows it | a client that declares the extension: Claude Code in a terminal starts a turn of the model's own with the result. See [MCP tasks](#mcp-tasks-told-when-it-is-done) |
 
 Only sessions started in this conversation are watched — narrower than `stop`,
 which also reaches the person's own sessions from other devices. Watching the
@@ -651,6 +652,13 @@ fleet would mean narrating somebody else's work to an agent with no business in
 it. The watcher stops when the last one ends: a timer
 alive after that is a stdio server that will not exit, which a client reads as a
 hung process.
+
+**The watcher runs for a legacy client only.** The 2026-07-28 revision forbids
+a `notifications/message` nobody asked for, so this server declares no
+`logging` to a modern client and sends it none; it answers the call with an MCP
+task instead, which is the half that was measured reaching the model. A legacy
+client's `logging/setLevel` is honoured now, too: before, a client that asked
+for `warning` and above was still sent every `info` line.
 
 `FLEETWRIGHT_MCP_WATCH_SECONDS=0` turns it off. For a client that shows
 notifications to the **person** rather than the model, a session finishing is a
@@ -667,6 +675,7 @@ passes.
 |---|---|---|---|
 | this server | ✅ | ✅ declared and emitted | `test/mcp.test.js` and `test/mcp-remote.test.js`, against the reply shape the coordinator actually sends. It emitted **nothing on a real fleet** until 1 Sep 2026: the watcher read a `session` key no layer produces, and the conformance harness invented that key — so the tests certified the bug |
 | **Claude Code 2.1.251** | ✅ **verified** | ❌ **sent, and not surfaced to the model** | `scripts/check-mcp-client.mjs`, 1 Sep 2026 — three scenarios, wire captured |
+| **Claude Code 2.1.346** (the pin) **and 2.1.353** | ✅ **verified**, in the 2026-07-28 revision | ❌ **never shown to the model**, solicited or not | `scripts/claude-mcp-tasks-check.mjs`, 20 Dec 2026: it asks `server/discover` first, and in a terminal follows an **MCP task** and starts a turn of its own with the result. See [MCP tasks](#mcp-tasks-told-when-it-is-done) |
 | Claude Desktop | untested here | untested here | GUI: see below |
 | any other client | untested here | untested here | — |
 
@@ -728,6 +737,188 @@ and called nothing. Thirty-two unit tests passed throughout. The server was
 correct in isolation and invisible in practice — a hardcoded version is not
 following the convention, it is ignoring the half of the handshake that exists
 to be answered. It negotiates now, and a test holds it.
+
+## Two eras
+
+> we should follow the mcp spec as much as possible … everywhere
+
+MCP's 2026-07-28 revision is a different conversation from the ones before
+it. There is no handshake: every request carries its version and the client's
+capabilities in `_meta`, every result says what kind it is (`resultType`), and
+a client finds out what a server speaks with `server/discover`. Claude Code
+asks that first on stdio from 2.1.292, and until 20 December 2026 every MCP
+server here answered `-32601`, so it fell back to `initialize` and nothing of
+the revision was reachable. Measured on 2.1.346 and 2.1.353.
+
+All three servers now speak both, through one file, `sandbox/mcp-wire.mjs`:
+this one, the session-tree tool ([session-trees.md](session-trees.md)) and the
+reverse API in the browser image (`sandbox/README.md`). One file because the
+three hand-rolled loops had already come to disagree: two of them echoed any
+version a client asked for, `2099-01-01` included, one read every line in turn
+and the others all at once. It is in `sandbox/` because that is the one
+directory all three reach, and it imports nothing, so it bundles into the
+Worker too.
+
+| | a legacy client (`initialize` first) | a modern client (`_meta` on every request) |
+|---|---|---|
+| what it gets | **the same bytes as before**, frozen in `test/mcp-legacy-wire.test.js` on both transports, recorded from the server before the change | `server/discover`; `resultType`, `ttlMs` and `cacheScope`; `serverInfo` in each result's `_meta`; `-32022` with the versions spoken for any other |
+| tool list | name, description, input schema | and annotations: `readOnlyHint` on reads, which Claude Code runs side by side and may retry once over HTTP, and `destructiveHint` on `stop`, `forget`, `endrunner` and the rest that cannot be had back |
+| `notifications/message` | the watcher, with `logging/setLevel` honoured | never: the revision forbids it unasked, and `logging` is not declared |
+| `ping`, `logging/setLevel` | answered | not methods of the revision: `-32601` |
+| a batch | answered, before a version is agreed or under one before 2025-06-18; refused after, as that revision removed them | refused |
+| MCP tasks | never | where the request declares the extension (below) |
+
+**On every transport and in both eras:** a line that is not JSON is answered
+`-32700` with a null id, where this server used to answer nothing and leave
+the client waiting; a message with no `jsonrpc` is `-32600`; and on stdio
+each request is answered on its own. `bin/fleetwright-mcp` used to read a line
+only once the one before it had been answered, so a client's cancel for a
+five-minute `fleet_await` was not even read until the wait was over, and a
+`ping` waited behind it. Now `notifications/cancelled` ends the call it names,
+which answers nothing, and its polling of the fleet stops.
+
+**Over Streamable HTTP** (`src/mcp/routes.js`): `Origin`, when a browser sends
+one, must be this coordinator's own address or the request is `403`, before
+anything else is read. Claude Code, the SDK client and
+`scripts/check-mcp-client.mjs` send none, and are not affected. A modern
+request's `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` must say what
+its body says, or it is `400` with `-32020`; a method this server does not have
+is `404`, an unsupported version `400`. The SDK client 2.5.0, pinned to the
+modern revision, connects, lists and calls through that check
+(`test/mcp-conformance.test.js`). A legacy request is held to none of it.
+
+**One deliberate deviation.** The revision says an unknown tool is the
+protocol error `-32602`. This server answers a tool result instead, naming
+what is offered, or the setting that would offer a withheld verb
+(`FLEETWRIGHT_MCP_ALLOW=…`): the sentence is the remedy, and the person who
+reads it may be the one who can apply it. Recorded here, as `CLAUDE.md`
+records the one rule this project does not follow, rather than left to look
+like an oversight. The two sandbox servers answer `-32602`.
+
+`test/mcp-wire-conformance.test.js` starts all three as programs, the way a
+client does, and asks each the same questions.
+
+## MCP tasks: told when it is done
+
+> How to send a notification to the mcp caller when its requested action was
+> completed?
+
+**An MCP task**, the 2026-07-28 revision's extension for it
+(`io.modelcontextprotocol/tasks`, SEP-2663). Always "MCP task" in what a
+person or an agent reads, and ids start `mcpt_`, because the fleet has tasks of
+its own ([tasks.md](tasks.md)) and an MCP task is not one: it is an MCP client
+following one call it made.
+
+A call answers with a handle instead of a result; the client polls `tasks/get`
+at the pace the handle sets; when the work is done the result is in the poll.
+What matters is what the client does with it, and Claude Code was measured
+doing the whole of it, on 2.1.346 (the pin) and 2.1.353, in a terminal: the
+call goes to the background at once, the CLI polls, and **when the task ends
+it starts a turn of the model's own, with nobody typing, holding the
+result**. See "What the pinned Claude Code does" below for the wire.
+
+| call | answered at once, as before, when | an MCP task when | it ends when |
+|---|---|---|---|
+| `fleet_send` | the message was typed (`delivered`, `typed`), or the box is under protocol 36 | it has to wait in line, on a box at 36, which says which message it was | the box says it was typed, in the sentence the feed writes; or dropped, the same, as a tool error |
+| `fleet_start` | refused, or started idle | it started on a `task` or a `profile` | the session is back at its prompt after working, waiting for a person, ended, or failed (a tool error) |
+| `fleet_await` | the session is already decided | it is still going: over the MCP task its start made, if there is one | the same |
+| `fleet_delegate` | refused | it started, or `task` picks up work already handed over | the fleet task has a result, or cannot have one |
+
+Only for a request that **declared the extension** in its own `_meta`; any
+other caller gets exactly the answer it got before, which is what keeps
+`fleet_await` the path that always works: `claude -p`, the Agent SDK, a
+client on HTTP that takes no tasks, and every legacy client. Claude Code was
+measured declaring it in an interactive terminal and not in `-p`. A modern
+client is also told, in the instructions, not to wait on an MCP task a second
+time.
+
+**The words are fleet_await's.** A run's MCP task ends with exactly what
+`fleet_await` would have said of the session, from one function
+(`runOutcome`, `src/fleet/coordinator/mcp-tasks.js`), led by what the start
+said, so its name and box arrive with it. A session that failed is a
+completed MCP task whose result is a tool error: `failed` is for a JSON-RPC
+error and nothing else. A message's MCP task never carries the message's
+words: the coordinator never had them, and the sentence is the feed's.
+
+**Held on the coordinator, for both transports.** The stdio server runs where
+its client started it and dies with it, and Claude Code follows an MCP task
+again after `--resume` only if the server still knows it. Both transports
+reach the same coordinator, so it keeps them (`/api/mcp/tasks`, one row each
+in the Durable Object), written before the handle is given out. Each ends on
+the event the coordinator already receives (`session.ready`,
+`session.awaiting-input`, `session.ended`, `session.error`,
+`session.message-*`); where none came, a poll asks the box once a poll interval
+with the same `status` fleet_await reads. What cannot be read leaves it
+working and says so in `statusMessage`, never a guess made final.
+
+| | how long it follows | poll every |
+|---|---|---|
+| a message | a day, which is as long as one ever waits, and an hour to collect the result | 5 s |
+| a session or a delegation | a day, then it ends saying it has stopped following, and an hour more | 10 s for ten minutes, then 30 s |
+| a session-tree child ([session-trees.md](session-trees.md)) | two hours | 5 s |
+| a reverse API job | three hours | 10 s |
+
+**Who may poll** is the person the credential acts for, on every request, and
+nobody else: knowing the id is not enough. Whether they can still see the
+session is asked again on each poll. An id that is unknown, expired,
+somebody else's, or names a session they no longer steer is one answer,
+`-32602`, in one sentence, so it says nothing about which. A person's MCP
+task is theirs from any of their credentials, as `stop` treats the sessions
+they started from any device. `docs/security.md` has the rest.
+
+**Cancelling one** (`tasks/cancel`, Esc in Claude Code, or stopping it in
+`/tasks`) stops following it, and nothing else: the session goes on, and a
+message that is waiting still waits. Ending a session is `fleet_stop`, with its
+rule about whose and its warning about the output, and a keypress should not
+lose a container's output.
+
+**Never `input_required`.** A session waiting for a person ends its MCP task
+with the question as the box read it, as `fleet_await` does. Putting the
+question to the person at the client's terminal is attractive, but answering
+is `answer`, which is withheld from an agent by default, and that is a feature
+of its own.
+
+**Not yet an MCP task:** `fleet_provision`. A runner takes minutes and is
+watched on `fleet_status` already; it needs a "host appeared" event wired the
+same way, and is next.
+
+### What the pinned Claude Code does
+
+`scripts/claude-mcp-tasks-check.mjs`, a step in `ci.yml`'s `checks`
+([ci.md](ci.md)), runs the pinned release against the real
+`bin/fleetwright-mcp` and the real coordinator core, under `-p` and in tmux,
+in a network namespace with a stub model, and bills nothing. Its run on
+2.1.346: what the model was sent 5.2 seconds after a `fleet_send` that had to
+wait, with nobody typing (wrapped here; the stand-in box types the message
+after four seconds):
+
+```
+<task-notification> <task-id>k5v52ljg7</task-id> <status>completed</status>
+<summary>MCP task mcpt_pe7bfphygceubn6n2axfp7i7nq (fleetwright/fleet_send) completed.</summary>
+<result> Your message to probe, which had to wait: A message of 57 bytes from
+owner@example.test was typed at its prompt after waiting 4 seconds, and the
+session took it. </result> </task-notification>
+```
+
+And on 2.1.353, 10.1 seconds after a `fleet_start` with a task, the same way:
+
+```
+<task-notification> <task-id>kwb4o11ga</task-id> <status>completed</status>
+<summary>MCP task mcpt_no5risxeuo6m35w35vtju65k2u (fleetwright/fleet_start) completed.</summary>
+<result> Started job in /work. On box. job is back at its prompt after working.
+That is as much "done" as the fleet can see: it stopped working, not that it
+did what you asked. Read what it produced with fleet_read_log — before
+stopping it, because stopping discards the container output — and judge for
+yourself. </result> </task-notification>
+```
+
+Both releases pass all eight checks; the other two quotes match these. Under
+`-p` the same calls are answered at once, as before, because `-p` declares no
+MCP tasks.
+
+**Never shown to the model, on either release and in any run:** progress,
+`statusMessage`, and `notifications/message`, solicited or not. Which is why
+the watcher is a legacy client's only and an MCP task is the answer.
 
 ## Automating this
 
