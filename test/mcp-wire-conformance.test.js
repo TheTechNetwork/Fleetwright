@@ -204,6 +204,7 @@ const SERVERS = [
       };
     },
     unknownTool: -32602,
+    strictTool: 'fleet_session_list',
     slow: { name: 'fleet_session_wait', arguments: { name: 'kid-2', seconds: 600 } },
     task: { name: 'fleet_session_start', arguments: { task: 'write the docs' } },
   },
