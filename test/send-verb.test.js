@@ -54,12 +54,14 @@ test('a message is as long as a task may be, counted in bytes and not characters
   assert.equal(MESSAGE_MAX, TASK_MAX);
   assert.equal(VERBS.send.params.text.max, MESSAGE_MAX);
   assert.equal(sent('x'.repeat(MESSAGE_MAX)).ok, true);
-  assert.equal(/** @type {any} */ (sent('x'.repeat(MESSAGE_MAX + 1))).error, 'send.text is larger than 8KB');
+  // Said in bytes, as it is counted and as both phones say it: "8KB" is
+  // 8,192, which this is not.
+  assert.equal(/** @type {any} */ (sent('x'.repeat(MESSAGE_MAX + 1))).error, 'send.text is larger than 8,000 bytes');
   // 2,667 characters of three bytes each are 8,001 bytes: under the limit as
   // JavaScript counts a string, over it as a terminal receives one.
   const wide = '\u2713'.repeat(2667);
   assert.ok(wide.length < MESSAGE_MAX);
-  assert.equal(/** @type {any} */ (sent(wide)).error, 'send.text is larger than 8KB');
+  assert.equal(/** @type {any} */ (sent(wide)).error, 'send.text is larger than 8,000 bytes');
   assert.equal(sent('\u2713'.repeat(2666)).ok, true);
 });
 
