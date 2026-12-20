@@ -250,6 +250,9 @@ struct CheckpointStartSection: View {
     @Binding var every: Int
     @Binding var branch: String
     @Binding var allowPublic: Bool
+    /// Whether the Branch field has the keyboard: set by a tap anywhere in
+    /// its row, so the row and not the line of text is what a finger hits.
+    @FocusState private var typingBranch: Bool
 
     var body: some View {
         switch offer {
@@ -273,15 +276,32 @@ struct CheckpointStartSection: View {
                 if every > 0 {
                     // A VISIBLE LABEL, not a placeholder standing in for one:
                     // the example goes when typing starts, the word stays.
+                    //
+                    // THE FIELD IS 44PT TO A FINGER, AS ITS NEIGHBOURS ARE. A
+                    // text field is as tall as its one line of text, 22pt at
+                    // the default size, and a row does not pass a tap on to
+                    // the field in it: `.frame(minHeight: 44)` on the row made
+                    // the row tall and left the thing a person has to hit at
+                    // 22. So the field wears the app's own field ground
+                    // (`fleetField`, 44pt, as Repository and Kind of work do),
+                    // a tap anywhere in the row puts the cursor in it, and
+                    // VoiceOver is given the row as the one element, named
+                    // Branch, that it types into.
                     LabeledContent(Checkpoints.branchLabel) {
                         TextField(Checkpoints.branchExample, text: $branch)
+                            .multilineTextAlignment(.trailing)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.asciiCapable)
-                            .multilineTextAlignment(.trailing)
-                            .accessibilityLabel(Checkpoints.branchLabel)
+                            .focused($typingBranch)
+                            .fleetField()
                     }
                     .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                    .onTapGesture { typingBranch = true }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(Checkpoints.branchLabel)
+                    .accessibilityAction { typingBranch = true }
                     Toggle(Checkpoints.publicToggle, isOn: $allowPublic)
                         .tint(Design.Palette.accent)
                         .frame(minHeight: 44)
