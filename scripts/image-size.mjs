@@ -278,6 +278,23 @@ async function stageMachine(tree) {
 }
 
 /**
+ * How `docker build` is asked for one image from one tree, less where the
+ * result goes: the arguments, and the context that follows them. Here so
+ * that scripts/trivy.mjs scans the image this measures, built the same way,
+ * and not one built by a second copy of these lines.
+ * @param {string} name
+ * @param {string} tree
+ * @returns {Promise<{ args: string[], context: string }>}
+ */
+export async function buildArgs(name, tree) {
+  const image = IMAGES[name];
+  const context = image.staged ? await stageMachine(tree) : path.join(tree, image.context);
+  const args = ['build', '--platform', 'linux/amd64', '-f', path.join(tree, image.file)];
+  for (const a of image.args ?? []) args.push('--build-arg', a);
+  return { args, context };
+}
+
+/**
  * Builds one image from one tree and counts the bytes of its file system.
  * @param {string} name
  * @param {string} tree
@@ -288,10 +305,8 @@ export async function measure(name, tree) {
   const file = path.join(tree, image.file);
   if (!existsSync(file)) return { absent: true };
   try {
-    const context = image.staged ? await stageMachine(tree) : path.join(tree, image.context);
-    const args = ['build', '--platform', 'linux/amd64', '-f', file, '--output', 'type=tar,dest=-'];
-    for (const a of image.args ?? []) args.push('--build-arg', a);
-    args.push(context);
+    const built = await buildArgs(name, tree);
+    const args = [...built.args, '--output', 'type=tar,dest=-', built.context];
     const bytes = await new Promise((resolve, reject) => {
       const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'inherit'] });
       let n = 0;

@@ -199,7 +199,8 @@ a session a second message; they now say how.
   line breaks, up to 8,000 bytes. For a Claude Code session it may not start
   with `/` or `!` or end with a backslash, and the refusal says why.
 - **Whose session.** One started in this conversation, or one the fleet
-  records as started by the person the client acts for. Anything else is
+  records as started by the person the client acts for: its creator, or,
+  for a session that runs as a member, who started it as that member. Anything else is
   refused before it leaves the MCP server, as `fleet_stop` is.
 - **What comes back** is one of three words, and an agent should read which.
   `delivered`: the session took it. `typed`: the keys went in at its prompt
@@ -207,7 +208,10 @@ a session a second message; they now say how.
   (`fleet_peek`). `queued`: it is working or asking something, the message
   waits, and `position` says where in line. A queued message is typed when
   the session is back at its prompt, is never typed into a question, and is
-  dropped after a day or when the session stops; `fleet_events` says which.
+  dropped after a day, when the session stops, or when it is handed to an
+  engine that would not read the message as words; `fleet_events` says
+  which. The text is at most 8,000 bytes as UTF-8, which is fewer
+  characters than that outside ASCII.
 - **`interrupt: true`** stops what the session is doing first. It presses
   Esc only while the session is working, and the reply's `interrupted` says
   whether it did.

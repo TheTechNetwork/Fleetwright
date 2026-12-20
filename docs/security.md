@@ -97,7 +97,7 @@ on disk or in durable KV; "in flight" means in a process or on a wire.
 | **Member linked Claude credential** | `${stateDir}/accounts/<email>.json` on hosts where linked | host service user; that member's sessions (a copy, **refresh token included**, SEC-CRED-2) | keepalive / re-link | `/accounts remove`, `unlink`; a removal from the fleet deletes it on each of the fleet's own boxes, asked with `forgetperson` at once or on the box's first report after it returns, and owed until the box itself says it is done (`#forgetOnBoxes`, `core.js`; `forget-person.js`; G13). Not on the person's own boxes, which act for them alone | `/api/state` per-account |
 | **Member provider token** (GitHub/CF access token) | `<row>.env` on each reachable host that may hold it: the operator's boxes, and the member's own boxes and runners, never another member's (`mayActFor`, `hosts.js`) | host service user; a session only **per request, via the broker socket** — nothing is seeded into the volume (`credential-broker.md`) | GitHub App: 8h auto-renew; CF/PAT: manual | `unlink` (local), which deletes the renewal material with the token (until G13 it left it, and the next renewal wrote a fresh token back), and which a removal also asks of a box it takes out of the operator's tier, for every other person whose credential was live at the removal and nobody who joined since, then or, for a box away at the time, on its first report after it returns: each request names its person, so a box that put the debt off was otherwise told the emails of everybody who joined meanwhile (`#handBack`). The fleet's own boxes are asked instead to forget the person removed, with `forgetperson`: `<row>.env`, its metadata and `<row>.renewal.json` deleted in one act, asked at once or on the box's first report after it returns, and owed until the box itself says it is done (`#forgetOnBoxes`, `Connections.forget`, G13); not the person's own boxes. A copy held from the person's vault is not a link and `unlink` does not reach it; it stops because the minter serves no grant of somebody no longer in the fleet, and the box deletes it on that ask (`#onHostVault`, [vault.md](./vault.md)), or at once when it is asked to forget them; provider revoke (real) | `verify` verb |
 | **Member GitHub refresh token** | `<row>.renewal.json`, `0600` | host service user only; **no session** | rotated on every renewal exchange | `unlink`, which until G13 left this file behind; `forgetperson`, for somebody removed; provider revoke | renewal-failure log |
-| **Machine ticket** (`fwt_…` minted for a machine on somebody's pool) | coordinator DO (`runnerTickets`), **hash only**; in flight on the machine's cloud-init drive | the Worker, as a hash; every box holding the pool's token may export the drive until Xen Orchestra destroys it after boot (G14) | single use, 15 minutes (`VM_TICKET_TTL_MS`) | spent at `/api/enroll/vm`; expiry | the spending is remembered until expiry: a second presentation is refused `ticket_reused`, recorded as `vm.ticket-reused` for the owner and the admins, and the host it enrolled revoked (`#vmTicketSpentTwice`, `core.js`) |
+| **Machine ticket** (`fwt_…` minted for a machine on somebody's pool) | coordinator DO (`runnerTickets`), **hash only**; in flight on the machine's cloud-init drive, and once spent in cloud-init's own copy of it on the machine's disk (`/var/lib/cloud`, root's; [hypervisors.md](./hypervisors.md), "How a clone joins") | the Worker, as a hash; every box holding the pool's token may export the drive until Xen Orchestra destroys it after boot (G14) | single use, 15 minutes (`VM_TICKET_TTL_MS`) | spent at `/api/enroll/vm`; expiry | the spending is remembered until expiry: a second presentation is refused `ticket_reused`, recorded as `vm.ticket-reused` for the owner and the admins, and the host it enrolled revoked (`#vmTicketSpentTwice`, `core.js`) |
 | **Claude login on a session machine** | the box that made it: sidecar memory, from the owner's vault; the machine: `${stateDir}/runner-login.token`, `0600`, once handed over. **Not on its cloud-init drive** (G14) | that box; the machine's hub and its owner's sessions; and, at Xen Orchestra's check, every box holding the pool's token, which may export the machine's disk (G14, not measured whether XAPI serves it) | the person's (`claude setup-token`) | gone with the machine; the box hands it to a machine once (`XoPools#handLogin`) | `vm.claude` / `vm.claude-refused` events; `vm.ticket-reused` says when a revoked copy had been handed it |
 | **Engine sign-in made on a machine** (Codex's `auth.json`, OpenCode's GitHub Copilot token; `enginesignin`, [engines.md](./engines.md)) | the **engine home** of whoever it is for, on the box it was made on: a Podman volume, `fw-engine-<member id>` for an agent, `fw-engine-person.<tag>` for a member filed as a person, and since protocol 25 `fw-engine-own.<tag>` for a person's own sign-ins, which is kept apart from the member's home under the same address so that whoever may start a session as that member never runs on the person's own. Never in the vault, a record, a frame or an answer | that member's sessions, or for a person's own home that person's sessions started with no member, on an engine other than Claude Code; the short container a sign-in runs in; and root on the box | the engine renews it in place, as on a person's computer | `enginesignin signout` on that machine; signing out at the provider; `podman volume rm`. A removed agent member's volume is removed when each machine next takes the vault's list without it, and a removed person's two (`fw-engine-person.<tag>` and `fw-engine-own.<tag>`) when the machine forgets them (`keepMembers` and `forget-person.js`; [engines.md](./engines.md), "What it does not stop"), and an operator removes it sooner with `podman volume rm` | `health.engineSignins` (who is signed in where, to who may act for the member; a person's own sign-in is an entry `{ owner: "person.<tag>", engine, since }`, shown only to that person, an admin not included, the tag worked out by the coordinator from their address and no address on the wire), the `engine.signin` push to the member's custodians, and a session's TurnEnded with reason `auth` |
 | **Member's or person's pasted `codex` / `copilot` item** (the fallback where device code is off; a person's own since protocol 25) | sealed at rest in the minter, in the member's vault, or the person's own; on a box approved for that vault that says it runs the engine, in `vault/<account>.json`, `0600` (a `codex` item on one machine only) | the minter; the box's service user; that member's or that person's own session, through its own socket, only when its engine home holds no sign-in | never from the vault: the engine renews the copy on the box | forget it in the member's Credentials; the box drops it on its next vault answer | the vault's list (`heldBy`); TurnEnded `auth` |
@@ -164,8 +164,13 @@ the hypervisor it was made on (`madeOn`). It reaches the machine in its
 cloud-init drive on Xen Orchestra, which the machine wipes, and in `smbios1`
 on Proxmox VE, which root in the guest and anybody holding the cluster's
 token can read: the box that made it clears it on its first look after the
-hour. A copy spent second is refused and takes out the host the first spend
-admitted, as below, which costs a remake and not a stranger in the fleet.
+hour. **On Xen Orchestra it also stays in cloud-init's own copy** of the
+user-data, on the machine's disk under `/var/lib/cloud`, for root there and
+whoever can read that disk, for as long as the machine lasts
+(`docs/hypervisors.md`, "How a clone joins"). A copy spent second is refused
+and takes out the host the first spend admitted, as below, which costs a
+remake and not a stranger in the fleet; that is for the hour the spend is
+remembered, and after it the token is one the fleet does not know.
 
 **SEC-CRED-5** — A join token MUST admit at most one machine, under the one
 new name it was made for, before it is spent or expires, and MUST NOT be able
@@ -632,9 +637,11 @@ machine of the fleet, through the coordinator.
   most fifteen minutes, bound to the person who asked, and spendable only
   at `/api/enroll/vm` (a runner's ticket is refused there, and a VM's at
   `/api/enroll/actions`). The name is derived from the ticket, never chosen.
-  It travels only on the machine's cloud-init drive; the machine wipes the
-  drive as its first act, spends the ticket after, and Xen Orchestra is
-  asked to destroy the drive after boot. Somebody who read the drive before
+  It travels on the machine's cloud-init drive; the machine wipes the
+  drive as its first act, saying so only when the write took, spends the
+  ticket after, and Xen Orchestra is asked to destroy the drive after boot.
+  cloud-init's own copy of it stays on the machine's disk, for root, spent
+  (`docs/hypervisors.md`, "How a clone joins"). Somebody who read the drive before
   then (a pool admin, anything that can read that storage, or any box holding
   the pool's token, G14) and spent the ticket first could enrol a machine of
   their own as that person's temporary host, be started the session asked
@@ -679,8 +686,9 @@ machine of the fleet, through the coordinator.
   progress pushed to the owner's phones. The pin is
   bound to a name the coordinator chose and no host had, so it cannot
   replace an existing host's key. It is single use and lasts ten minutes. It
-  travels only on the machine's cloud-init drive, which the machine wipes
-  first and Xen Orchestra destroys after boot. Somebody who read the drive in
+  travels on the machine's cloud-init drive, which the machine wipes
+  first and Xen Orchestra destroys after boot, and stays in cloud-init's own
+  copy of it on the machine's disk, for root, spent. Somebody who read the drive in
   those minutes could enrol a machine of their own under that name. That
   machine would be a member of the fleet with **nothing to hold**: a box is
   handed the pool's token only once the person approves its key on the
@@ -1761,19 +1769,33 @@ breaks one widens §4.1 and says so:
    first key and again before Enter, and Esc is never pressed at a dialog.
 6. **Words, not keys.** A tab, a carriage return or an escape is refused; for
    Claude Code so is a first character of `/` or `!` and a last of a
-   backslash, each of which is a command and not a message.
+   backslash, each of which is a command and not a message. Asked again as
+   a waiting message is typed, of the engine the pane is on then: a session
+   handed to its member's next engine keeps what waits, and a `!` that was
+   words to Codex is a shell command to Claude Code. One the new engine
+   would not read as the words sent is dropped, and said to be, and never
+   typed. And only an engine runner collects its messages over its
+   session's socket: a Claude Code session is refused that route, so code
+   in its sandbox cannot take its person's words off the line untyped and
+   have them counted as delivered.
 7. **Never recorded.** No event, record, log line or notification carries a
    word of a message. What is recorded is who sent it, how many bytes, and
    what became of it.
 8. **Never typed late or twice.** A waiting message is held in memory only,
    dropped after twenty-four hours, and reported dropped when the hub
-   restarts.
+   restarts. The line is read after the two-second look at a prompt and
+   not before it, so a message whose day ran out meanwhile is not typed,
+   and one that was typed is not left waiting. Keys that went in and never
+   showed, so that Enter was not pressed, are taken back out of the prompt;
+   where that cannot be seen to work, the answer and the event say the
+   words may still be there.
 
 *Falsify:* `test/send-coordinator.test.js` (1 to 3 and 7 at the coordinator),
 `test/vault.test.js` "a box types a message only into…" (1 to 4 at the
 machine, with real signatures), `test/send-pane.test.js` on a real terminal
 and `scripts/claude-send-check.mjs` on the pinned Claude Code (4 to 6),
-`test/send-queue.test.js` (7 and 8).
+`test/send-queue.test.js` (6 between engines, 7 and 8),
+`test/hook-socket.test.js` (6, the socket).
 
 *What it does not close, said here and not hidden.* A person at the machine,
 or on Remote Control, can type into the same prompt in the instant a message

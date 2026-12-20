@@ -150,6 +150,18 @@ test('the iOS app’s Swift packages and the sandbox’s Node line are read wher
   assert.equal(rule.allowedVersions, '/^\\d*[02468]$/', 'LTS lines only');
 });
 
+test('the Trivy that CI downloads is Renovate’s to move, by a release with a date', () => {
+  // One line in a script, which no built-in manager reads: unread, the
+  // scanner that looks for old versions would itself stay on the one it was
+  // added at. Its digest follows in test/trivy.test.js.
+  const version = /^export const TRIVY_VERSION = '([^']+)';$/m.exec(read('scripts/trivy.mjs'))?.[1];
+  assert.ok(version, 'scripts/trivy.mjs names no version');
+  assert.deepEqual(found('scripts/trivy.mjs'), [{ datasource: 'github-releases', depName: 'aquasecurity/trivy', currentValue: version }]);
+  // The release is tagged v0.77.0 and the script wants 0.77.0.
+  const manager = config.customManagers.find((/** @type {any} */ m) => m.managerFilePatterns.includes('/^scripts/trivy\\.mjs$/'));
+  assert.equal(manager.extractVersionTemplate, '^v(?<version>.+)$');
+});
+
 test('the Gradle wrapper is checked against Gradle’s published digest, which the pin workflow moves with it', () => {
   // Not Renovate: the hosted app moves distributionUrl and leaves this line
   // (#2087), and scripts/pin-gradle-wrapper.mjs writes it

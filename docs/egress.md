@@ -1024,16 +1024,16 @@ directly: it opens the session, one tap from it.
 
 ### For the zero-knowledge round
 
-`docs/zero-knowledge.md` is not on main yet (it is on an open pull
-request), so the note is here. These fields carry hostnames, which are
-metadata that can carry a secret a session leaked: health's `egressSeen`
-(protocol 30) and `egressAllowed` (31), and the `site`, `siteKind` and
-`more` of `session.egress-blocked`'s push. Each `people[]` entry is shaped
-so it can be sealed to its viewers' device keys whole, or read through a
-signed request, and the push already travels sealed. `egressallow` itself
-names a site in its parameters, which the coordinator relays; sealing a
-request's parameters to the box is a change to what a phone signs, and is
-for that round to decide.
+These fields carry hostnames, which are metadata that can carry a secret a
+session leaked: health's `egressSeen` (protocol 30) and `egressAllowed`
+(31), and the `site`, `siteKind`, `more` and `siteWhy` of
+`session.egress-blocked`'s push. Each `people[]` entry is shaped so it can
+be sealed to its viewers' keys whole, and the push already travels sealed.
+`egressallow` itself names a site in its parameters, which the coordinator
+relays. [`zero-knowledge.md`](./zero-knowledge.md#sites-a-session-reaches),
+the adopted design for hosted fleets, decides each: every one of them is
+sealed, the site of `egressallow` to the box in the part of a request a
+phone seals, and `egresslan`'s switch stays clear. None of it is built.
 
 ## The machine's own network
 
