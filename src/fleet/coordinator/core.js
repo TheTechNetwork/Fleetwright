@@ -5607,7 +5607,11 @@ export class CoordinatorCore {
       // WITH THE MEMBERS THEY MAY ACT FOR, so a session started as one, whose
       // creator is the member's own account, is still theirs to stop and
       // read: the ones they manage, and the ones the minter lists them for.
-      requester: spec.requester ? { ...spec.requester, members: this.#actsFor(spec.requester) } : null,
+      //
+      // FOR A MESSAGE, ONLY THE ONES THEY MAY START AS (#startsAs): reading
+      // and stopping a member's session is its manager's, and typing its
+      // next instructions into it is not.
+      requester: spec.requester ? { ...spec.requester, members: spec.verb === 'send' ? this.#startsAs(spec.requester) : this.#actsFor(spec.requester) } : null,
     });
     let placement = placeIt();
     // A MACHINE THAT HAS NOT SPOKEN YET IS NOT A MACHINE THAT CANNOT WORK. A
@@ -5742,7 +5746,7 @@ export class CoordinatorCore {
       // here as it is on /api/hosts and by the same function (sessionSendFacts):
       // this listing is what the phones draw a session's page from.
       if (results.some((r) => Array.isArray(r.sessions))) {
-        const members = this.#actsFor(spec.requester);
+        const members = this.#startsAs(spec.requester);
         sessions = sessions.map((s) => sessionSendFacts(s, Number(this.registry.get(s.hostId)?.health?.protocol) >= SEND_PROTOCOL, spec.requester ?? null, members));
       }
 
@@ -8366,6 +8370,27 @@ export class CoordinatorCore {
   }
 
   /**
+   * The members this person may START A SESSION AS, and so whose sessions
+   * they may send a message to (`send`, protocol 34): custody, as the
+   * minter's last list has it, and nothing the tree adds.
+   *
+   * NARROWER THAN #actsFor ON PURPOSE. Managing a member opens its sessions
+   * to be read and stopped, and an admin manages every member there is: with
+   * that list, "an admin cannot type into another person's session" would
+   * have been true of people and false of every member's session in the
+   * fleet. Words typed into a member's session are its instructions, which
+   * is what starting as it is, so the rule is that one; and it is the rule
+   * the member's machine applies from the same list (sidecar.js, the owner
+   * check), so a field a phone draws from this is one the machine takes.
+   *
+   * @param {{ email?: string|null, admin?: boolean }|null|undefined} requester
+   * @returns {string[]}
+   */
+  #startsAs(requester) {
+    return this.org.standing(requester ?? null, this.memberCustody).startAs;
+  }
+
+  /**
    * May this person start a session as this member, and with what?
    *
    * THE FIRST OF THREE CHECKS, and the only one in a person's words before
@@ -10846,6 +10871,7 @@ export class CoordinatorCore {
    */
   snapshot(requester = null) {
     const actsFor = this.#actsFor(requester);
+    const startsAs = this.#startsAs(requester);
     // WHOSE EACH PERSON'S SITES ARE, for whoever administers a box: a box
     // names a person by tag (egressSeenBy), and the address is this
     // coordinator's to put back. Only worked out when some box reported any.
@@ -10873,7 +10899,7 @@ export class CoordinatorCore {
       // Credentials can say "Signed in on ops-box" and nobody else is shown
       // it.
       hosts: this.registry.list().map((h) => ({
-        ...withSendFacts(withEgressFacts(withTreeFacts(visibleHost(h, requester, this.registry.hosts.get(h.hostId), actsFor, people))), requester, actsFor),
+        ...withSendFacts(withEgressFacts(withTreeFacts(visibleHost(h, requester, this.registry.hosts.get(h.hostId), actsFor, people))), requester, startsAs),
         takesSessions: takesSessions(h, requester, this.registry.hosts.get(h.hostId)),
         administers: administers(this.registry.hosts.get(h.hostId), requester),
         ...(runsNoSessions(h.hostId) ? { holder: true, ...holdsFor(this.registry.hosts.get(h.hostId), requester) } : {}),
@@ -13011,7 +13037,8 @@ function withEgressFacts(host) {
  *
  * `maySend` IS THIS COORDINATOR'S WORD AND NEVER A BOX'S: true when the
  * session's machine speaks 34 and the session is the asker's by the rule
- * placement refuses with (scheduler.js mayActOn, with no admin bypass), false
+ * placement refuses with (scheduler.js mayActOn, with no admin bypass, and
+ * for a member's session only whom they may start as, #startsAs), false
  * when it is not, and anything a box wrote under the name is replaced. It is
  * what a phone draws its message field from (C-2): a coordinator from before
  * 34 sends no such field, a machine from before 34 gets false, and an admin
@@ -13025,7 +13052,7 @@ function withEgressFacts(host) {
  *
  * @param {any} host
  * @param {{ email?: string|null, admin?: boolean }|null} requester
- * @param {string[]} members  whom the requester may act for (#actsFor)
+ * @param {string[]} members  whom the requester may start a session as (#startsAs)
  */
 function withSendFacts(host, requester, members) {
   if (!host?.health || !Array.isArray(host.health.sessions)) return host;
