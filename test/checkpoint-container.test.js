@@ -15,10 +15,20 @@
 // writes down every command line, environment and standard input it is
 // given, which is how "the token never reaches a container" is looked at.
 //
-// The image needs `git` and `node`, as the session image has
+// The image needs `git`, `node` and `tini`, as the session image has
 // (sandbox/Containerfile); it is built below when it is not there. Skipped,
 // LOUDLY, on a machine with no engine or where it cannot be built, and never
 // in CI: a test that quietly does nothing is manufactured confidence.
+//
+// AND THE SESSION IMAGE ITSELF, given as FLEETWRIGHT_CHECKPOINT_IMAGE, which
+// is how sandbox.yml runs it on the image it has just built. The image made
+// here has no entrypoint, and the session image's is tini and then
+// sandbox/entrypoint.sh, which prepares a session and, with `set -e` and
+// HOME=/nonexistent, ended every build before node ran. Every pass on every
+// contained box failed that way, and this test passed throughout, on an
+// image that could not show it. The test's own containers (seeding a
+// volume, reading one back) skip whatever entrypoint the image has, so it
+// is the build's command line alone that meets it.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,10 +51,21 @@ const TOKEN = 'ghu_eli_contained_5d2e';
 const engine = (args, input) => spawnSync(BIN, args, { encoding: 'utf8', maxBuffer: 1 << 26, ...(input === undefined ? {} : { input }) });
 
 const haveEngine = spawnSync(BIN, ['--version'], { encoding: 'utf8' }).status === 0;
-const usable = () => engine(['run', '--rm', '--network', 'none', IMAGE, 'sh', '-c', 'git --version && node --version']).status === 0;
+/**
+ * A container of this test's own in the image, past its entrypoint and with
+ * the system's PATH: what the test does to set up and look, which is not what
+ * is under test. The session image's own PATH puts the workspace's tools
+ * first, which is the trap below; `opts` can set another.
+ *
+ * @param {string[]} opts @param {string[]} command
+ */
+const plain = (opts, command) =>
+  engine(['run', '--rm', '--network', 'none', '--entrypoint', '', '--env', 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', ...opts, IMAGE, ...command]);
+const usable = () => plain([], ['sh', '-c', 'git --version && node --version && test -x /usr/bin/tini']).status === 0;
 // THE IMAGE IS MADE HERE WHEN IT IS NOT THERE: what the session image is built
-// from (sandbox/Containerfile), with the two programs a build needs. Made
-// once and found again by its name. In CI this must run, not skip, and not
+// from (sandbox/Containerfile), with the two programs a build needs and the
+// session image's first process, which the build is run under. Made once and
+// found again by its name, and made again when the one found lacks any. In CI this must run, not skip, and not
 // only for its own sake: the coverage ratchet judges nothing in a run where
 // a test skipped (scripts/check-coverage.mjs), so a skip here would quietly
 // switch it off for every file. So there a build that fails is a failure.
@@ -52,7 +73,7 @@ let built = '';
 let haveImage = haveEngine && usable();
 if (haveEngine && !haveImage && !process.env.FLEETWRIGHT_CHECKPOINT_IMAGE) {
   const made = engine(['build', '-t', IMAGE, '-'],
-    'FROM debian:13-slim\nRUN apt-get update && apt-get install -y --no-install-recommends git nodejs && rm -rf /var/lib/apt/lists/*\n');
+    'FROM debian:13-slim\nRUN apt-get update && apt-get install -y --no-install-recommends git nodejs tini && rm -rf /var/lib/apt/lists/*\n');
   built = `${made.stdout}${made.stderr}`.slice(-600);
   haveImage = made.status === 0 && usable();
 }
@@ -124,11 +145,11 @@ if [ "$1" = run ]; then tee -a "${calls}" | "${real}" "$@"; else exec "${real}" 
   const volumes = { work: `work-${NAME}`, ckpt: `ckpt-${NAME}` };
   engine(['volume', 'create', volumes.work]);
   t.after(() => { engine(['volume', 'rm', '-f', volumes.work]); engine(['volume', 'rm', '-f', volumes.ckpt]); });
-  const copied = engine(['run', '--rm', '--network', 'none', '-v', `${volumes.work}:/work`, '-v', `${seed}:/seed:ro`, IMAGE, 'sh', '-c', 'cp -a /seed/. /work/ && chown -R 0:0 /work']);
+  const copied = plain(['-v', `${volumes.work}:/work`, '-v', `${seed}:/seed:ro`], ['sh', '-c', 'cp -a /seed/. /work/ && chown -R 0:0 /work']);
   assert.equal(copied.status, 0, `seeding the volume failed: ${copied.stderr}`);
   // The image's own PATH puts a session's tools ahead of the system's, as the
   // session image does: the trap is one a plain `git` there would spring.
-  const sprung = engine(['run', '--rm', '--network', 'none', '-v', `${volumes.work}:/work:ro`, '--env', 'PATH=/usr/local/bin:/work/.tools/bin:/usr/bin:/bin', IMAGE, 'sh', '-c', 'git --version']);
+  const sprung = plain(['-v', `${volumes.work}:/work:ro`, '--env', 'PATH=/usr/local/bin:/work/.tools/bin:/usr/bin:/bin'], ['sh', '-c', 'git --version']);
   assert.notEqual(sprung.status, 0, 'a git in the workspace is not found ahead of the system one, so this proves nothing about PATH');
 
   const stateDir = path.join(dir, 'state');
@@ -139,7 +160,7 @@ if [ "$1" = run ]; then tee -a "${calls}" | "${real}" "$@"; else exec "${real}" 
   applyVault({ stateDir }, { accounts: [{ email: 'eli@example.com', items: [{ name: 'github', value: TOKEN, expiresAt: Date.now() + 3_600_000 }] }] });
   const pass = () => checkpointSession({ cfg, registry, name: NAME, reason: 'asked', fetchImpl: remote.fetchImpl, broker: '' });
   const print = () => {
-    const r = engine(['run', '--rm', '--network', 'none', '-v', `${volumes.work}:/work:ro`, IMAGE, 'node', '-e', FINGERPRINT]);
+    const r = plain(['-v', `${volumes.work}:/work:ro`], ['node', '-e', FINGERPRINT]);
     assert.equal(r.status, 0, r.stderr);
     return r.stdout;
   };
@@ -158,7 +179,7 @@ if [ "$1" = run ]; then tee -a "${calls}" | "${real}" "$@"; else exec "${real}" 
   const tip = remote.ask('acme/app', ['rev-parse', 'cloud-work']);
   const second = await pass();
   assert.deepEqual([second.ok, second.text], [true, 'Nothing had changed since the last checkpoint on cloud-work.']);
-  const edit = engine(['run', '--rm', '--network', 'none', '-v', `${volumes.work}:/work`, IMAGE, 'sh', '-c', 'echo "console.log(3);" > /work/app.js']);
+  const edit = plain(['-v', `${volumes.work}:/work`], ['sh', '-c', 'echo "console.log(3);" > /work/app.js']);
   assert.equal(edit.status, 0, edit.stderr);
   const third = await pass();
   assert.equal(third.ok, true, third.text);
@@ -166,19 +187,21 @@ if [ "$1" = run ]; then tee -a "${calls}" | "${real}" "$@"; else exec "${real}" 
 
   // NOTHING OF THE SESSION'S RAN: not its git, its node or its sh, and not
   // what its .git/config names.
-  const ran = engine(['run', '--rm', '--network', 'none', '-v', `${volumes.ckpt}:/ckpt:ro`, IMAGE, 'sh', '-c', 'cat /ckpt/RAN 2>/dev/null; ls /ckpt']);
+  const ran = plain(['-v', `${volumes.ckpt}:/ckpt:ro`], ['sh', '-c', 'cat /ckpt/RAN 2>/dev/null; ls /ckpt']);
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(ran.stdout.trim(), 'git', `something of the session’s ran, or this machine’s volume holds more than its git directory: ${ran.stdout}`);
 
   // THE CONTAINER ITSELF. The command line a build was given, run again with
   // a shell in place of the build, cannot write the workspace and has no
-  // network to resolve a name with or reach an address on.
+  // network to resolve a name with or reach an address on. In place of the
+  // build is in place of what its entrypoint runs, too.
   const log = readFileSync(calls, 'utf8');
   const runLine = log.split('\n').filter((l) => l.startsWith('ARGV [run]')).pop() || '';
   const argv = [...runLine.matchAll(/ \[([^\]]*)\]/g)].map((m) => m[1]);
   const at = argv.indexOf(IMAGE);
   assert.ok(at > 0, `no build was run in ${IMAGE}`);
-  const probe = engine([...argv.slice(0, at + 1).filter((a) => a !== '-i'), 'sh', '-c',
+  const options = argv.slice(0, at).filter((a, i, all) => a !== '-i' && a !== '--entrypoint' && all[i - 1] !== '--entrypoint');
+  const probe = engine([...options, '--entrypoint', '', IMAGE, 'sh', '-c',
     'touch /work/written 2>/dev/null && echo WROTE-WORK; echo data > /ckpt/probe && echo wrote-ckpt; ' +
     'node -e "require(\'dns\').lookup(\'github.com\', (e) => console.log(e ? \'no-name\' : \'RESOLVED\'))"; ' +
     'node -e "require(\'net\').connect(443, \'140.82.112.3\').on(\'connect\', () => console.log(\'CONNECTED\')).on(\'error\', () => console.log(\'no-route\')).setTimeout(3000, function () { console.log(\'no-route\'); this.destroy(); })"; ' +
