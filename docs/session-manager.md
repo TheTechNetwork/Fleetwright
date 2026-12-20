@@ -138,6 +138,36 @@ session name offer the matching sessions as buttons when you leave it off —
 `/stop` on its own asks *which*, `/list` puts Stop and Resume next to each
 session, and a resume that needs a decision offers both options as taps.
 
+### Sending a running session a message
+
+`/send <name>` types a message into a session that is already running, as
+its next instructions. The words are not on the line: they are the field
+`message` of the request, because a line is split on spaces and logged.
+From the fleet this is the verb `send` and the MCP tool `fleet_send`
+([`task-at-start.md`](./task-at-start.md), "v34").
+
+The hub types only at a resting prompt (`src/core/messages.js`,
+`src/core/prompt-state.js`):
+
+| Where the session is | What happens |
+|---|---|
+| At its prompt, empty | Typed now, in pieces so it is not read as a paste, then Enter. `delivered` once the session's own hook or its screen shows it took it; `typed` if nothing confirms within ten seconds. Never typed twice. |
+| Working | Waits in line, at most eight. Typed when it is back at its prompt, one message a turn. |
+| Asking a question or for permission | Waits behind the answer. Nothing is ever typed into a dialog. |
+| Somebody is typing at its prompt | Waits until the prompt is empty. |
+| Starting, or a screen with no prompt on it | Waits until there is one. |
+
+`--interrupt` presses Esc first, and only while the session is working: at
+a dialog Esc would answer the question, and at a resting prompt it opens
+rewind. Where a session reports no hooks, which is every session outside
+the sandbox and so every session on a runner, a resting screen is read
+twice two seconds apart before a key goes in.
+
+A waiting message is dropped after twenty-four hours, when the session is
+stopped or ends, and when this process restarts, because the words are kept
+in memory and nowhere else. Each drop is an event, and stopping a session
+says how many were dropped.
+
 ### Permission mode
 
 Sessions launch with `--dangerously-skip-permissions` by default

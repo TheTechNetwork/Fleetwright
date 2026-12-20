@@ -204,7 +204,11 @@ nothing on it exists to bring anybody back to it.
 
 - **Any free-text field that reaches a host.** The `/` filter is client-side
   only, over data already fetched. This is not squeamishness; it is §4 of the
-  plan applied to the surface that would find it easiest to cheat.
+  plan applied to the surface that would find it easiest to cheat. That
+  stays true after `send` (protocol 34), which gave the phones a message
+  field: the console sends no intent that changes anything, and answering
+  from it still opens Remote Control. A message field here would need the
+  console to sign as a person, which it does not.
 - **A terminal, or anything that looks like one.** Peek is a *snapshot* with a
   hard 60-line ceiling (the API's own cap) and a polling schedule that
   deliberately stops. A console left open on a desk must not fork

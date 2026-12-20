@@ -373,6 +373,25 @@ jobs:
         timeout-minutes: 10
         run: node scripts/claude-dialog-check.mjs
 
+      # THE SAME RELEASE, SENT A MESSAGE (`send`, protocol 34). The hub types
+      # a person's words into a session's terminal, and everything it assumes
+      # about that terminal is a fact about one release of Claude Code: what
+      # a resting prompt looks like in each permission mode, that a long
+      # message typed in pieces is not read as a paste, that a leading `/` or
+      # `!` is a command and a trailing backslash is not sent, that Esc at a
+      # dialog answers it, that an interrupted message is put back in the
+      # input. This runs the pinned release in tmux with the hub's own queue
+      # (src/core/messages.js) typing into it, and fails when the model stub
+      # did not receive exactly what was sent, when a key reached a dialog,
+      # or when a screen is read as something it is not. So a Renovate bump
+      # of Claude Code that changes any of it is red on its own pull request.
+      # The same stub, the same network namespace and nothing to bill; the
+      # release is fetched a second time, because the dialog check removes
+      # its copy as it exits.
+      - name: Pinned Claude Code takes a sent message
+        timeout-minutes: 12
+        run: node scripts/claude-send-check.mjs
+
       # AND THE DIALOGS NOBODY LISTED, read by the decision model
       # (docs/decide.md). Advisory: warning annotations and a job summary, never
       # a red build, because a model's label is a claim. Not a PR comment: this

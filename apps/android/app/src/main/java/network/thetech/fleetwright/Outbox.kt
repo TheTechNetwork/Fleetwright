@@ -66,6 +66,11 @@ class Outbox(context: Context) {
          * `link`, `renew` and `connect` are absent for a stronger reason: they
          * carry or mint credentials, and a queue is a file on a phone.
          */
+        // `send` IS NOT HERE, for both reasons this list has: a message typed
+        // into a session an hour after it was written lands in different
+        // work than it was written for, and held, its words would sit in
+        // this file. A send that cannot reach the fleet says so, and the
+        // words stay in the field they were typed in (SessionSheet, `send`).
         val HOLDABLE = setOf(
             "start", "stop", "resume", "forget", "restore", "purge", "answer",
             "writefile", "copyfile", "deletefile",

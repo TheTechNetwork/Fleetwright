@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { codexSignIn } from './helpers/engine-files.js';
-import { Peer, codexAdapter, acpAdapter, run, parseArgs, stage, ended, another, PASTED, providerOf, acpModel, reasonFromCodexError, codexResetsAt, ERROR_LINE_MAX, OPENCODE_ASKS } from '../sandbox/engine.mjs';
+import { Peer, codexAdapter, acpAdapter, run, parseArgs, stage, ended, another, PASTED, providerOf, acpModel, reasonFromCodexError, codexResetsAt, ERROR_LINE_MAX, OPENCODE_ASKS, MESSAGE_PATH } from '../sandbox/engine.mjs';
 
 /** Wait until `said()` is true, or say what never happened. */
 async function until(/** @type {() => boolean} */ said, /** @type {string} */ what, ms = 3000) {
@@ -423,15 +423,28 @@ test('ACP: a permission request is answered with the agent’s own option, to re
 
 // ── The runner ──────────────────────────────────────────────────────────────
 
-/** A session's own socket: hands over a sign-in, and keeps what is posted to it. */
-async function sessionSocket(/** @type {import('node:test').TestContext} */ t, /** @type {(kind: string) => any} */ credential) {
+/**
+ * A session's own socket: hands over a sign-in, and keeps what is posted to it.
+ *
+ * `messages` answers the runner's asks for a message sent to its session
+ * (`send`, protocol 34): given the ask's query, it returns the answer, or a
+ * promise of one for an ask the box holds. Without it the socket is a box
+ * from before messages, which has no such route.
+ */
+async function sessionSocket(/** @type {import('node:test').TestContext} */ t, /** @type {(kind: string) => any} */ credential, /** @type {((query: URLSearchParams) => any)|null} */ messages = null) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'engine-run-'));
   /** @type {Array<{ path: string, body: any }>} */
   const posts = [];
   const server = createServer((req, res) => {
     let text = '';
     req.on('data', (c) => (text += c));
-    req.on('end', () => {
+    req.on('end', async () => {
+      if (String(req.url).startsWith('/internal/message')) {
+        const answer = messages && req.method === 'GET' ? await messages(new URLSearchParams(String(req.url).split('?')[1] ?? '')) : null;
+        res.writeHead(answer ? 200 : 404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(answer ?? { ok: false, error: 'not found' }));
+        return;
+      }
       const body = JSON.parse(text || '{}');
       posts.push({ path: String(req.url), body });
       const answer = req.url === '/internal/engine-credential' ? (typeof body.value === 'string' ? { ok: true, kind: body.kind } : credential(body.kind)) : { ok: true };
@@ -1105,4 +1118,265 @@ test('a message longer than the runner reads ends the conversation and says so, 
   const said = errors.join('');
   assert.ok(said.length < ERROR_LINE_MAX + 200, `${said.length} characters of one line were passed on`);
   assert.match(said, /e \[the rest of this line was not kept\]\nthe next line\n$/);
+});
+
+// ── Messages sent to a running session (`send`, protocol 34) ────────────────
+//
+// A Codex or OpenCode session is not typed to through its pane where its box
+// can be asked: the runner collects each message whole over its own socket,
+// and is told there when its person wants the turn stopped. The box's half
+// is src/core/messages.js, held over a real socket in test/hook-socket
+// .test.js; this is the runner's, against the same route.
+
+/** The route's path is the box's own, spelled once on each side. */
+test('the runner asks for its messages where the box answers them', async () => {
+  const { MESSAGE_PATH: boxes } = await import('../src/core/hook-socket.js');
+  assert.equal(MESSAGE_PATH, boxes);
+});
+
+/**
+ * A box that holds messages for one session, as the runner sees it: `hand`
+ * queues one, `stopNext` answers the next "should this turn stop?" with yes.
+ */
+function messageBox() {
+  /** @type {Array<{ id: string, text: string }>} */
+  const waiting = [];
+  /** Every ask, in order, with whether it was answered. @type {Array<{ what: string, answered: boolean }>} */
+  const asks = [];
+  let stop = false;
+  /** @type {(() => void)|null} */
+  let wake = null;
+  const answer = async (/** @type {URLSearchParams} */ query) => {
+    const what = query.has('hello') ? 'hello' : query.has('interrupt') ? 'interrupt' : 'wait';
+    const entry = { what, answered: false };
+    asks.push(entry);
+    try {
+      if (what === 'hello') return { ok: true };
+      if (what === 'interrupt') {
+        for (let i = 0; i < 100 && !stop; i++) await new Promise((r) => setTimeout(r, 10));
+        const yes = stop;
+        stop = false;
+        return { ok: true, interrupt: yes };
+      }
+      if (!waiting.length) await new Promise((r) => { wake = () => r(null); setTimeout(() => r(null), 40); });
+      return { ok: true, message: waiting.shift() ?? null };
+    } finally {
+      entry.answered = true;
+    }
+  };
+  return { answer, asks, hand: (/** @type {string} */ text, id = `m-${waiting.length + asks.length}`) => { waiting.push({ id, text }); wake?.(); }, stopNext: () => { stop = true; } };
+}
+
+test('a message of forty lines and 8,000 bytes is one turn, whole, and a line typed at the pane in the same moment runs after it', async (t) => {
+  const box = messageBox();
+  const { socket, home, posts } = await sessionSocket(t, (kind) => ({ ok: true, kind, value: JSON.stringify({ tokens: { refresh_token: 'r' } }) }), box.answer);
+  const server = codexServer({ turn: (send) => completed(send, { status: 'completed', error: null }) });
+  const forty = Array.from({ length: 40 }, (_, i) => `line ${i + 1} of forty; --not-a-flag "quoted"`).join('\n');
+  const long = `${'word '.repeat(1599)}ENDS.`;
+  assert.equal(Buffer.byteLength(long), 8000);
+  box.hand(forty, 'first');
+  box.hand(long, 'second');
+  /** @type {string[]} */
+  const out = [];
+  const stdin = new PassThrough();
+  // Closed whatever happens: a runner left at its prompt by a failed
+  // assertion goes on asking, and the file would not end.
+  t.after(() => void stdin.end());
+  stdin.write('typed at the pane\n');
+  const running = run({ engine: 'codex', model: 'gpt-5.1-codex', mode: 'safe', prompt: '' }, { socket, home, env: {}, out: (s) => out.push(s), stdin, spawnEngine: () => server.child, collectMs: 40 });
+  const turns = () => server.seen.filter((m) => m.method === 'turn/start').map((m) => m.params.input[0].text);
+  await until(() => turns().length === 3, 'three turns');
+  stdin.end();
+  assert.equal(await running, 0);
+  // Each message is one turn with every line break and byte it was sent
+  // with: typed into the pane, the first would have been forty turns and the
+  // second cut at 4,095 bytes.
+  assert.equal(turns()[0], forty, 'the message the box had handed over did not run first');
+  assert.deepEqual([...turns()].sort(), [forty, long, 'typed at the pane'].sort());
+  assert.equal(server.methods().filter((m) => m === 'thread/start').length, 1, 'a message started a new conversation');
+  assert.equal(posts.filter((p) => p.body.event === 'UserPromptSubmit').length, 3, 'a turn began without the box being told');
+  // The pane's log shows what was said, as it shows a line typed there.
+  assert.ok(out.join('').includes(`> ${forty}\n`));
+  // It said hello once, and every ask it made for a message was read to its
+  // end: one given up half way is one the box may answer to nobody.
+  assert.equal(box.asks.filter((a) => a.what === 'hello').length, 1);
+  assert.ok(box.asks.filter((a) => a.what === 'wait').every((a) => a.answered));
+});
+
+test('a message sent with an interrupt stops a Codex turn, which ends as cancelled, and the message is the next turn', async (t) => {
+  const box = messageBox();
+  const { socket, home, posts } = await sessionSocket(t, (kind) => ({ ok: true, kind, value: JSON.stringify({ tokens: { refresh_token: 'r' } }) }), box.answer);
+  let turnsBegun = 0;
+  // The first turn runs until it is stopped; the second finishes.
+  const server = codexServer({ turn: (send) => { if (++turnsBegun > 1) completed(send, { status: 'completed', error: null }); } });
+  /** @type {string[]} */
+  const out = [];
+  const stdin = new PassThrough();
+  // Closed whatever happens: a runner left at its prompt by a failed
+  // assertion goes on asking, and the file would not end.
+  t.after(() => void stdin.end());
+  const running = run({ engine: 'codex', model: 'gpt-5.1-codex', mode: 'safe', prompt: 'Refactor all of it.' }, { socket, home, env: {}, out: (s) => out.push(s), stdin, spawnEngine: () => server.child, collectMs: 40, interruptMs: 2_000 });
+  await until(() => box.asks.some((a) => a.what === 'interrupt'), 'the runner asking whether to stop');
+  assert.equal(server.methods().includes('turn/interrupt'), false, 'a turn was stopped before anybody asked');
+  // Its person sends a correction, with an interrupt.
+  box.hand('Only the parser.', 'urgent');
+  box.stopNext();
+  await until(() => posts.filter((p) => p.body.event === 'TurnEnded').length === 2, 'both turns ending');
+  stdin.end();
+  assert.equal(await running, 0);
+  assert.deepEqual(server.seen.find((m) => m.method === 'turn/interrupt')?.params, { threadId: 'th-1', turnId: 'tu-1' });
+  assert.deepEqual(posts.filter((p) => p.body.event === 'TurnEnded').map((p) => p.body.turn.reason), ['cancelled', 'done']);
+  assert.deepEqual(server.seen.filter((m) => m.method === 'turn/start').map((m) => m.params.input[0].text), ['Refactor all of it.', 'Only the parser.']);
+  assert.match(out.join(''), /\[fleetwright\] Stopping this turn: a message was sent to this session with an interrupt\./);
+});
+
+test('a turn that ends by itself gives up asking whether to stop, and an interrupt with nothing in flight stops nothing', async (t) => {
+  const box = messageBox();
+  const { socket, home, posts } = await sessionSocket(t, (kind) => ({ ok: true, kind, value: JSON.stringify({ tokens: { refresh_token: 'r' } }) }), box.answer);
+  const server = codexServer({ turn: (send) => setTimeout(() => completed(send, { status: 'completed', error: null }), 60) });
+  const stdin = new PassThrough();
+  // Closed whatever happens: a runner left at its prompt by a failed
+  // assertion goes on asking, and the file would not end.
+  t.after(() => void stdin.end());
+  const running = run({ engine: 'codex', model: 'gpt-5.1-codex', mode: 'safe', prompt: 'A short job.' }, { socket, home, env: {}, out: () => {}, stdin, spawnEngine: () => server.child, collectMs: 40, interruptMs: 5_000 });
+  await until(() => posts.some((p) => p.body.event === 'TurnEnded'), 'the turn ending');
+  // Back at its prompt, it is asking for messages again, not waiting on a
+  // question about a turn that is over.
+  const before = box.asks.filter((a) => a.what === 'wait').length;
+  await until(() => box.asks.filter((a) => a.what === 'wait').length > before, 'asking for its next message');
+  stdin.end();
+  assert.equal(await running, 0);
+  assert.equal(server.methods().includes('turn/interrupt'), false);
+
+  // The adapters themselves: nothing in flight, nothing sent.
+  const idle = codexServer();
+  const { adapter } = codexOn(idle);
+  assert.equal(await adapter.open(), null);
+  assert.equal(await adapter.interrupt(), false);
+  assert.equal(idle.methods().includes('turn/interrupt'), false);
+  const acpIdle = acpServer({ session: { configOptions: modelOption(ASKED) } });
+  const acp = acpOn(acpIdle);
+  assert.equal(await acp.adapter.open(), null);
+  assert.equal(await acp.adapter.interrupt(), false);
+  assert.equal(acpIdle.methods().includes('session/cancel'), false);
+});
+
+test('an OpenCode turn is stopped with ACP’s own cancel, and ends as cancelled', async () => {
+  /** @type {any} */
+  let pending = null;
+  const server = standIn((m, send) => {
+    const reply = (/** @type {any} */ body) => send({ jsonrpc: '2.0', id: m.id, ...body });
+    if (m.method === 'initialize') reply({ result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
+    else if (m.method === 'session/new') reply({ result: { sessionId: 's-1', configOptions: modelOption(ASKED) } });
+    else if (m.method === 'session/prompt') pending = m;
+    // The agent answers the prompt it was running, as the protocol says.
+    else if (m.method === 'session/cancel' && pending) send({ jsonrpc: '2.0', id: pending.id, result: { stopReason: 'cancelled' } });
+  });
+  const { adapter } = acpOn(server);
+  assert.equal(await adapter.open(), null);
+  const turn = adapter.turn('A long job.');
+  await until(() => pending !== null, 'the prompt reaching the agent');
+  assert.equal(await adapter.interrupt(), true);
+  assert.equal((await turn).reason, 'cancelled');
+  const cancel = server.seen.find((m) => m.method === 'session/cancel');
+  assert.deepEqual(cancel.params, { sessionId: 's-1' });
+  assert.equal('id' in cancel, false, 'session/cancel is a notification: sent with an id, an agent answers it as a request it does not know');
+  // And once it has ended there is nothing to cancel.
+  assert.equal(await adapter.interrupt(), false);
+});
+
+test('on a box from before messages the runner asks once and is the pane’s line reader, as it was', async (t) => {
+  /** @type {string[]} */
+  const asked = [];
+  const { socket, home } = await sessionSocket(t, (kind) => ({ ok: true, kind, value: JSON.stringify({ tokens: { refresh_token: 'r' } }) }), (query) => {
+    asked.push(query.toString());
+    return null;
+  });
+  const server = codexServer({ turn: (send) => completed(send, { status: 'completed', error: null }) });
+  await run({ engine: 'codex', model: 'gpt-5.1-codex', mode: 'safe', prompt: '' }, { socket, home, env: {}, out: () => {}, stdin: typed(['first', 'second']), spawnEngine: () => server.child });
+  assert.deepEqual(asked, ['hello=1'], 'a box that has no such route was asked again');
+  assert.deepEqual(server.seen.filter((m) => m.method === 'turn/start').map((m) => m.params.input[0].text), ['first', 'second']);
+});
+
+// BOTH HALVES TOGETHER: the box's real socket and its real queue
+// (src/core/hook-socket.js, src/core/messages.js), and the real runner, with
+// only the engine a stand-in. Each half is held alone above and in
+// test/hook-socket.test.js; this is that they agree, on the path a message
+// for a Codex session takes from `send` to a turn.
+test('a message sent to a Codex session reaches its engine whole through the box’s own socket, and one sent with an interrupt stops its turn first', async (t) => {
+  const { HookSocketServer } = await import('../src/core/hook-socket.js');
+  const { Messages } = await import('../src/core/messages.js');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'engine-send-'));
+  /** What the session's hooks last said, as the session manager keeps it. */
+  const seen = { phase: /** @type {string|null} */ (null), submitAt: /** @type {number|null} */ (null) };
+  /** @type {string[]} */
+  const paneKeys = [];
+  const queue = new Messages({
+    // The pane, which nothing may be typed into once the runner collects.
+    pane: { screen: () => '> ', styled: () => '> ', type: async (_n, text) => { paneKeys.push(text); return true; }, key: (_n, k) => void paneKeys.push(k) },
+    look: () => ({ running: true, engine: 'codex', phase: seen.phase, submitAt: seen.submitAt, starting: false, choosing: false }),
+    timers: false,
+  });
+  const box = new HookSocketServer({
+    dir,
+    onSessionStart: () => ({ ok: true, message: 'recorded' }),
+    engineCredential: (_name, kind) => ({ ok: true, kind, value: JSON.stringify({ tokens: { refresh_token: 'r' } }) }),
+    onSessionEvent: (e) => {
+      if (e.event === 'UserPromptSubmit') [seen.phase, seen.submitAt] = ['working', e.at];
+      if (e.event === 'TurnEnded') seen.phase = 'ready';
+      return { ok: true };
+    },
+    logger: { info() {}, warn() {} },
+  });
+  box.messages = queue;
+  const socket = await box.open('codex-1');
+  t.after(async () => {
+    queue.close();
+    await box.closeAll();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  let begun = 0;
+  // The second turn is a long one: it runs until it is stopped.
+  const engine = codexServer({ turn: (send) => { if (++begun !== 2) completed(send, { status: 'completed', error: null }); } });
+  const turns = () => engine.seen.filter((m) => m.method === 'turn/start').map((m) => m.params.input[0].text);
+  const stdin = new PassThrough();
+  // Closed whatever happens: a runner left at its prompt by a failed
+  // assertion goes on asking, and the file would not end.
+  t.after(() => void stdin.end());
+  const running = run({ engine: 'codex', model: 'gpt-5.1-codex', mode: 'safe', prompt: '' }, { socket, home: path.join(dir, 'home'), cwd: '/work', env: {}, out: () => {}, stdin, spawnEngine: () => engine.child, collectMs: 100, interruptMs: 3_000 });
+
+  // AT ITS PROMPT: forty lines, which its pane would have read as forty
+  // messages. Handed over, and the sender is told the session took it.
+  await until(() => queue.collectors.has('codex-1'), 'the runner asking the box for a message');
+  assert.equal(queue.canInterrupt('codex-1', 'codex'), true, 'the runner said hello and the box does not know it can be stopped');
+  const forty = Array.from({ length: 40 }, (_, i) => `line ${i + 1}; "quoted" --flag`).join('\n');
+  const first = await queue.send({ name: 'codex-1', text: forty, by: 'fleet:e@example.com', id: 'both-0001' });
+  assert.deepEqual([first.ok, first.sent], [true, 'delivered'], first.message);
+  await until(() => turns().length === 1, 'the first turn');
+  assert.equal(turns()[0], forty);
+
+  // MID-TURN, a long job, and a correction with an interrupt: the engine is
+  // told to stop, and the correction is its next turn.
+  await until(() => queue.collectors.has('codex-1'), 'back at its prompt');
+  assert.equal((await queue.send({ name: 'codex-1', text: 'Refactor all of it.', by: 'fleet:e@example.com', id: 'both-0002' })).sent, 'delivered');
+  await until(() => turns().length === 2 && queue.interruptible.has('codex-1'), 'the long turn, asking whether to stop');
+  const urgent = await queue.send({ name: 'codex-1', text: 'Only the parser.', by: 'fleet:e@example.com', id: 'both-0003', interrupt: true });
+  assert.deepEqual([urgent.sent, urgent.interrupted], ['delivered', true], urgent.message);
+  await until(() => turns().length === 3, 'the correction as a turn');
+  assert.deepEqual(turns(), [forty, 'Refactor all of it.', 'Only the parser.']);
+  assert.equal(engine.methods().filter((m) => m === 'turn/interrupt').length, 1);
+
+  stdin.end();
+  assert.equal(await running, 0);
+  // Nothing was typed into the pane, and each message's fate is on record
+  // with who sent it and no words.
+  assert.deepEqual(paneKeys, []);
+  assert.deepEqual(queue.events().map((e) => [e.key, e.by, e.interrupted ?? null]), [
+    ['both-0001:delivered', 'fleet:e@example.com', false],
+    ['both-0002:delivered', 'fleet:e@example.com', false],
+    ['both-0003:queued', 'fleet:e@example.com', null],
+    ['both-0003:delivered', 'fleet:e@example.com', true],
+  ]);
+  assert.ok(!JSON.stringify(queue.events()).includes('parser'));
 });

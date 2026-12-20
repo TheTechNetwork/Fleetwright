@@ -1653,6 +1653,171 @@ test('a box that enforces for signers refuses unsigned work for people with keys
   assert.equal(/** @type {any} */ (await box.sidecar.health()).signatures.enforcing, 'signers');
 });
 
+// A MESSAGE FOR A RUNNING SESSION (`send`, protocol 34), at the box. The
+// coordinator refuses first whose session it is not (test/send-coordinator
+// .test.js); these are what the BOX does when the coordinator is the party
+// that is wrong, on its own record of the session and its own list of keys.
+/**
+ * signingFleet, over a hub that holds five sessions and answers `/send`.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {{ requireSigned?: boolean|'signers'|'all', answers?: (line: string) => any }} [how]
+ */
+async function sendingFleet(t, { requireSigned = false, answers } = {}) {
+  const sessions = [
+    { name: 'elis', status: 'running', createdBy: `fleet:${ELI}`, queuedMessages: 2 },
+    { name: 'danas', status: 'running', createdBy: `fleet:${DANA}` },
+    // Started on the machine itself: nobody the fleet knows.
+    { name: 'local', status: 'running', createdBy: 'cli' },
+    // Two as the member Debbie: one Eli started, one Dana did.
+    { name: 'debbie-for-eli', status: 'running', createdBy: 'fleet:debbie@members.invalid', member: 'debbie', startedBy: `fleet:${ELI}` },
+    { name: 'debbie-for-dana', status: 'running', createdBy: 'fleet:debbie@members.invalid', member: 'debbie', startedBy: `fleet:${DANA}` },
+  ];
+  const hub = await startStubHub({ host: 'ops-box', sessions, onCommand: answers ?? (() => ({ ok: true, text: 'Typed into it at its prompt, and it took it.', sent: 'delivered', position: 0, queuedMessages: 0 })) });
+  t.after(() => hub.close());
+  const fleet = await signingFleet(t, { requireSigned, hub: /** @type {any} */ ({ baseUrl: hub.baseUrl, token: null }) });
+  // The coordinator is told what the box holds, so it can place a send.
+  await fleet.core.onHostMessage('ops-box', { v: PROTOCOL_VERSION, kind: 'health', hostId: 'ops-box', health: { hostId: 'ops-box', protocol: PROTOCOL_VERSION, labels: [], maxSessions: 9, running: 5, free: 4, resumable: [], sessions, loadavg: [0, 0, 0], loggedIn: true, claudeAccounts: 1, hub: { reachable: true }, sandboxed: true } });
+  let n = 0;
+  /**
+   * A frame as it would reach the box, from whoever the coordinator says.
+   * Sent STRAIGHT to the box: the coordinator's own refusal is not what is
+   * being tested, and a coordinator that did not refuse is the case.
+   *
+   * @param {string} name @param {{ actor?: string|null, text?: string, interrupt?: 'yes', signed?: boolean, signedParams?: any, delegation?: any }} [o]
+   */
+  const toBox = async (name, { actor = ELI, text = 'Rebase onto main first.', interrupt, signed = false, signedParams, delegation } = {}) => {
+    const id = `send-box-${String(++n).padStart(4, '0')}`;
+    const params = { name, text, ...(interrupt ? { interrupt } : {}) };
+    const issuedAt = Date.now();
+    const sig = signed ? await sign(fleet.iphone.privateJwk, intentSigningInput({ actor: String(actor), id, issuedAt, params: signedParams ?? params, verb: 'send' }, 'ops-box')) : null;
+    const reply = await fleet.box.sidecar.handle({ v: PROTOCOL_VERSION, kind: 'intent', id, verb: 'send', params, ...(actor ? { actor } : {}), issuedAt, ...(sig ? { sig, kid: fleet.kid } : {}), ...(delegation ? { delegation } : {}) });
+    return { id, reply: /** @type {any} */ (reply) };
+  };
+  return { ...fleet, hub, toBox };
+}
+
+test('a box types a message only into a session its own record says is the sender’s, whatever its mode and whatever the coordinator sent', async (t) => {
+  const { hub, toBox, box } = await sendingFleet(t);
+  const WORDS = 'Rebase onto main first.\nThen `--force`; "quote" $(reboot) /stop elis\n/send danas';
+
+  // HIS OWN, on a box that takes unsigned work: typed, as a plain start is
+  // taken (a box with no key, a temporary machine from a hypervisor).
+  const own = await toBox('elis', { text: WORDS, interrupt: 'yes' });
+  assert.equal(own.reply.ok, true, own.reply.text);
+  // THE LINE IS A NAME AND A FLAG. Nothing of the words is on it, however
+  // they are laid out; they travel beside it, with the send's own id.
+  assert.deepEqual(hub.commands, ['/send elis --interrupt']);
+  assert.equal(hub.bodies[0].message, WORDS);
+  assert.equal(hub.bodies[0].messageId, own.id);
+  assert.equal(hub.bodies[0].actor, `fleet:${ELI}`, 'the hub is told who sent it, to write beside the message in its events');
+
+  // A member's session he started; and one Dana started, which the minter's
+  // list lets him start as and so type into. With no list, only his own.
+  assert.equal((await toBox('debbie-for-eli')).reply.ok, true);
+  const noList = await toBox('debbie-for-dana');
+  assert.equal(noList.reply.error?.code, 'not_yours');
+  // The list is the minter's, held by the box's key list; what is asked of
+  // it here is only that the box reads IT and nothing the intent says.
+  Object.defineProperty(box.sidecar.intentKeys, 'currentMembers', { configurable: true, get: () => new Map([['debbie', { kind: 'agent', email: null, may: [ELI] }]]) });
+  assert.equal((await toBox('debbie-for-dana')).reply.ok, true);
+  assert.equal((await toBox('debbie-for-dana', { actor: 'kim@example.com' })).reply.error?.code, 'not_yours', 'somebody the list does not name typed into a member’s session');
+
+  // SOMEBODY ELSE'S, and one started on the machine itself: refused here, in
+  // the box's words, with nothing sent to the hub.
+  const before = hub.commands.length;
+  const hers = await toBox('danas');
+  assert.equal(hers.reply.error?.code, 'not_yours');
+  assert.equal(hers.reply.text, 'ops-box’s own record says "danas" was started by somebody else, so it does not type eli@example.com’s words into it. Nothing was sent.');
+  const local = await toBox('local');
+  assert.equal(local.reply.error?.code, 'not_yours');
+  assert.match(local.reply.text, /was started on this machine itself, by nobody the fleet knows/);
+  // Nobody named (the break-glass token, a coordinator that left it out).
+  assert.equal((await toBox('elis', { actor: null })).reply.error?.code, 'not_yours');
+  // An address differing only in case is the same person; a longer one is not.
+  assert.equal((await toBox('elis', { actor: 'Eli@Example.com' })).reply.ok, true);
+  assert.equal((await toBox('elis', { actor: `x${ELI}` })).reply.error?.code, 'not_yours');
+  assert.equal(hub.commands.length, before + 1, 'a refused message reached the hub');
+
+  // A name the hub has no session for is the hub's to answer, in its words.
+  assert.equal((await toBox('nobody-here')).reply.ok, true);
+
+  // A HUB THAT CANNOT SAY WHOSE IT IS: cannot tell, and that refuses.
+  await hub.close();
+  const blind = await toBox('elis');
+  assert.equal(blind.reply.error?.code, 'owner_unchecked');
+  assert.equal(blind.reply.text, 'ops-box could not read from its own session manager whose session elis is, so it cannot tell whether it is yours to type into. Nothing was sent. Try again in a moment.');
+});
+
+test('what a box says became of a message is the hub’s answer, each field in its own shape and nothing else of it', async (t) => {
+  /** @type {any} */
+  let answer = null;
+  const { toBox, core, hub, box } = await sendingFleet(t, { answers: () => answer });
+  answer = { ok: true, text: '"elis" is asking a question, so nothing was typed.', sent: 'queued', position: 2, queuedMessages: 2, why: 'asking', interrupted: false, words: 'never carried', message: 'never carried' };
+  const queued = (await toBox('elis')).reply;
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(queued).filter(([k]) => !['v', 'kind', 'id', 'ok', 'text'].includes(k))),
+    { sent: 'queued', position: 2, queuedMessages: 2, interrupted: false, why: 'asking' },
+  );
+  // Junk in any field is that field left out, never passed on.
+  answer = { ok: true, text: 'x', sent: 'exploded', position: -1, queuedMessages: 9_999, why: 'because', interrupted: 'yes' };
+  const junk = (await toBox('elis')).reply;
+  for (const k of ['sent', 'position', 'queuedMessages', 'why', 'interrupted']) assert.ok(!(k in junk), `${k} was carried as ${JSON.stringify(junk[k])}`);
+  // A refusal of the hub's keeps its code, so a phone can say it in its own words.
+  answer = { ok: false, code: 'queue_full', text: '"elis" already has 8 messages waiting to be typed, and holds no more than that.' };
+  const full = (await toBox('elis')).reply;
+  assert.equal(full.ok, false);
+  assert.equal(full.error?.code, 'queue_full');
+  assert.match(full.text, /already has 8 messages waiting/);
+  // WHAT THE FLEET IS TOLD OF EACH SESSION: how many wait, and whether an
+  // interrupt would stop it, each only in its own shape. A hub that did not
+  // say is not turned into a no.
+  hub.sessions[0].interruptible = true;
+  hub.sessions[1].interruptible = 'yes';
+  const told = /** @type {any} */ (await box.sidecar.health()).sessions;
+  assert.deepEqual(told.filter((/** @type {any} */ r) => ['elis', 'danas', 'local'].includes(r.name)).map((/** @type {any} */ r) => [r.name, r.queuedMessages, r.interruptible]), [['elis', 2, true], ['danas', null, undefined], ['local', null, undefined]]);
+
+  // And all of it is a reply the coordinator takes as it stands.
+  answer = { ok: true, text: 'Typed.', sent: 'typed', position: 0, queuedMessages: 1, interrupted: true };
+  const through = await core.dispatch({ verb: 'send', params: { name: 'elis', text: 'hello' }, id: 'send-through-0001', actor: ELI, requester: { email: ELI, admin: true }, preferHost: 'ops-box' });
+  assert.deepEqual([through.ok, through.sent, through.position, through.queuedMessages, through.interrupted], [true, 'typed', 0, 1, true], through.text);
+});
+
+test('a box that takes only signed work types a message its person signed, or one sent under a grant for sending, and no other', async (t) => {
+  const { core, box, hub, toBox, delegate } = await sendingFleet(t, { requireSigned: 'all' });
+  assert.equal(await box.sidecar.intentKeys?.refresh(), true, box.sidecar.intentKeys?.problem ?? '');
+
+  // UNSIGNED, to a box that enforces: refused in the box's own words.
+  const unsigned = (await toBox('elis')).reply;
+  assert.equal(unsigned.error?.code, 'signature_required');
+  assert.match(unsigned.text, /ops-box takes only requests a person signed, and this send from eli@example\.com was not signed/);
+  // SIGNED on his phone, for these words and this box: typed.
+  assert.equal((await toBox('elis', { signed: true })).reply.ok, true);
+  // Signed over other words (a coordinator that changed the message): refused.
+  const changed = (await toBox('elis', { signed: true, signedParams: { name: 'elis', text: 'something milder' } })).reply;
+  assert.equal(changed.error?.code, 'signature_required');
+  assert.match(changed.text, /signature on this send does not hold/);
+  // Signed, and still not his session: the signature says who, the record says whose.
+  assert.equal((await toBox('danas', { signed: true })).reply.error?.code, 'not_yours');
+  assert.deepEqual(hub.commands, ['/send elis']);
+
+  // AN MCP CLIENT'S OWN GRANT. The one a phone keeps for an MCP client (its
+  // session verbs) does not name `send`, so it does not cover one; the grant
+  // behind the app's own switch does, and only on Eli's own sessions.
+  const standing = await delegate({ verbs: SESSION_VERBS.filter((v) => v !== 'send'), hosts: ['*'], match: {} });
+  const under = (await toBox('elis', { delegation: standing })).reply;
+  assert.equal(under.error?.code, 'signature_required');
+  assert.match(under.text, /what eli@example\.com delegated does not cover this send here, now/);
+  const sending = await delegate({ verbs: ['send'], hosts: ['*'], match: {} });
+  assert.equal((await toBox('elis', { delegation: sending })).reply.ok, true);
+  assert.equal((await toBox('danas', { delegation: sending })).reply.error?.code, 'not_yours');
+  // The coordinator carries that grant with a send of his, and no other verb's.
+  assert.equal(core.keepDelegation(ELI, sending).ok, true);
+  const carried = await core.dispatch({ verb: 'send', params: { name: 'elis', text: 'from an MCP client' }, id: 'send-mcp-0001', actor: ELI, requester: { email: ELI, admin: true }, preferHost: 'ops-box' });
+  assert.equal(carried.ok, true, carried.text);
+  assert.equal(hub.bodies.at(-1).message, 'from an MCP client');
+});
+
 // THE SWITCH IS READ, NOT GUESSED: a box's operator sets it in an env file,
 // and a value the sidecar does not know is a typo in a setting that exists to
 // refuse things, so it stops the start rather than reading as off.

@@ -43,6 +43,13 @@ and nowhere else, including here.
 notification, not 180. A phone that cries wolf gets its notifications turned
 off, which costs you the one that mattered.
 
+A message sent to a session (`send`, protocol 34) notifies in one case: it
+was dropped. `session.message-dropped` goes to the phone of the person who
+sent it, with why: the session was stopped, it ended, its machine restarted,
+the message waited a day, or the session left its prompt as the words went
+in. A message that was typed or is waiting notifies nobody; those are in the
+session's events. The notification names the session and never the words.
+
 ### The two buttons on an `awaiting-input`
 
 A session asking one of the three questions `src/fleet/host/prompt.js`
