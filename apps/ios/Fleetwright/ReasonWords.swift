@@ -152,6 +152,7 @@ enum ReasonWords {
         "runner.started": "Runner started",
         "runner.token": "Runner token",
         "runner.token-refused": "Runner token refused",
+        "session.checkpoint-failed": "Checkpoints not pushed",
         "session.egress-blocked": "Site blocked",
         "session.engine": "Moved to another engine",
         "session.spawned": "Started by a session",

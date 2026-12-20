@@ -124,6 +124,15 @@ test('every branch in the phones’ table is taken or refused as the fleet and e
   assert.deepEqual([...kinds].sort((a, b) => String(a).localeCompare(String(b))), ['name-one', 'not-a-name', null], 'the table does not hold all three answers');
 });
 
+test('the activity feed has a word for a session whose checkpoints stopped, on both phones', () => {
+  // The fleet tells its person once and records it. Without a label the
+  // feed's row shows the kind itself, `session.checkpoint-failed`, which is
+  // the fallback for an event a phone has never met and not a title. Both
+  // tables, because test/reasons-in-apps.test.js holds them equal.
+  assert.match(ios('ReasonWords.swift'), /"session\.checkpoint-failed": "Checkpoints not pushed",/);
+  assert.match(android('ReasonWords.kt'), /"session\.checkpoint-failed" to "Checkpoints not pushed",/);
+});
+
 test('both phones offer the same intervals, inside the fleet’s limits, from protocol 35', () => {
   /** The numbers in the list after `marker`, Swift's `[…]` or Kotlin's `listOf(…)`. */
   const numbers = (/** @type {string} */ src, /** @type {string} */ marker) => {

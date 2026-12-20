@@ -160,6 +160,7 @@ object ReasonWords {
         "runner.started" to "Runner started",
         "runner.token" to "Runner token",
         "runner.token-refused" to "Runner token refused",
+        "session.checkpoint-failed" to "Checkpoints not pushed",
         "session.egress-blocked" to "Site blocked",
         "session.engine" to "Moved to another engine",
         "session.spawned" to "Started by a session",
