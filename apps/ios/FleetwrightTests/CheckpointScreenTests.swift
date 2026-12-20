@@ -12,7 +12,12 @@ import XCTest
 /// rules and the words against the table both phones share. It draws
 /// nothing, so it cannot say that the switch says what it is to VoiceOver,
 /// that it and the Branch row are 44pt or more, or that the sentences a
-/// choice brings are on the screen. These host the real section in a form
+/// choice brings are on the screen.
+///
+/// WHAT IT FOUND THE FIRST TIME IT RAN, in CI: the Branch field was 22pt
+/// tall at the default text. The row was 44, and a row does not pass a tap
+/// on to its field, so the thing to hit was half the size this repository
+/// asks for. Fixed with it (Checkpoints.swift), not by measuring the row. These host the real section in a form
 /// in a window of this app (EgressScreensTests' `Screen`) and read what
 /// VoiceOver reads and what a finger gets. Android proves the same with
 /// Robolectric (CheckpointScreenTest).
@@ -63,8 +68,14 @@ final class CheckpointScreenTests: XCTestCase {
                 let toggle = try XCTUnwrap(screen.element { $0.label.contains(Checkpoints.publicToggle) },
                                            "\(on): no switch. On screen: \(screen.labels)")
                 XCTAssertGreaterThanOrEqual(toggle.frame.height, 44, "\(on): the switch is \(toggle.frame.height)pt tall")
-                let field = try XCTUnwrap(screen.element { $0.label.contains(Checkpoints.branchLabel) },
-                                          "\(on): nothing names the Branch field. On screen: \(screen.labels)")
+                // THE ONE THING NAMED BRANCH, so what is measured is what a
+                // person meets and not the taller of two: the row is the
+                // element VoiceOver types into, and a tap anywhere in it
+                // puts the cursor in the field. This found the field 22pt
+                // tall at the default text in a row that was 44.
+                let named = screen.elements.filter { $0.label.contains(Checkpoints.branchLabel) }
+                XCTAssertEqual(named.count, 1, "\(on): \(named.count) things are named Branch: \(named.map(\.label))")
+                let field = try XCTUnwrap(named.first, "\(on): nothing names the Branch field. On screen: \(screen.labels)")
                 XCTAssertGreaterThanOrEqual(field.frame.height, 44, "\(on): the Branch row is \(field.frame.height)pt tall")
                 XCTAssertNotNil(screen.element { $0.label.contains(Checkpoints.nameOne) }, "\(on): a missing branch is not said. On screen: \(screen.labels)")
                 XCTAssertNotNil(screen.element { $0.label.contains(Checkpoints.publicOff) }, "\(on): nothing says a public repository is refused. On screen: \(screen.labels)")
