@@ -260,10 +260,11 @@ test('a migration uses the installer the box already has', () => {
   // checkout to the service user so /update can pull, so root was executing a
   // script the service user could rewrite. Root now runs only what the
   // manifest's sha256 vouched for, unpacked where only root can reach.
-  assert.match(mig, /FLEETWRIGHT_PAYLOAD="\$BASE\/current" exec bash "\$WORK\/release\/install\/install\.sh" --upgrade/);
-  // Through run_installer, which runs exactly this on Linux and writes the
-  // run to root's log first on a Mac.
+  // Both through run_installer, which runs exactly this on Linux and writes
+  // the run to root's log first on a Mac. Never exec'd: that dropped the
+  // helper's EXIT trap and left $WORK in /tmp (migration-end-to-end checks).
   assert.match(mig, /FLEETWRIGHT_PAYLOAD="\$BASE\/current" bash "\$WORK\/release\/install\/install\.sh" "\$1"/);
+  assert.match(mig, /run_installer --upgrade/);
   assert.match(mig, /run_installer --repair/);
   assert.doesNotMatch(mig, /LOCAL_INSTALLER/, 'the checkout\u2019s installer must not run as root');
   assert.doesNotMatch(mig, /exec bash "\$BASE\/current\/install\/install\.sh"/, 'nor the one under a symlink the service user swaps');

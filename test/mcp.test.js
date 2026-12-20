@@ -1370,3 +1370,35 @@ test('fleet_send types a message only into a session that is the caller’s, and
   // And a message with no words is asked for, not sent.
   assert.equal((await call({ name: 'mine' })).text, 'fleet_send needs `text`, and none was given.');
 });
+
+test('a name on two boxes is said to be ambiguous, not somebody else’s, for stop, forget and send', async () => {
+  // Found end to end: the caller's own session, named the same on two boxes,
+  // was refused by fleet_stop, fleet_forget and fleet_send as one that
+  // "belongs to somebody who is probably still using it", with the host
+  // given. The fleet had answered `ambiguous_session`, which says nothing
+  // about whose it is.
+  const { McpServer } = await import('../src/mcp/server.js');
+  const AMBIGUOUS = '"twin" exists on alpha and beta. Refusing rather than picking one: a stop that lands on the wrong box is not recoverable by trying again. Rename one, or stop it from the box itself.';
+  /** @type {any[]} */
+  const asked = [];
+  const fetch = async (/** @type {any} */ url, /** @type {any} */ init) => {
+    if (String(url).endsWith('/api/me')) return { status: 200, json: async () => ({ ok: true, email: 'pat@example.com', admin: true }) };
+    const body = JSON.parse(String(init?.body || '{}'));
+    asked.push(body);
+    if (body.verb === 'status') return { status: 200, json: async () => ({ ok: false, error: { code: 'ambiguous_session' }, text: AMBIGUOUS }) };
+    return { status: 200, json: async () => ({ ok: true, text: 'done' }) };
+  };
+  const server = new McpServer({ coordinator: 'https://f.example', credential: 'fwk_a', write: () => {}, watchMs: 0, fetch: /** @type {any} */ (fetch) });
+  for (const [tool, extra, verbed] of /** @type {const} */ ([['fleet_stop', {}, 'stopped'], ['fleet_forget', {}, 'forgotten'], ['fleet_send', { text: 'carry on' }, 'sent']])) {
+    for (const host of [undefined, 'beta']) {
+      asked.length = 0;
+      const r = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: { name: 'twin', ...extra, ...(host ? { host } : {}) } } });
+      const text = String(r.result.content[0].text);
+      assert.equal(r.result.isError, true, `${tool} ${host}`);
+      assert.equal(text, `twin is the name of a session on more than one box, so whether it is yours could not be told, and nothing was ${verbed}. The fleet says: ${AMBIGUOUS}`);
+      assert.doesNotMatch(text, /somebody who is probably still using it|does not record it as yours/);
+      // Only the question went to the fleet, about the box the caller named.
+      assert.deepEqual(asked.map((b) => [b.verb, b.host]), [['status', host]], `${tool} ${host}`);
+    }
+  }
+});
