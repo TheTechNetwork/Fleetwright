@@ -175,6 +175,7 @@ echo '{"event":"result","status":"ok","run_id":"r9","script_path":"/root/.revers
  * @property {'isError'|number} unknownTool   what an unknown tool is answered with
  * @property {{ name: string, arguments: any }} slow  a call that takes long enough to cancel
  * @property {{ name: string, arguments: any }|null} task  a call answered with an MCP task, where one is
+ * @property {(ask: ReturnType<typeof stdio>['ask'], plain: any) => Promise<void>} [settle]  waits out what the plain call of the task began, where it began something the task call would meet
  * @property {string} [strictTool]  a tool that refuses an argument it does not declare, for the names below
  */
 
@@ -260,6 +261,23 @@ const SERVERS = [
           assert.equal(r.result.result.isError, undefined);
         },
       };
+    },
+    // ONE JOB AT A TIME, as before MCP tasks: the plain capture below starts
+    // a job and returns, and the capture as a task is refused while that job
+    // runs. The stand-in's first job ends at once, but "at once" is a process
+    // starting and writing, which a loaded runner can stretch past the next
+    // call. So the plain job is waited out, through the server's own status,
+    // which says Finished exactly when start stops counting the job.
+    settle: async (ask, plain) => {
+      const job = /Started (job-[0-9a-f-]{36})/.exec(plain.result.content[0].text)?.[1];
+      assert.ok(job, JSON.stringify(plain).slice(0, 300));
+      /** @type {any} */
+      let r = null;
+      for (let i = 0; i < 100 && !/\nFinished\./.test(r?.result?.content?.[0]?.text ?? ''); i++) {
+        if (r) await new Promise((resolve) => setTimeout(resolve, 100));
+        r = await ask('tools/call', { name: 'reverse_api_status', arguments: { job }, _meta: meta() });
+      }
+      assert.match(r.result.content[0].text, /\nFinished\./, JSON.stringify(r).slice(0, 300));
     },
     unknownTool: -32602,
     slow: { name: 'reverse_api_runs', arguments: {} },
@@ -372,6 +390,7 @@ for (const s of SERVERS) {
       const { server, done } = await s.start(t);
       const plain = await server.ask('tools/call', { ...task, _meta: meta(false) });
       assert.equal(plain.result.resultType, 'complete', 'a handle for a request that did not declare MCP tasks');
+      await s.settle?.(server.ask, plain);
       const handle = await server.ask('tools/call', { ...task, _meta: meta(true) });
       assert.equal(handle.result.resultType, 'task', JSON.stringify(handle).slice(0, 300));
       assert.equal(handle.result.status, 'working');

@@ -46,6 +46,7 @@ case "${mode}" in
   error) echo '{"event":"result","status":"error","run_id":"r9","error":"the site answered 403 to every request","error_kind":"network"}' ;;
   die) echo 'Traceback: the browser could not be launched' >&2; exit 1 ;;
   hang) exec sleep 60 ;;
+  linger) echo '{"event":"result","status":"ok","run_id":"r9","script_path":"/root/.reverse-api/runs/scripts/r9/api_client.py"}'; exec sleep 60 ;;
 esac
 `);
   chmodSync(path.join(bin, 'reverse-api-engineer'), 0o755);
@@ -137,6 +138,25 @@ test('a second job is refused while one runs, and stop ends the one running', as
   // Started in the background, so it is asked a moment after the tool answers.
   for (let i = 0; i < 50 && s.asks().length < 2; i++) await new Promise((res) => setTimeout(res, 20));
   assert.equal(s.asks().at(-1), 'engineer r1 --prompt add pagination --json-stream --fresh');
+});
+
+test('a job that has written its result is over for every question, while its process winds down', async (t) => {
+  // status said Finished from the result line while start asked only whether
+  // the pid answered, so in that window a session told its job was done was
+  // refused the next one as "still running". One answer now.
+  const s = await server({ mode: 'linger' });
+  t.after(s.close);
+  const first = await s.tool('reverse_api_capture', { goal: 'prices' });
+  const job = /^Started (job-\S+):/.exec(first.content[0].text)?.[1];
+  assert.ok(job);
+  const done = await ended(s);
+  assert.match(done.content[0].text, /Finished\./);
+  const second = await s.tool('reverse_api_engineer', { run_id: 'r9', goal: 'add pagination' });
+  assert.ok(!second.isError, second.content[0].text);
+  assert.match(second.content[0].text, /^Started job-/);
+  // Both stand-ins sleep on after their result: end them rather than leave them.
+  await s.tool('reverse_api_stop');
+  await s.tool('reverse_api_stop', { job });
 });
 
 test('earlier runs are read through the CLI\'s own JSON', async (t) => {

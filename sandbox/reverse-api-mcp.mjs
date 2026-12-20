@@ -115,6 +115,27 @@ function save(job) {
   writeFileSync(path.join(jobsDir(), `${job.id}.json`), `${JSON.stringify(job, null, 2)}\n`, { mode: 0o600 });
 }
 
+/** What a job has written so far. @param {Job} job */
+function eventsOf(job) {
+  const file = path.join(jobsDir(), `${job.id}.ndjson`);
+  return existsSync(file) ? readEvents(readFileSync(file, 'utf8')) : [];
+}
+
+/**
+ * IS A JOB STILL GOING, decided once for all three that ask. A job that has
+ * written its result is over, whether or not its process has exited yet: the
+ * browsing and the model are done, and that is what the one-at-a-time rule
+ * guards. Before this, `status` and the MCP task said "Finished" from the
+ * result line while `start` asked only whether the pid answered, so in the
+ * moment between the CLI writing its result and exiting, a client told the
+ * job had finished was refused the next one as "still running".
+ *
+ * @param {Job} job @param {any[]} [events]
+ */
+function isRunning(job, events = eventsOf(job)) {
+  return !job.stopped && alive(job.pid) && !events.some((e) => e?.event === 'result');
+}
+
 /** The job the last `start` began, for call() to make its MCP task. @type {Job|null} */
 let started = null;
 
@@ -127,7 +148,7 @@ let started = null;
  */
 function start(kind, args, about) {
   started = null;
-  const running = jobs().find((j) => !j.stopped && alive(j.pid));
+  const running = jobs().find((j) => isRunning(j));
   if (running) {
     return fail(`${running.id} is still running (${running.kind}: ${running.goal}). Ask reverse_api_status for it, or reverse_api_stop to end it, before starting another: a second one repeats the browsing and the model's cost.`);
   }
@@ -182,9 +203,9 @@ function status(id) {
   const all = jobs();
   const job = id ? all.find((j) => j.id === id) : all[0];
   if (!job) return fail(id ? `There is no job ${id} in this session.` : 'No job has been started in this session.');
-  const events = readEvents(readFileSync(path.join(jobsDir(), `${job.id}.ndjson`), 'utf8'));
+  const events = eventsOf(job);
   const result = events.findLast((e) => e?.event === 'result');
-  const running = !job.stopped && alive(job.pid);
+  const running = isRunning(job, events);
   const steps = events.filter((e) => e?.event === 'tool_start').length;
   const lines = [`${job.id} (${job.kind}): ${job.goal}`];
   if (result) {
@@ -381,13 +402,13 @@ const TASK_POLL_MS = 10_000;
 function taskOf(id, { cancelled = false } = {}) {
   const job = jobs().find((j) => j.id === id);
   if (!job || Date.now() - Date.parse(job.started) > TASK_TTL_MS) return null;
-  const events = readEvents(readFileSync(path.join(jobsDir(), `${job.id}.ndjson`), 'utf8'));
+  const events = eventsOf(job);
   const result = events.findLast((e) => e?.event === 'result');
-  const running = !job.stopped && alive(job.pid);
+  const running = isRunning(job, events);
   const said = status(job.id).content[0].text;
   const base = { taskId: job.id, createdAt: job.started, lastUpdatedAt: new Date().toISOString(), ttlMs: TASK_TTL_MS, pollIntervalMs: TASK_POLL_MS };
   if (cancelled) return { ...base, status: 'cancelled', statusMessage: `Stopped following ${job.id}. The job is untouched: reverse_api_stop ends it.` };
-  if (running && !result) return { ...base, status: 'working', statusMessage: said.split('\n').slice(1).join(' ').slice(0, 300) };
+  if (running) return { ...base, status: 'working', statusMessage: said.split('\n').slice(1).join(' ').slice(0, 300) };
   return { ...base, status: 'completed', result: { content: [{ type: 'text', text: said }], ...(result?.status === 'ok' ? {} : { isError: true }) } };
 }
 
