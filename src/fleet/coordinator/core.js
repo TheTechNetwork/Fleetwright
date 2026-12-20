@@ -7502,15 +7502,18 @@ export class CoordinatorCore {
    * start's own session is listed by now: the coordinator files what its
    * reply says before the reply reaches anybody (dispatch, noteSessions).
    *
-   * And NOT AN ADMIN'S ROLE, which is the rule for reading and stopping:
-   * events end an MCP task by the same rule this applies (#onMcpTaskEvent),
-   * which has no credential to read a role off. An admin awaiting somebody
-   * else's session is answered by fleet_await's own loop, as before.
+   * And NOT AN ADMIN'S ROLE, which is the rule for reading and stopping,
+   * and opens every member's sessions besides: events end an MCP task by
+   * the same rule this applies (#onMcpTaskEvent), which has only the
+   * person's address and no credential to read a role off, so the members
+   * are worked out here from the address alone too. An admin awaiting a
+   * session only that role opens is answered by fleet_await's own loop, as
+   * before.
    *
    * @param {{ email?: string|null, admin?: boolean }} requester @param {string} session @param {string} hostId
    */
   #mayFollowFromNow(requester, session, hostId) {
-    const asker = { email: requester.email, members: this.#actsFor(requester) };
+    const asker = { email: requester.email, members: this.#actsFor({ email: requester.email }) };
     return this.registry.findSessions(session).some((c) => c.host?.hostId === hostId && mayActOn(c, asker));
   }
 
