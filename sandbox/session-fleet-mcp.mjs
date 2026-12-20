@@ -24,10 +24,12 @@
 // when it was asked for, with a MAC beside them under a key this server made
 // when it started, so a handle it did not make is an unknown one; and every
 // poll reads the box's own `list`, which the box limits to this session's
-// tree by the socket it arrives on. What it keeps is which handles were
-// cancelled, so a cancelled MCP task stays cancelled (SEP-2663). A restarted
-// server has a new key and knows none of its old handles, which a client is
-// told as it is told of any unknown one; the children are untouched.
+// tree by the socket it arrives on. What it keeps is how each MCP task
+// ended, the first time it was seen to: completed, cancelled, or past its
+// time, answered the same from then on (SEP-2663: an end is final). A
+// restarted server has a new key and knows none of its old handles, which a
+// client is told as it is told of any unknown one; the children are
+// untouched.
 //
 // Every answer is the box's or the fleet's own words, passed on as they came.
 //
@@ -150,8 +152,12 @@ function ask(op, params) {
 
 const pause = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
 
-/** How long a handle is good for: the longest a child in a tree is expected to work, and the hour after. */
-const TASK_TTL_MS = 2 * 3_600_000;
+/** How long an MCP task follows a child still working: the longest a child in a tree is expected to work, and the hour after. */
+const TASK_WORK_MS = 2 * 3_600_000;
+/** And how long after that what it ended with is kept, so a client back late still collects it. */
+const TASK_KEEP_MS = 3_600_000;
+/** The whole of it, from when the handle was made, as the spec's `ttlMs` says: past it a handle is unknown. */
+const TASK_TTL_MS = TASK_WORK_MS + TASK_KEEP_MS;
 /** How often the client is asked to poll: the pace fleet_session_wait asks at. */
 const TASK_POLL_MS = WAIT_EVERY_MS;
 
@@ -220,13 +226,47 @@ function readHandle(id) {
 }
 
 /**
- * The handles a client cancelled, and when, so `tasks/get` keeps saying
- * `cancelled` (SEP-2663): the child's own end, later, does not undo it.
- * Bounded by the handles' own lifetime, and by count.
- * @type {Map<string, number>}
+ * What each MCP task ended with, by its handle, the first time it was seen
+ * to end: the child no longer working, the child gone from the list, a
+ * cancel, or the two hours up. Answered as it was from then on (SEP-2663: a
+ * task in a terminal status stays in it, with its result).
+ *
+ * IT WAS WORKED OUT AGAIN ON EVERY POLL, from the list as it then was and
+ * after the two-hour check: a child back at its prompt and then given more
+ * work read `working` again, a completed result was rewritten two hours on
+ * to say the box never said it stopped working, and a cancel was let go of
+ * two hours after it was made and read as the child then was.
+ *
+ * Kept as long as the handle's `ttlMs`, past which a handle is unknown, as
+ * the spec lets it be; and bounded by count, oldest first. A handle whose
+ * end was let go of for the count is unknown too (`forgotThrough`), never
+ * worked out again into a different answer.
+ *
+ * @type {Map<string, { at: number, task: Record<string, unknown> }>}
  */
-const cancelled = new Map();
-const CANCELLED_KEPT = 4096;
+const ended = new Map();
+const ENDED_KEPT = 4096;
+/** The newest handle, by when it was made, whose end was let go of for the count. */
+let forgotThrough = -Infinity;
+
+/**
+ * Keep what an MCP task ended with, and answer it.
+ *
+ * @template {Record<string, unknown>} T
+ * @param {string} taskId @param {{ at: number }} facts @param {T} task
+ * @returns {T}
+ */
+function settle(taskId, facts, task) {
+  const now = Date.now();
+  for (const [id, e] of ended) if (now - e.at > TASK_TTL_MS) ended.delete(id);
+  ended.set(taskId, { at: facts.at, task });
+  while (ended.size > ENDED_KEPT) {
+    const [id, e] = /** @type {[string, { at: number }]} */ (ended.entries().next().value);
+    forgotThrough = Math.max(forgotThrough, e.at);
+    ended.delete(id);
+  }
+  return task;
+}
 
 /**
  * An MCP task as the spec writes it, for a child, from the box's list.
@@ -271,28 +311,35 @@ function endedUnknown(taskId, facts, text) {
 
 /**
  * An MCP task as `tasks/get` answers it, or null for a handle this server
- * did not make (sandbox/mcp-wire.mjs NO_SUCH_TASK). Cancelled stays
- * cancelled; past its time, or with its child gone from the list, it ends,
- * saying so; otherwise it is what the box's list says.
+ * did not make (sandbox/mcp-wire.mjs NO_SUCH_TASK), or one past its time.
+ * Once it has ended, what it ended with (`ended`); until then, what the
+ * box's list says, and the child's own end is believed over the two hours
+ * being up: only a child still working is followed for two hours.
  *
  * @param {string} taskId
  */
 async function lookUp(taskId) {
   const facts = readHandle(taskId);
   if (!facts) return null;
+  const age = Date.now() - facts.at;
+  if (age > TASK_TTL_MS) return null;
+  const was = ended.get(taskId);
+  if (was) return was.task;
+  if (facts.at <= forgotThrough) return null;
   const at = `${facts.name} on ${facts.hostId}`;
-  if (cancelled.has(taskId)) {
-    const { result: _none, ...task } = endedUnknown(taskId, facts, '');
-    return { ...task, status: /** @type {const} */ ('cancelled'), statusMessage: `Stopped following ${facts.name}. It is untouched: fleet_session_stop ends it.` };
-  }
-  if (Date.now() - facts.at > TASK_TTL_MS) {
-    return endedUnknown(taskId, facts, `This MCP task stopped following ${at} after two hours, without the box saying it stopped working. fleet_session_list says how it is now.`);
-  }
+  const over = age > TASK_WORK_MS;
   const r = await ask('list', {});
-  if (!r.ok) throw new McpError(CODES.internal, r.text);
+  /** @param {string} why */
+  const late = (why) => settle(taskId, facts, endedUnknown(taskId, facts, `This MCP task stopped following ${at} after two hours, ${why}. fleet_session_list says how it is now.`));
+  if (!r.ok) {
+    if (over) return late('and the box could not be asked how it is');
+    throw new McpError(CODES.internal, r.text);
+  }
   const child = /** @type {{ name: string, hostId: string, state: string }|undefined} */ ((r.sessions ?? []).find((s) => s.name === facts.name && /** @type {any} */ (s).hostId === facts.hostId));
-  if (!child) return endedUnknown(taskId, facts, `${at} is no longer in this tree’s list, so the fleet cannot tell how it ended. fleet_session_list says what the tree holds now.`);
-  return taskOf(taskId, facts, child, r.text);
+  if (!child) return settle(taskId, facts, endedUnknown(taskId, facts, `${at} is no longer in this tree’s list, so the fleet cannot tell how it ended. fleet_session_list says what the tree holds now.`));
+  const task = taskOf(taskId, facts, child, r.text);
+  if (task.status !== 'working') return settle(taskId, facts, task);
+  return over ? late('while the box still listed it as working') : task;
 }
 
 /**
@@ -400,14 +447,10 @@ const wire = serveMcp({
     // cancelled, unless it had already ended, which a cancel does not undo.
     cancel: async (taskId) => {
       const found = await lookUp(taskId);
-      if (!found) return null;
-      if (found.status === 'working') {
-        const now = Date.now();
-        for (const [id, when] of cancelled) if (now - when > TASK_TTL_MS) cancelled.delete(id);
-        cancelled.set(taskId, now);
-        while (cancelled.size > CANCELLED_KEPT) cancelled.delete(/** @type {string} */ (cancelled.keys().next().value));
-      }
-      return found;
+      if (!found || found.status !== 'working') return found;
+      const facts = /** @type {{ name: string, hostId: string, at: number }} */ (readHandle(taskId));
+      const { result: _none, ...task } = endedUnknown(taskId, facts, '');
+      return settle(taskId, facts, { ...task, status: /** @type {const} */ ('cancelled'), statusMessage: `Stopped following ${facts.name}. It is untouched: fleet_session_stop ends it.` });
     },
   },
   unknownMethod: (method) => `${method} is not something this server does.`,

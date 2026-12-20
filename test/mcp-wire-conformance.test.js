@@ -42,12 +42,13 @@ const meta = (tasks = false) => ({
 /**
  * A server, started as a client starts it, and a way to talk to it: `ask`
  * for a request and its reply, `send` for anything, `lines` for every line
- * it wrote.
+ * it wrote. `node`, Node's own options before the file, for a clock a test
+ * moves (test/helpers/clock-file.mjs).
  *
- * @param {string} file @param {Record<string, string>} env
+ * @param {string} file @param {Record<string, string>} env @param {string[]} [node]
  */
-function stdio(file, env) {
-  const child = spawn(process.execPath, [file], { env: { PATH: process.env.PATH, ...env }, stdio: ['pipe', 'pipe', 'ignore'] });
+function stdio(file, env, node = []) {
+  const child = spawn(process.execPath, [...node, file], { env: { PATH: process.env.PATH, ...env }, stdio: ['pipe', 'pipe', 'ignore'] });
   /** @type {any[]} */
   const lines = [];
   /** @type {Array<{ match: (m: any) => boolean, resolve: (m: any) => void }>} */
@@ -331,6 +332,50 @@ test('a session’s tool: an MCP task whose child has left the list ends, saying
   const gone = await server.ask('tasks/get', { taskId: made.result.taskId, _meta: meta(true) });
   assert.equal(gone.result?.status, 'completed', JSON.stringify(gone).slice(0, 300));
   assert.match(gone.result.result.content[0].text, /^kid-2 on box-c is no longer in this tree’s list, so the fleet cannot tell how it ended\./);
+});
+
+test('a session’s tool: an MCP task that has ended says the same from then on, and a cancel stays, until its time is up', async (t) => {
+  // Every poll read the box's list afresh, and the two-hour check came
+  // before it: a child that was back at its prompt, then given more work,
+  // read `working` again, and two hours on a completed result was rewritten
+  // to say the box never said it stopped working, which it had. And a
+  // cancel was forgotten two hours after it was made, or past 4096 others,
+  // and the handle read as the child then was. The first end seen is the
+  // answer from then on (SEP-2663: a terminal status is final), and a
+  // handle past its `ttlMs` is unknown, as the spec lets it be, never
+  // another answer. The clock is moved at the process boundary.
+  const { sock, child } = await sessionSocket(t);
+  const dir = mkdtempSync(path.join(tmpdir(), 'mcp-clock-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const clock = path.join(dir, 'ahead');
+  writeFileSync(clock, '0');
+  const server = stdio(path.join(root, 'sandbox/session-fleet-mcp.mjs'), { AGENT_SESSION_HOOK_SOCKET: sock, FLEETWRIGHT_TEST_CLOCK_FILE: clock }, ['--import', path.join(root, 'test/helpers/clock-file.mjs')]);
+  t.after(() => server.close());
+  const start = async () => (await server.ask('tools/call', { name: 'fleet_session_start', arguments: { task: 'write the docs' }, _meta: meta(true) })).result;
+  const get = async (/** @type {string} */ taskId) => (await server.ask('tasks/get', { taskId, _meta: meta(true) })).result;
+  const done = await start();
+  const followed = await start();
+  assert.deepEqual([done.resultType, followed.resultType], ['task', 'task']);
+  await server.ask('tasks/cancel', { taskId: followed.taskId, _meta: meta(true) });
+  child.state = 'ready';
+  const first = await get(done.taskId);
+  assert.equal(first.status, 'completed', JSON.stringify(first).slice(0, 300));
+  assert.match(first.result.content[0].text, /^kid-2 on box-c is back at its prompt after working\./);
+  // Given more work: still the answer it was.
+  child.state = 'running';
+  assert.deepEqual(await get(done.taskId), first);
+  // Two hours and a minute on, past the two hours a working child is followed.
+  writeFileSync(clock, String(2 * 3_600_000 + 60_000));
+  child.state = 'ready';
+  assert.deepEqual(await get(done.taskId), first);
+  // A later cancel, which is when cancels were let go of, and the first is still cancelled.
+  await server.ask('tasks/cancel', { taskId: (await start()).taskId, _meta: meta(true) });
+  const still = await get(followed.taskId);
+  assert.equal(still.status, 'cancelled', JSON.stringify(still).slice(0, 300));
+  // Past its ttlMs it is unknown, never a different end.
+  writeFileSync(clock, String(first.ttlMs + 60_000));
+  const gone = await server.ask('tasks/get', { taskId: done.taskId, _meta: meta(true) });
+  assert.equal(gone.error?.code, -32602, JSON.stringify(gone).slice(0, 300));
 });
 
 for (const s of SERVERS) {

@@ -67,6 +67,21 @@
 // the question of whoever started a session by that name next. A name that
 // is not listed and one that is somebody else's are refused in one sentence,
 // so the refusal says nothing about which sessions a box holds.
+//
+// A SESSION THE REGISTRY NO LONGER LISTS is not somebody else's: whose it is
+// was settled when its MCP task was made. A box that stopped listing it, and
+// then says the session ended or failed, or that a message to it was typed
+// or dropped, is believed for that end; a question, which is somebody's
+// words, is not, and nobody is told one about a session nobody holds. And a
+// run's poll that finds its box's own list without the session says it has
+// ended, which is what that list says (core.js #reconcileMcpTask).
+//
+// A MESSAGE IS ITS SENDER'S. A send's MCP task is made only for the person
+// the coordinator sent that message for (`noteSent`, from dispatch), and is
+// ended only by a box's word that names that person as its sender, over a
+// session they may send to: the rule `send` itself and a drop's push are
+// held to (core.js #toldOfDrop). Managing a member opens its sessions to be
+// read and stopped, and its messages are still their senders'.
 
 import { oneLine } from '../../core/text.js';
 import { packetWords, RESULT_FILE } from '../protocol/tasks.js';
@@ -264,6 +279,18 @@ export function endedWords(name, failed) {
 }
 
 /**
+ * The same, of a session its box's own list no longer has: what that list
+ * says, and no more. Not how it ended, which nothing said, and its output
+ * only perhaps, because a box that forgot a session may have its output
+ * gone with it.
+ *
+ * @param {string} name @param {string} hostId
+ */
+export function goneWords(name, hostId) {
+  return `${name} is no longer on ${hostId}: its box’s list of sessions does not have it, so it has ended. How, nothing has said. fleet_read_log may still have what it wrote.`;
+}
+
+/**
  * Has fleet_await something to say about this session yet, and what: the
  * four states it returns on, in the order it checks them, or null while it
  * is still going.
@@ -433,13 +460,50 @@ export class McpTasks {
     /** Rows changed since storage last took them. @type {Set<string>} */
     this.dirty = new Set();
     /**
-     * What boxes said of messages lately, by box and message id, for an MCP
-     * task made after it was said (MESSAGE_SAID_MS). Memory only: a
-     * coordinator that restarts inside that window has lost it, and the MCP
-     * task says, a day on, that it cannot tell.
+     * What boxes said of messages lately, by box, message id and the sender
+     * the box named, for an MCP task made after it was said
+     * (MESSAGE_SAID_MS). Memory only: a coordinator that restarts inside
+     * that window has lost it, and the MCP task says, a day on, that it
+     * cannot tell.
      * @type {Map<string, { session: string, kind: string, said: string, at: number }>}
      */
     this.messageSaid = new Map();
+    /**
+     * Whom the coordinator sent each message for lately, by box, message id
+     * and session: the intent's actor, which is what the box records as its
+     * sender. A send's MCP task is made only for that person (`sentBy`).
+     * Memory only and as short-lived as the above: the MCP server asks for
+     * the MCP task the moment the send is answered, and a coordinator that
+     * restarted in between answers that send as it always was.
+     * @type {Map<string, { by: string, at: number }>}
+     */
+    this.messagesSent = new Map();
+  }
+
+  /**
+   * The coordinator sent a message for `by`, and the box called it
+   * `messageId` (core.js dispatch).
+   *
+   * @param {string} hostId @param {string} messageId @param {string} session @param {string} by  an address, lower case
+   */
+  noteSent(hostId, messageId, session, by) {
+    const now = this.now();
+    for (const [key, was] of this.messagesSent) if (now - was.at >= MESSAGE_SAID_MS) this.messagesSent.delete(key);
+    const key = `${hostId}\n${messageId}\n${session}`;
+    this.messagesSent.delete(key);
+    this.messagesSent.set(key, { by, at: now });
+    while (this.messagesSent.size > MESSAGE_SAID_KEPT) this.messagesSent.delete(/** @type {string} */ (this.messagesSent.keys().next().value));
+  }
+
+  /**
+   * Whom that message was sent for, or null when this coordinator did not
+   * send it lately.
+   *
+   * @param {string} hostId @param {string} messageId @param {string} session
+   */
+  sentBy(hostId, messageId, session) {
+    const was = this.messagesSent.get(`${hostId}\n${messageId}\n${session}`);
+    return was && this.now() - was.at < MESSAGE_SAID_MS ? was.by : null;
   }
 
   /** @param {McpTask} rec */
@@ -588,20 +652,22 @@ export class McpTasks {
 
   /**
    * What a box said became of a message (protocol 36): the open send whose
-   * message it was is told, in the feed's own sentence, when the person it
-   * is for may act on the session the box said it of (`mayFollow`, the
-   * registry's claim, core.js). And it is kept a while, for an MCP task the
-   * MCP server has not asked for yet (MESSAGE_SAID_MS).
+   * message it was is told, in the feed's own sentence, when the box's word
+   * is one its person may be told (`mayFollow`: their own message, on a
+   * session they may send to, core.js). And it is kept a while, under the
+   * sender the box named, for an MCP task the MCP server has not asked for
+   * yet (MESSAGE_SAID_MS).
    *
    * @param {string} hostId @param {string} session @param {string} kind  `session.message-queued`, `-delivered` or `-dropped`
    * @param {string} messageId @param {string} said  messageEventText's sentence
+   * @param {string|null} by  who the box says sent it (core.js senderAddress), or null
    * @param {(owner: string) => boolean} mayFollow
    * @returns {boolean} whether anything changed
    */
-  onMessage(hostId, session, kind, messageId, said, mayFollow) {
+  onMessage(hostId, session, kind, messageId, said, by, mayFollow) {
     const now = this.now();
     for (const [key, was] of this.messageSaid) if (now - was.at >= MESSAGE_SAID_MS) this.messageSaid.delete(key);
-    const key = `${hostId}\n${messageId}`;
+    const key = `${hostId}\n${messageId}\n${by ?? ''}`;
     // A later word replaces an earlier one, and a queued never replaces the
     // word that it was typed or dropped, whichever order they arrive in.
     const was = this.messageSaid.get(key);
@@ -621,14 +687,15 @@ export class McpTasks {
 
   /**
    * What a box said of a send's message before its MCP task was made, told
-   * to it now: the MCP task was made for its person over that session on
-   * that box (core.js mcpTaskCreate), and the box's id is the message's.
+   * to it now: the MCP task was made for its sender over that session on
+   * that box (core.js mcpTaskCreate), the box's id is the message's, and the
+   * box named the same sender. Of another session, nothing.
    *
    * @param {McpTask} rec
    */
   catchUp(rec) {
     if (rec.kind !== 'send' || !rec.messageId) return false;
-    const was = this.messageSaid.get(`${rec.hostId}\n${rec.messageId}`);
+    const was = this.messageSaid.get(`${rec.hostId}\n${rec.messageId}\n${rec.owner}`);
     if (!was || was.session !== rec.session || this.now() - was.at >= MESSAGE_SAID_MS) return false;
     return this.#toldOfMessage(rec, was.kind, was.said);
   }
@@ -636,7 +703,7 @@ export class McpTasks {
   /**
    * What a box said became of a session: every open run following it ends
    * on the four things fleet_await ends on, when the person it is for may
-   * act on the session the box said it of (`mayFollow`).
+   * be told of the session the box said it of (`mayFollow`, core.js).
    *
    * @param {string} hostId @param {string} session @param {string} kind @param {string} asking
    * @param {(owner: string) => boolean} mayFollow
