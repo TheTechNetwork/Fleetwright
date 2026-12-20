@@ -465,12 +465,21 @@ The list is checked rather than remembered. `scripts/check-worker-filter.mjs`
 actually in it:
 
 ```
-deploy     ... 30 bundled files, all named
+deploy     ... 96 bundled files, all named, all copied into the container's build
 ```
 
 It exists because the hand-maintained version was wrong twice, and the second
 time cost a deploy — see `docs/ci-scope.md`. When it fails it prints the
 uncovered files and the exact `- 'dir/**'` lines to add.
+
+The same graph is bundled a third time, inside `worker/Containerfile`, from
+only what its build stage copies, and that list fell out of step the same
+way: `src/mcp` began importing `sandbox/mcp-wire.mjs`, the filter was told,
+the Containerfile was not, and the coordinator image stopped building with
+`Could not resolve "../../sandbox/mcp-wire.mjs"` (#2223). So the same check
+reads the build stage's `COPY` lines and fails a bundled file none of them
+copies, naming the `COPY` to add. It copies that one file of `sandbox/`, not
+the directory, which is the session image's.
 
 ## The pinned Claude Code, sent a message
 
