@@ -161,8 +161,9 @@ case "$1" in
   list) sleep 30; echo '[]'; exit 0 ;;
 esac
 echo '{"event":"run_started","run_id":"r9"}'
-# The first capture ends at once; the next waits to be told.
-if [ -e '${finish}.first' ]; then while [ ! -e '${finish}' ]; do sleep 0.1; done; else : > '${finish}.first'; fi
+# The first capture ends at once; the next waits to be told, or for the
+# test's directory to go, so a test that fails first leaves nothing running.
+if [ -e '${finish}.first' ]; then while [ ! -e '${finish}' ] && [ -d '${dir}' ]; do sleep 0.1; done; else : > '${finish}.first'; fi
 echo '{"event":"result","status":"ok","run_id":"r9","script_path":"/root/.reverse-api/runs/scripts/r9/api_client.py"}'
 `);
   chmodSync(path.join(bin, 'reverse-api-engineer'), 0o755);
@@ -255,6 +256,17 @@ const SERVERS = [
       t.after(() => server.close());
       return {
         server,
+        // The job ends, and has, once the server's own status says Finished.
+        finish: async (ask) => {
+          world.finish();
+          /** @type {any} */
+          let r = null;
+          for (let i = 0; i < 100 && !/\nFinished\./.test(r?.result?.content?.[0]?.text ?? ''); i++) {
+            if (r) await new Promise((resolve) => setTimeout(resolve, 100));
+            r = await ask('tools/call', { name: 'reverse_api_status', arguments: {}, _meta: meta() });
+          }
+          assert.match(r.result.content[0].text, /\nFinished\./, JSON.stringify(r).slice(0, 300));
+        },
         // The job ends with a client: the next poll says so, as status would.
         done: async (ask, said) => {
           assert.match(said.taskId, /^job-[0-9a-f-]{36}$/, 'a job id an MCP task can use is unguessable');
@@ -458,6 +470,9 @@ for (const s of SERVERS) {
       // Answering the cancel with the task, and then letting the work's own
       // end overwrite it, told a client two different things.
       const { server, finish } = await s.start(t);
+      // Where the server's plain call begins something the MCP task's call
+      // would meet (one job at a time), it is begun and waited out first.
+      if (s.settle) await s.settle(server.ask, await server.ask('tools/call', { ...task, _meta: meta(false) }));
       const handle = await server.ask('tools/call', { ...task, _meta: meta(true) });
       assert.equal(handle.result.resultType, 'task', JSON.stringify(handle).slice(0, 300));
       const cancelled = await server.ask('tasks/cancel', { taskId: handle.result.taskId, _meta: meta(true) });
