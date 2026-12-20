@@ -1288,3 +1288,83 @@ test('on a box from before messages the runner asks once and is the pane’s lin
   assert.deepEqual(asked, ['hello=1'], 'a box that has no such route was asked again');
   assert.deepEqual(server.seen.filter((m) => m.method === 'turn/start').map((m) => m.params.input[0].text), ['first', 'second']);
 });
+
+// BOTH HALVES TOGETHER: the box's real socket and its real queue
+// (src/core/hook-socket.js, src/core/messages.js), and the real runner, with
+// only the engine a stand-in. Each half is held alone above and in
+// test/hook-socket.test.js; this is that they agree, on the path a message
+// for a Codex session takes from `send` to a turn.
+test('a message sent to a Codex session reaches its engine whole through the box’s own socket, and one sent with an interrupt stops its turn first', async (t) => {
+  const { HookSocketServer } = await import('../src/core/hook-socket.js');
+  const { Messages } = await import('../src/core/messages.js');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'engine-send-'));
+  /** What the session's hooks last said, as the session manager keeps it. */
+  const seen = { phase: /** @type {string|null} */ (null), submitAt: /** @type {number|null} */ (null) };
+  /** @type {string[]} */
+  const paneKeys = [];
+  const queue = new Messages({
+    // The pane, which nothing may be typed into once the runner collects.
+    pane: { screen: () => '> ', styled: () => '> ', type: async (_n, text) => { paneKeys.push(text); return true; }, key: (_n, k) => void paneKeys.push(k) },
+    look: () => ({ running: true, engine: 'codex', phase: seen.phase, submitAt: seen.submitAt, starting: false, choosing: false }),
+    timers: false,
+  });
+  const box = new HookSocketServer({
+    dir,
+    onSessionStart: () => ({ ok: true, message: 'recorded' }),
+    engineCredential: (_name, kind) => ({ ok: true, kind, value: JSON.stringify({ tokens: { refresh_token: 'r' } }) }),
+    onSessionEvent: (e) => {
+      if (e.event === 'UserPromptSubmit') [seen.phase, seen.submitAt] = ['working', e.at];
+      if (e.event === 'TurnEnded') seen.phase = 'ready';
+      return { ok: true };
+    },
+    logger: { info() {}, warn() {} },
+  });
+  box.messages = queue;
+  const socket = await box.open('codex-1');
+  t.after(async () => {
+    queue.close();
+    await box.closeAll();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  let begun = 0;
+  // The second turn is a long one: it runs until it is stopped.
+  const engine = codexServer({ turn: (send) => { if (++begun !== 2) completed(send, { status: 'completed', error: null }); } });
+  const turns = () => engine.seen.filter((m) => m.method === 'turn/start').map((m) => m.params.input[0].text);
+  const stdin = new PassThrough();
+  const running = run({ engine: 'codex', model: 'gpt-5.1-codex', mode: 'safe', prompt: '' }, { socket, home: path.join(dir, 'home'), cwd: '/work', env: {}, out: () => {}, stdin, spawnEngine: () => engine.child, collectMs: 100, interruptMs: 3_000 });
+
+  // AT ITS PROMPT: forty lines, which its pane would have read as forty
+  // messages. Handed over, and the sender is told the session took it.
+  await until(() => queue.collectors.has('codex-1'), 'the runner asking the box for a message');
+  assert.equal(queue.canInterrupt('codex-1', 'codex'), true, 'the runner said hello and the box does not know it can be stopped');
+  const forty = Array.from({ length: 40 }, (_, i) => `line ${i + 1}; "quoted" --flag`).join('\n');
+  const first = await queue.send({ name: 'codex-1', text: forty, by: 'fleet:e@example.com', id: 'both-0001' });
+  assert.deepEqual([first.ok, first.sent], [true, 'delivered'], first.message);
+  await until(() => turns().length === 1, 'the first turn');
+  assert.equal(turns()[0], forty);
+
+  // MID-TURN, a long job, and a correction with an interrupt: the engine is
+  // told to stop, and the correction is its next turn.
+  await until(() => queue.collectors.has('codex-1'), 'back at its prompt');
+  assert.equal((await queue.send({ name: 'codex-1', text: 'Refactor all of it.', by: 'fleet:e@example.com', id: 'both-0002' })).sent, 'delivered');
+  await until(() => turns().length === 2 && queue.interruptible.has('codex-1'), 'the long turn, asking whether to stop');
+  const urgent = await queue.send({ name: 'codex-1', text: 'Only the parser.', by: 'fleet:e@example.com', id: 'both-0003', interrupt: true });
+  assert.deepEqual([urgent.sent, urgent.interrupted], ['delivered', true], urgent.message);
+  await until(() => turns().length === 3, 'the correction as a turn');
+  assert.deepEqual(turns(), [forty, 'Refactor all of it.', 'Only the parser.']);
+  assert.equal(engine.methods().filter((m) => m === 'turn/interrupt').length, 1);
+
+  stdin.end();
+  assert.equal(await running, 0);
+  // Nothing was typed into the pane, and each message's fate is on record
+  // with who sent it and no words.
+  assert.deepEqual(paneKeys, []);
+  assert.deepEqual(queue.events().map((e) => [e.key, e.by, e.interrupted ?? null]), [
+    ['both-0001:delivered', 'fleet:e@example.com', false],
+    ['both-0002:delivered', 'fleet:e@example.com', false],
+    ['both-0003:queued', 'fleet:e@example.com', null],
+    ['both-0003:delivered', 'fleet:e@example.com', true],
+  ]);
+  assert.ok(!JSON.stringify(queue.events()).includes('parser'));
+});
