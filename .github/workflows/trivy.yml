@@ -91,7 +91,10 @@ on:
   pull_request:
   merge_group:
   schedule:
-    # 08:23 UTC: after the database's 07:00 build, before anybody reads.
+    # 08:23 UTC: after the database's 07:00 build, before anybody reads. And
+    # hours after sandbox.yml's weekly rebuild of the session image (Monday,
+    # 03:47 UTC), so Monday's scan is of the image that run published and
+    # not the one it replaced; test/sandbox-args.test.js holds the two apart.
     - cron: '23 8 * * *'
   workflow_dispatch:
 
