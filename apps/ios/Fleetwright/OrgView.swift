@@ -1021,6 +1021,7 @@ struct MemberView: View {
                     secret: request.secret,
                     task: request.task,
                     spawn: request.spawn,
+                    checkpoint: request.checkpoint,
                     member: request.member
                 )
                 let text = reply.text ?? "Started."

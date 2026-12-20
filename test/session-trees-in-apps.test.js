@@ -236,7 +236,7 @@ test('both phones sign the same spawn object into the grant, beside a start that
   // phone signed the start for a machine or the fleet places it.
   assert.match(IOS, /if let spawn \{ params\["tree"\] = spawn\.tree \}/);
   assert.match(ANDROID, /if \(spawn != null\) put\("tree", spawn\.tree\)/);
-  assert.match(IOS, /return try await intent\("start", params: params, host: host, spawn: spawn\)/);
+  assert.match(IOS, /return try await intent\("start", params: params, host: host, numeric: Checkpoints\.numeric, spawn: spawn\)/);
   assert.match(ANDROID, /host = host,\s*spawn = spawn,\s*\)/);
   assert.match(IOS, /if let spawnGrant \{ body\["delegation"\] = \[spawnGrant\] \}/);
   assert.match(IOS, /if let spawnGrant \{ delegations\.append\(spawnGrant\) \}/);

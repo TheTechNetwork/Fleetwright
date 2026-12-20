@@ -345,7 +345,7 @@ jobs:
         env:
           TESTS: ${{ needs.changes.outputs.tests }}
           PARITY_TESTS: >-
-            EggsTests EngineSignInTests HolderJoinTests IntentSigningTests
+            CheckpointTests EggsTests EngineSignInTests HolderJoinTests IntentSigningTests
             ManageParityTests MoveVerifyTests NotificationAnswersTests OperatorGrantTests PushCryptoTests
             ReassuranceParityTests SealTests
         run: |

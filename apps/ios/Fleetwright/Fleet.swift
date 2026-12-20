@@ -129,6 +129,22 @@ struct Fleet {
         /// unknown" and never what its machine says now (EgressWords). A
         /// `var` with a default, for the reason `tree` is one.
         var egress: String? = nil
+        /// ITS CHECKPOINT COMMITS (protocol 35, docs/checkpoints.md): the
+        /// branch its checkout is pushed to, how often, whether a public
+        /// repository is allowed, the repository they go to once the machine
+        /// has seen the checkout, and how the last try went. All nil for a
+        /// session with none and from a machine older than 35, and then
+        /// nothing is drawn: no checkpoints is not "none pushed". `var`s with
+        /// a default, for the reason `tree` is one.
+        var checkpointBranch: String? = nil
+        var checkpointEvery: Int? = nil
+        var checkpointPublic: Bool? = nil
+        var checkpointRepo: String? = nil
+        var checkpointAt: Double? = nil
+        var checkpointOk: Bool? = nil
+        var checkpointPushedAt: Double? = nil
+        var checkpointCommit: String? = nil
+        var checkpointText: String? = nil
 
         /// Every field optional, though a machine always sends the engine:
         /// a field the decoder insisted on would fail the whole list over
@@ -176,6 +192,18 @@ struct Fleet {
             guard let archive, !archive.isEmpty else { return nil }
             if archiveAt != nil, let text = archiveText, !text.isEmpty { return text }
             return "Saves to \(archive) when it stops. Not saved yet."
+        }
+
+        /// The checkpoint line for the session's page, or nil when it has
+        /// none (Checkpoints.line). `now` is this phone's clock, in epoch
+        /// milliseconds. Same words as Android, held equal by
+        /// test/fixtures/parity/checkpoint-line.json.
+        func checkpointLine(now: Double = Date().timeIntervalSince1970 * 1000) -> String? {
+            Checkpoints.line(Checkpoints.Said(
+                branch: checkpointBranch, every: checkpointEvery, allowPublic: checkpointPublic,
+                repo: checkpointRepo, at: checkpointAt, ok: checkpointOk,
+                pushedAt: checkpointPushedAt, commit: checkpointCommit, text: checkpointText
+            ), now: now)
         }
 
         struct Prompt: Codable, Hashable {
@@ -833,6 +861,7 @@ struct Fleet {
         secret: String? = nil,
         task: String? = nil,
         spawn: SessionTrees.Ask? = nil,
+        checkpoint: Checkpoints.Ask? = nil,
         engines: String? = nil,
         member: String? = nil
     ) async throws -> Reply {
@@ -876,13 +905,18 @@ struct Fleet {
         // signs. Never one without the other: the fleet refuses a tree with
         // no grant for it.
         if let spawn { params["tree"] = spawn.tree }
+        // CHECKPOINT COMMITS (protocol 35, docs/checkpoints.md): the branch,
+        // the minutes between them and whether a public repository is
+        // allowed, as three parameters signed with the rest, so nothing after
+        // this phone can turn one on. The minutes travel as a number.
+        if let checkpoint { params.merge(checkpoint.params) { _, new in new } }
         // `host` is a placement PREFERENCE and rides beside the intent, never
         // inside it — `start` declares no host parameter, and a host receiving
         // one would refuse the whole intent. The coordinator refuses a bad
         // choice by name ("small-box is full: 5/5"), and that text must reach
         // the screen: a picker that looked healthy plus a silent failure is
         // exactly the shape of the night this feature was built after.
-        return try await intent("start", params: params, host: host, spawn: spawn)
+        return try await intent("start", params: params, host: host, numeric: Checkpoints.numeric, spawn: spawn)
     }
     // THE SESSION'S VERBS NAME ITS BOX: `host` here is the one this phone's
     // list showed the session on. The coordinator routes them to wherever the
@@ -2553,13 +2587,19 @@ struct Fleet {
     /// whichever box it lands on, for ten minutes; and a start held until the
     /// machine a provision makes has joined, for an hour, over the fields the
     /// coordinator keeps of it. A start as a member names that member.
+    /// What the fleet keeps of a start held until a new machine has joined
+    /// (`HELD_START_KEYS`), which is what the grant for that start is made
+    /// over. A checkpoint setting is among them: a grant that did not name
+    /// it would not cover it, and the machine would refuse the start.
+    static let heldStartKeys = ["title", "brief", "mode", "task", "checkpointBranch", "checkpointEvery", "checkpointPublic"]
+
     private func placedGrants(fleet: String?, verb: String, match: [String: Any], startsAs: String, extra: [String: Any]) -> [[String: Any]] {
         let signing = DeviceSigning(settings: settings, fleet: fleet)
         var made: [[String: Any]] = []
         if let d = signing.delegation(verbs: [verb], hosts: ["*"], match: match, lifetime: 600,
                                       members: startsAs.isEmpty ? [] : [startsAs]) { made.append(d) }
         if verb == "provision", let start = extra["start"] as? [String: String] {
-            let kept = start.filter { ["title", "brief", "mode", "task"].contains($0.key) && !$0.value.isEmpty }
+            let kept = start.filter { Self.heldStartKeys.contains($0.key) && !$0.value.isEmpty }
             if let d = signing.delegation(verbs: ["start"], hosts: ["*"], match: kept, lifetime: 3600) { made.append(d) }
         }
         return made
@@ -3173,6 +3213,16 @@ struct Fleet {
     struct RunnersNow: Codable {
         let repo: String?
         var large: Bool? = nil
+    }
+
+    /// The protocol this fleet says it speaks (`protocol` on `/api/hosts`),
+    /// or nil from one that did not say. What a newer parameter is offered
+    /// on: a fleet older than the parameter would take the request and drop
+    /// it (Checkpoints.offer).
+    func speaks() async throws -> Int? {
+        let data = try await get("/api/hosts")
+        struct Reply: Codable { let `protocol`: Int? }
+        return try JSONDecoder().decode(Reply.self, from: data).`protocol`
     }
 
     func runnersNow() async throws -> RunnersNow? {
@@ -4484,6 +4534,15 @@ struct Fleet {
         /// that cannot read its own setting.
         var spawnEngines: String? = nil
 
+        /// Whether this machine can push a session's checkpoints (protocol
+        /// 35, docs/checkpoints.md), and when it cannot, why, as a word:
+        /// `no-git` or `windows`. NIL IS CANNOT TELL (C-5), a machine older
+        /// than 35 or one that has not said, and nothing is offered there. A
+        /// `var` with a default for the reason `permissions` is one, and
+        /// carried by every rebuild below.
+        var checkpoints: Bool? = nil
+        var checkpointsWhy: String? = nil
+
         /// What this machine's sessions can reach on the internet
         /// (docs/egress.md, Egress.swift): `allowlist`, `observe`, `open`,
         /// or `none` where nothing on the machine limits them (no container).
@@ -4983,6 +5042,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
+                checkpoints: checkpoints, checkpointsWhy: checkpointsWhy,
                 egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressLan: egressLan, egressAllowed: egressAllowed,
             )
         }
@@ -4997,6 +5057,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
+                checkpoints: checkpoints, checkpointsWhy: checkpointsWhy,
                 egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressLan: egressLan, egressAllowed: egressAllowed,
             )
         }
@@ -5015,6 +5076,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
+                checkpoints: checkpoints, checkpointsWhy: checkpointsWhy,
                 egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressLan: egressLan, egressAllowed: egressAllowed,
             )
         }
@@ -5035,6 +5097,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
+                checkpoints: checkpoints, checkpointsWhy: checkpointsWhy,
                 egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressLan: egressLan, egressAllowed: egressAllowed,
             )
         }
