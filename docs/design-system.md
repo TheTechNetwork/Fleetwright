@@ -255,14 +255,27 @@ stopped, `o` ended, `x` broken, `+` a healthy machine, `?` not sure.
 
 **A session's page is its screen, with the reply under the thumb.** The pane
 is the body of the page. The bottom edge holds, always and only, the way to
-reply: the question and its answers when it is asking, Remote Control when it
-is running and not asking, Resume when it is stopped. Where there is nothing
-to reply with there is no dock. Stop, Files, Output and Forget are a line of
+reply: the question and its answers when it is asking; a message field when
+it is running, not asking, and yours to send to (`send`, protocol 34), with
+Remote Control under it as a plain link; Remote Control alone when it is
+running and you may not send it a message; Resume when it is stopped. Where
+there is nothing to reply with there is no dock.
+
+**The message field is a labelled field and one filled button.** "Message"
+above it, a field on the `inner` surface that grows from one line to five,
+and Send, the dock's filled button, off while there is nothing to send.
+While the session works, one line under the field says what Send will do,
+and "Interrupt it first" is a switch drawn only when the session's machine
+says an interrupt would stop it. Nothing here moves: the field grows with
+its words and that is the only change of size. Targets are 44 points and 48
+dp. While a question is up there is no field at all, because nothing can be
+typed until it is answered. What became of a message is the machine's own
+sentence, in the place every reply on the page is shown. Stop, Files, Output and Forget are a line of
 plain actions under the pane, and they are on this page only: the list's cards
 used to carry Stop and Resume, which is one tap fewer and a list where every
 row is a control panel.
 
-**The dock's button is the one filled button.** Remote Control or Resume, full
+**The dock's button is the one filled button.** Send, Remote Control or Resume, full
 width, `accentDeep` with white words (`onAccent` on the phones, 5.20:1 in both
 themes). It was the body ink on the `inner` surface, which is 1.13:1 from the
 page, and the first picture of it on a phone read as a control switched off.
