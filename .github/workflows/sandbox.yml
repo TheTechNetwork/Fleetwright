@@ -78,9 +78,10 @@ on:
   # watcher and the push. Not the hub's command registry, session manager
   # or HTTP route, which it also runs: each changes too often for a change
   # to one of them to be worth this job, and src/core/egress*.js, where
-  # what they do of it is decided, is watched.
+  # what they do of it is decided, is watched. And a checkpoint's build and
+  # its test, which run in the image (the step that says so below).
   pull_request:
-    paths: ['sandbox/**', '!sandbox/machine/**', 'scripts/opencode-safe-check.mjs', 'scripts/reverse-api-smoke.mjs', 'src/core/egress*.js', 'src/config.js', 'src/core/sandbox-args.js', 'src/core/sandbox-userns.js', 'src/core/podman.js', 'src/core/accounts.js', 'src/core/sandbox-variant.js', 'scripts/egress-smoke.mjs', 'scripts/egress-allow-smoke.mjs', 'src/fleet/protocol/egress.js', 'src/fleet/protocol/intent-signature.js', 'src/fleet/host/sidecar.js', 'src/fleet/host/intent-keys.js', 'src/fleet/host/pinned-admins.js', 'src/fleet/host/watcher.js', 'src/fleet/push.js', '.github/workflows/sandbox.yml']
+    paths: ['sandbox/**', '!sandbox/machine/**', 'src/core/checkpoint.js', 'src/core/checkpoint-build.js', 'test/checkpoint-container.test.js', 'scripts/opencode-safe-check.mjs', 'scripts/reverse-api-smoke.mjs', 'src/core/egress*.js', 'src/config.js', 'src/core/sandbox-args.js', 'src/core/sandbox-userns.js', 'src/core/podman.js', 'src/core/accounts.js', 'src/core/sandbox-variant.js', 'scripts/egress-smoke.mjs', 'scripts/egress-allow-smoke.mjs', 'src/fleet/protocol/egress.js', 'src/fleet/protocol/intent-signature.js', 'src/fleet/host/sidecar.js', 'src/fleet/host/intent-keys.js', 'src/fleet/host/pinned-admins.js', 'src/fleet/host/watcher.js', 'src/fleet/push.js', '.github/workflows/sandbox.yml']
   # MONDAY, 03:47 UTC. Outside 13:00 to 22:00 UTC, when this repository's
   # runners have been short (docs/ci.md). Off the hour, when every schedule
   # on GitHub starts and most start late. Hours before the daily Trivy run
@@ -780,6 +781,22 @@ jobs:
           command -v tmux >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y tmux; }
           npm ci --omit=dev --ignore-scripts --no-audit --no-fund
           node scripts/egress-allow-smoke.mjs --image localhost/fleetwright-session:engines-smoke
+
+      # A CHECKPOINT, BUILT IN THE SESSION IMAGE ITSELF
+      # (test/checkpoint-container.test.js). ci.yml runs the same test on an
+      # image of its own, Debian with git, node and tini and no entrypoint,
+      # and that was the one difference that mattered: this image's
+      # entrypoint is tini and then sandbox/entrypoint.sh, which with `set -e`
+      # and a build's HOME=/nonexistent ended every checkpoint on every
+      # contained box before node ran, while that test passed. So it runs
+      # here too, on the minimal image this job has just built or pulled,
+      # under docker as ci.yml's step is.
+      - name: A checkpoint, built in the session image itself
+        timeout-minutes: 10
+        run: node --test test/checkpoint-container.test.js
+        env:
+          FLEETWRIGHT_PODMAN_BIN: docker
+          FLEETWRIGHT_CHECKPOINT_IMAGE: fleetwright-session:smoke
 
       # WHAT A BOX RUNS TO SIGN AN ENGINE IN, AS IT RUNS IT: the image's own
       # entrypoint, a volume at /engine-home, `fleetwright-engine --signin`.
