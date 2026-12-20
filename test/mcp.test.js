@@ -1205,7 +1205,10 @@ test('fleet_send says what its three answers mean, and no tool still says a sess
   ]) assert.match(send.description, said);
   assert.deepEqual(send.inputSchema.required, ['name', 'text']);
   // The words: bounded, and told what Claude Code would read as a command.
+  // The bound is 8,000 BYTES, as every layer counts it; maxLength counts
+  // characters, so it is an upper bound and the description says the rest.
   assert.equal(send.inputSchema.properties.text.maxLength, 8000);
+  assert.match(send.inputSchema.properties.text.description, /at most 8,000 bytes counted as UTF-8, which is fewer than 8,000 characters when any is outside ASCII/);
   assert.match(send.inputSchema.properties.text.description, /not starting with \/ or !/);
   // Asked for as "an optional interrupt: true".
   assert.equal(send.inputSchema.properties.interrupt.type, 'boolean');
@@ -1229,13 +1232,19 @@ test('fleet_send types a message only into a session that is the caller’s, and
   /** @type {any[]} */
   const intents = [];
   const creators = /** @type {Record<string, string|null>} */ ({ mine: 'fleet:pat@example.com', theirs: 'fleet:sam@example.com' });
+  // Sessions that run as a member: created by the member's own account,
+  // started by a person.
+  const asMember = /** @type {Record<string, Record<string, string>>} */ ({
+    patsdebbie: { createdBy: 'fleet:debbie@members.invalid', member: 'debbie', startedBy: 'fleet:pat@example.com' },
+    samsdebbie: { createdBy: 'fleet:debbie@members.invalid', member: 'debbie', startedBy: 'fleet:sam@example.com' },
+  });
   const fetch = async (/** @type {any} */ url, /** @type {any} */ init) => {
     if (String(url).endsWith('/api/me')) return { status: 200, json: async () => ({ ok: true, email: 'pat@example.com', admin: true }) };
     const body = JSON.parse(String(init?.body || '{}'));
     if (body.verb === 'send') intents.push(body);
     if (body.verb === 'status') {
       const name = String(body.params?.name || '');
-      return { status: 200, json: async () => ({ ok: true, text: 'status', sessions: [{ name, status: 'running', createdBy: creators[name] ?? null }] }) };
+      return { status: 200, json: async () => ({ ok: true, text: 'status', sessions: [{ name, status: 'running', createdBy: creators[name] ?? null, ...asMember[name] }] }) };
     }
     return { status: 200, json: async () => ({ ok: true, text: 'Queued. It is working; your message is next in line.', sent: 'queued', position: 1, queuedMessages: 1, why: 'working' }) };
   };
@@ -1265,6 +1274,17 @@ test('fleet_send types a message only into a session that is the caller’s, and
   assert.equal(theirs.refused, true);
   assert.match(theirs.text, /theirs was not started in this conversation, and the fleet does not record it as yours, so it is not yours to send a message to\./);
   assert.equal(intents.length, before, 'a message for somebody else’s session reached the fleet');
+
+  // A SESSION THAT RUNS AS A MEMBER is the person's who started it, as the
+  // fleet records it: its creator is the member's account and names nobody.
+  const member = await call({ name: 'patsdebbie', text: 'carry on' });
+  assert.equal(member.refused, false, member.text);
+  assert.deepEqual(intents.at(-1)?.params, { name: 'patsdebbie', text: 'carry on' });
+  // One somebody else started as the same member is still not this person's.
+  const othersMember = await call({ name: 'samsdebbie', text: 'carry on' });
+  assert.equal(othersMember.refused, true);
+  assert.match(othersMember.text, /samsdebbie was not started in this conversation, and the fleet does not record it as yours/);
+  assert.equal(intents.at(-1)?.params.name, 'patsdebbie', 'a message for a member session somebody else started reached the fleet');
   // And a message with no words is asked for, not sent.
   assert.equal((await call({ name: 'mine' })).text, 'fleet_send needs `text`, and none was given.');
 });
