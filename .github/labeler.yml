@@ -103,6 +103,7 @@ area/ci:
           - 'commitlint.config.mjs'
           - 'mise.toml'
           - '.gitignore'
+          - '.trivyignore.yaml'
           - 'docs/ci.md'
           - 'docs/ci-scope.md'
           - 'docs/app-testing.md'
