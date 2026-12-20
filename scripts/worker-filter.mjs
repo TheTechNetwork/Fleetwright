@@ -27,6 +27,8 @@
 // `--metafile` is that knowledge written down. check-worker-filter.mjs asks it,
 // and this file decides whether the answer is covered.
 
+import path from 'node:path';
+
 /**
  * Does one of GitHub's `paths:` patterns match a repository-relative file?
  *
@@ -94,9 +96,6 @@ export function prefixes(patterns) {
   return patterns.filter((p) => !p.startsWith('!') && p.endsWith('/**')).map((p) => p.slice(0, -3));
 }
 
-/** `./worker/` and `worker` are one place. @param {string} p */
-const tidy = (p) => p.replace(/^(\.\/)+/, '').replace(/\/+$/, '') || '.';
-
 /**
  * WHAT THE CONTAINER'S BUILD STAGE COPIES, as repository paths.
  *
@@ -108,10 +107,25 @@ const tidy = (p) => p.replace(/^(\.\/)+/, '').replace(/\/+$/, '') || '.';
  * `Could not resolve "../../sandbox/mcp-wire.mjs"`. Nothing local caught it,
  * because nothing local builds the image.
  *
- * ONLY THE SHAPES THAT FILE USES: in the first stage, `WORKDIR /src`, and
- * `COPY <sources…> <dest>` from the build context where each source lands at
- * its own repository path (`COPY src ./src`, `COPY a b ./worker/`). A source
- * with no extension is a directory and covers what is beneath it. A
+ * WHERE THINGS LAND FOLLOWS WORKDIR, as the builder's does. This read
+ * `WORKDIR /src` as the only shape there was and refused any other, and
+ * #2221 moved the esbuild step into `WORKDIR /src/worker`, a layout that
+ * builds, and the check failed every deploy. So each WORKDIR is followed,
+ * relative to the one before it as a builder resolves it, and each COPY's
+ * destination is resolved against the one in force at its line. The
+ * repository's root in the image is where the first COPY from the context is
+ * made: every source has to land under it at its own repository path
+ * (`COPY src ./src`, `COPY a b ./worker/`), or the bundle's relative imports,
+ * written for the repository, find nothing.
+ *
+ * AND THE BUNDLE IS MADE FROM worker/ under that root: the RUN that hands
+ * esbuild `src/worker.js`, in the WORKDIR in force or after a leading
+ * `cd <dir> &&`. That is where check-worker-filter.mjs bundles from, so it is
+ * the directory its list of files is true of. Made anywhere else, or by no
+ * esbuild at all, it throws.
+ *
+ * A source with no extension is a directory, whose contents a builder copies
+ * into the destination itself, and covers what is beneath it. A
  * `--from=` copy is another stage's, not the context's. Anything else throws,
  * for the reason matchesPattern gives.
  *
@@ -133,29 +147,63 @@ export function buildStageCopies(containerfile) {
   /** @type {Array<{ source: string, dir: boolean }>} */
   const copies = [];
   let stage = 0;
+  // A build stage starts at the image's root, as a builder's does.
+  let workdir = '/';
+  /** @type {string|null} */
+  let root = null;
+  /** @type {string|null} */
+  let bundledIn = null;
   for (const line of lines) {
     const [verb, ...args] = line.split(/\s+/);
     if (/^FROM$/i.test(verb)) { stage++; continue; }
     if (stage !== 1) continue;
-    if (/^WORKDIR$/i.test(verb) && args[0] !== '/src') {
-      throw new Error(`worker/Containerfile's build stage works in ${args[0]}, and this check assumes /src`);
+    if (/^WORKDIR$/i.test(verb)) {
+      if (args.length !== 1 || /[$"']/.test(args[0])) {
+        throw new Error(`a WORKDIR this check cannot reason about: ${line}\nTeach scripts/worker-filter.mjs the shape.`);
+      }
+      workdir = path.posix.resolve(workdir, args[0]);
+      continue;
+    }
+    if (/^RUN$/i.test(verb) && /\besbuild\s+src\/worker\.js\b/.test(line)) {
+      const cd = /^RUN\s+cd\s+(\S+)\s*&&/i.exec(line);
+      if (!cd && /\bcd\s/.test(line.split(/\besbuild\b/)[0])) {
+        throw new Error(`an esbuild step this check cannot place: ${line}\nTeach scripts/worker-filter.mjs the shape.`);
+      }
+      bundledIn = cd ? path.posix.resolve(workdir, cd[1]) : workdir;
+      continue;
     }
     if (!/^COPY$/i.test(verb) || args.some((a) => a.startsWith('--from='))) continue;
     const plain = args.filter((a) => !a.startsWith('--'));
     const dest = plain.pop();
-    if (!dest || !plain.length || dest.startsWith('/') || plain.some((s) => /[*?[]/.test(s))) {
+    if (!dest || !plain.length || plain.some((s) => /[*?[$]/.test(s) || s.startsWith('/')) || /[$*?[]/.test(dest)) {
       throw new Error(`a COPY this check cannot reason about: ${line}\nTeach scripts/worker-filter.mjs the shape.`);
     }
+    root ??= workdir;
+    const target = path.posix.resolve(workdir, dest);
     for (const s of plain) {
-      const source = tidy(s);
-      const into = dest.endsWith('/') || plain.length > 1 ? tidy(`${tidy(dest)}/${source.split('/').pop()}`) : tidy(dest);
-      if (into.replace(/^\.\//, '') !== source) {
-        throw new Error(`a COPY that puts ${source} at ${into}, where the bundle's relative imports will not find it:\n  ${line}`);
+      const source = path.posix.normalize(s).replace(/\/+$/, '');
+      if (source.startsWith('..') || source === '.') {
+        throw new Error(`a COPY this check cannot reason about: ${line}\nTeach scripts/worker-filter.mjs the shape.`);
       }
-      copies.push({ source, dir: !/\.[A-Za-z0-9]+$/.test(source) });
+      const dir = !/\.[A-Za-z0-9]+$/.test(source);
+      // A directory's CONTENTS are copied, into the destination itself; a
+      // file goes inside a destination that is a directory.
+      const into = !dir && (dest.endsWith('/') || plain.length > 1) ? path.posix.join(target, path.posix.basename(source)) : target;
+      const wanted = path.posix.join(root, source);
+      if (into !== wanted) {
+        throw new Error(
+          `a COPY that puts ${source} at ${into}, and the repository is at ${root}, so the bundle's relative imports look for it at ${wanted}:\n  ${line}`,
+        );
+      }
+      copies.push({ source, dir });
     }
   }
   if (!copies.length) throw new Error('no COPY from the build context in the first stage of worker/Containerfile');
+  if (bundledIn === null) throw new Error('no esbuild of src/worker.js in the first stage of worker/Containerfile, so nothing says where the bundle is made');
+  const worker = path.posix.join(/** @type {string} */ (root), 'worker');
+  if (bundledIn !== worker) {
+    throw new Error(`worker/Containerfile bundles in ${bundledIn}, and the repository's worker/ is at ${worker}: the bundle's paths are worker/'s`);
+  }
   return copies;
 }
 

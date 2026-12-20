@@ -204,8 +204,21 @@ function runBuild(cfg, rec, input, { timeoutMs, cap }) {
       '--env', `PATH=${SYSTEM_PATH}`,
       '--env', 'HOME=/nonexistent',
       '--workdir', '/',
+      // NOT THE IMAGE'S ENTRYPOINT, which is tini and then
+      // sandbox/entrypoint.sh: that prepares a session, writing git's global
+      // configuration under $HOME with `set -e`, and HOME here is
+      // /nonexistent. It ended every build before node ran, so every pass
+      // on every contained box said "could not lock config file
+      // /nonexistent/.gitconfig" and pushed nothing. It is the session's
+      // setup, which a build runs none of. tini stays first, as for the
+      // other helpers run in the session image (session-port.js dialArgv),
+      // and runs node directly. Named as one program with its arguments after
+      // the image, not as the JSON list dialArgv gives: docker takes
+      // --entrypoint as a single path, and CI runs this under docker too
+      // (ci.yml, sandbox.yml).
+      '--entrypoint', '/usr/bin/tini',
       sessionImage(cfg),
-      'node', ...tail,
+      '--', 'node', ...tail,
     ];
     where = { root: '/work', gitDir: '/ckpt/git' };
   } else {

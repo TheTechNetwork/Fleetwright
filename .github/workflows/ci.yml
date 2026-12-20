@@ -248,7 +248,9 @@ jobs:
       # image's PATH. The suite runs it under podman, the engine the fleet
       # uses; this is the same test under the other one, for the reason the
       # step above gives. It builds the image it needs (debian:13-slim, what
-      # the session image is built from, with git and node).
+      # the session image is built from, with git, node and tini). The
+      # session image itself, entrypoint and all, is run in sandbox.yml's
+      # smoke, which builds it.
       - name: A checkpoint, inside a real container
         run: node --test test/checkpoint-container.test.js
         env:

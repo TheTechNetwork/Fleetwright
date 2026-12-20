@@ -593,10 +593,22 @@ export function buildCloudConfig({ coordinatorUrl, token = null, addresses = [],
     'print(m["config"]["size"] + sum(l["size"] for l in m["layers"]))',
     'PY',
     '}',
+    // STOPPED BETWEEN REPORTS, NEVER PART WAY THROUGH ONE. A watcher with no
+    // trap died the moment it was told to, and a report it had started (a
+    // curl, in a subshell of its own) was left to finish on its own, after
+    // `report cleaning`: the phone heard "fetching the session image" once
+    // the build had moved on, and the test that says so failed in CI. With
+    // the trap, bash finishes the report it is in and then exits; the sleep
+    // is waited on, not run in the foreground, so a watcher told to stop
+    // while it naps stops at once, and its sleep goes with it (heartbeat,
+    // above, for why).
     'watch_pull() {',
     '  set +e',
-    '  local f c image= pid= base= of= last=0',
-    '  while sleep 3; do',
+    '  local f c image= pid= base= of= last=0 napper=',
+    "  trap 'kill \"${napper:-}\" 2>/dev/null; exit 0' TERM",
+    '  while :; do',
+    '    sleep 3 & napper=$!',
+    '    wait "$napper" || return 0',
     '    if [ -z "$pid" ]; then',
     '      for f in "$procs"/[0-9]*/cmdline; do',
     "        c=$(tr '\\0' ' ' <\"$f\" 2>/dev/null) || continue",
@@ -616,6 +628,14 @@ export function buildCloudConfig({ coordinatorUrl, token = null, addresses = [],
     '      last=$SECONDS',
     '    fi',
     '  done',
+    '}',
+    // AND WAITED FOR, so nothing it started is still going when the next
+    // step is said: a kill alone only asks. It finishes at most the report it
+    // is in. Never fails, because it runs as steps' EXIT trap under set -e,
+    // where a trap that fails turns a build that worked into one that did not.
+    'stop_watching() {',
+    '  kill "$watcher" 2>/dev/null || true',
+    '  wait "$watcher" 2>/dev/null || true',
     '}',
     'steps() {',
     '  set -eo pipefail',
@@ -706,14 +726,18 @@ export function buildCloudConfig({ coordinatorUrl, token = null, addresses = [],
     // has already exited fails the step for nothing.
     `  debconf-set-selections <<<'fleetwright fleetwright/user string ${RUN_USER}'`,
     '  apt-get update',
-    // Stopped however this step ends: a pull it outlives is no pull at all.
+    // Stopped however this step ends: a pull it outlives is no pull at all,
+    // and an install that fails says `failed` after the watcher's last word.
     '  watch_pull &',
     '  watcher=$!',
-    `  trap 'kill "$watcher" 2>/dev/null || true' EXIT`,
+    '  trap stop_watching EXIT',
     // WITHOUT ITS RECOMMENDS: podman and uidmap, which the image does not
     // use (above); the installer inside the package is told the same.
     '  apt-get install -y --no-install-recommends fleetwright',
-    '  kill "$watcher" 2>/dev/null || true',
+    // Once, here, and the trap let go, so it is not asked again later of a
+    // number that may by then be some other process's.
+    '  stop_watching',
+    '  trap - EXIT',
     '  test -x /opt/fleetwright/current/install/fleetwright-vm-join',
     '  report cleaning',
     // Started by each clone once it has enrolled, never by the image.
@@ -735,7 +759,11 @@ export function buildCloudConfig({ coordinatorUrl, token = null, addresses = [],
     // steps', not tee's.
     '( steps ) 2>&1 | tee -a "$log" $screens >/dev/null',
     'status=${PIPESTATUS[0]}',
+    // AND WAITED FOR, as the pull's watcher is (stop_watching): its trap
+    // lets a report it has begun finish, so without the wait that report
+    // could land after `done` and say the build was back at cleaning.
     'kill "$beater" 2>/dev/null || true',
+    'wait "$beater" 2>/dev/null || true',
     'if [ "$status" -eq 0 ]; then',
     // SAID UNTIL IT IS HEARD, within reason: the box makes nothing a
     // template that did not say it was done (ensureImage), so this is the

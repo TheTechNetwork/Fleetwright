@@ -236,6 +236,12 @@ RUN if [ "$WITH_ENGINES" = "1" ]; then \
 # would add. It is removed, so the SDK finds the image's pinned Claude Code
 # on PATH, the one a session's own turns run on.
 #
+# NO PIP LEFT IN THE VENV once the CLI is in it. Nothing runs it after this
+# step, and the copy python3-venv seeds is whatever Debian froze, which Trivy
+# reported with six advisories (December 2026). The venvs the CLI makes for
+# the clients it writes come from `python -m venv`, which seeds pip from
+# Python's own ensurepip, not from this venv, so they still get one.
+#
 # AFTER THE ENGINES AND BEFORE CLAUDE CODE: a new value for a build argument
 # rebuilds every layer after it, so a bump here rebuilds Claude Code and the
 # scripts and leaves the browser and the engines cached.
@@ -249,6 +255,7 @@ RUN if [ "$WITH_CHROMIUM" = "1" ]; then \
       mkdir -p /opt/fleetwright-reverse-api; \
       python3 -m venv /opt/fleetwright-reverse-api/venv; \
       /opt/fleetwright-reverse-api/venv/bin/pip install --no-cache-dir "reverse-api-engineer==${REVERSE_API_VERSION}"; \
+      /opt/fleetwright-reverse-api/venv/bin/python -m pip uninstall -y -q pip; \
       bundled="$(/opt/fleetwright-reverse-api/venv/bin/python -c 'import claude_agent_sdk, pathlib; print(pathlib.Path(claude_agent_sdk.__file__).parent / "_bundled")')"; \
       du -sh "$bundled" 2>/dev/null || echo "the Agent SDK carries no Claude Code of its own at $bundled"; \
       rm -rf "$bundled"; \
