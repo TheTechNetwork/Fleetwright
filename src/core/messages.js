@@ -861,6 +861,28 @@ export class Messages {
     this.interruptible.delete(name);
   }
 
+  /**
+   * Answer every ask a runner has open on its socket, with nothing: for one
+   * session whose socket is closing, or for all of them (null) as the hub
+   * stops. The line itself is not touched. A socket does not close while a
+   * request on it is unanswered, so without this a hub being stopped waits
+   * out every runner's ask.
+   *
+   * @param {string|null} name
+   */
+  letGo(name) {
+    for (const [session, answer] of [...this.collectors]) {
+      if (name !== null && session !== name) continue;
+      this.collectors.delete(session);
+      answer(null);
+    }
+    for (const [session, answer] of [...this.interruptible]) {
+      if (name !== null && session !== name) continue;
+      this.interruptible.delete(session);
+      answer(false);
+    }
+  }
+
   /** Stop the timer: for a process that is ending, and a test. */
   close() {
     if (this.timer) clearInterval(this.timer);
