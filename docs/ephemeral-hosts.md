@@ -288,6 +288,27 @@ person owning it would mean nobody else could work.
   the volume, so when a runner goes, its sessions are gone. That is correct and
   needs saying out loud rather than being discovered.
 
+## Sending a session on a runner a message
+
+`send` (protocol 34) works on a runner, and a runner is the case it had to
+be built for twice.
+
+A session on a runner runs outside the sandbox, so it reports no lifecycle
+hooks: nothing tells the hub when a turn begins or ends. There the screen is
+the only witness. The hub reads it for a resting prompt, reads it again two
+seconds later, types, and takes the session's screen moving as the sign it
+took the message. That path is what `test/send-pane.test.js` runs, on a real
+terminal with no hooks at all, and what `scripts/claude-send-check.mjs` runs
+against the pinned Claude Code in its first kind of session.
+
+A runner's API key cannot open Remote Control, so until 34 a session started
+there with no task could be given none. It now says so: "it sits at its
+prompt until it is sent a message".
+
+What is not proven without real hardware: a send to a session on an actual
+`gha-…` runner through GitHub's network, and Claude Code on macOS, where the
+check has only run on Linux.
+
 ## What it is not for
 
 A runner is capped (six hours, no persistence, and Apple's licence still governs

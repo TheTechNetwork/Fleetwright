@@ -656,6 +656,33 @@ by what the box's admins set for sessions started by sessions
 (`/boxengines --spawn-engines=`), whatever engines the start carried. The coordinator checks none of the signatures, so these checks are
 the guarantee ([security.md](./security.md), §4.1).
 
+## A message for a running session
+
+`send` (protocol 34) reaches the hub as the line `/send <name>` or
+`/send <name> --interrupt`, and the words beside it as the field `message`,
+with the intent's id as `messageId` so a retry is answered and not typed
+again. Nothing of the message is read to build the line.
+
+Before the line is sent, the sidecar asks the hub whose session it is and
+refuses unless the hub's own record says it is the sender's: created by
+them, or run as a member and started by them, or run as a member the
+minter's list lets them start as. It does this in every signing mode. The
+coordinator refuses first; this is the check that does not depend on it. A
+hub that does not answer is "cannot tell", which refuses (`owner_unchecked`).
+
+The hub's answer travels back as fields, each held to its shape: `sent`,
+`position`, `queuedMessages`, `interrupted`, `why`. Each session in a health
+frame says how many messages wait for it (`queuedMessages`, null when the
+hub did not say) and whether an interrupt would stop it (`interruptible`).
+
+What became of each message is an event (`session.message-queued`,
+`-delivered`, `-dropped`) with who sent it and how many bytes, read off the
+hub's own list by the watcher. The sidecar sends the fields and the
+coordinator writes the sentence. On its first look after a restart the
+watcher says nothing that was already there, except a message dropped in the
+last two minutes: that is the restart's own doing, and somebody is waiting
+to hear it.
+
 ## Still to build
 
 - **Verifying the rootless mapping.** The fleet deploys rootless podman

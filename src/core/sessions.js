@@ -8,7 +8,8 @@
 // protocol and no stale-row reaper, because there are no two planes that can
 // drift apart. tmux is asked directly, every time.
 
-import { hasSession, listSessions, newSession, killSession, capturePane, sendKeys } from './tmux.js';
+import { hasSession, listSessions, newSession, killSession, capturePane, sendKeys, captureScreen, captureScreenStyled, typeText } from './tmux.js';
+import { Messages } from './messages.js';
 import {
   buildCommand,
   verifyRemoteControl,
@@ -59,6 +60,17 @@ import { log } from '../log.js';
  *   that names a remedy the reader cannot reach is the failure this field
  *   removes.
  */
+
+/**
+ * What a stop says about the messages that were waiting to be typed into the
+ * session (`send`): how many went with it, or nothing when none did.
+ *
+ * @param {number} dropped
+ */
+function droppedNote(dropped) {
+  if (!dropped) return '';
+  return `\n${dropped === 1 ? '1 message that was waiting to be typed into it was' : `${dropped} messages that were waiting to be typed into it were`} dropped, and will not be typed.`;
+}
 
 /** What a session's record says when an engine behind the runner is brought back: a new conversation, never "resumed". @param {string} engine  its name in words */
 function notResumed(engine) {
@@ -177,6 +189,73 @@ export class SessionManager {
     // link that cannot come.
     /** @type {Map<string, string>} */
     this.noRemoteControl = new Map();
+    // WHEN EACH SESSION LAST SAID IT TOOK A PROMPT (its UserPromptSubmit),
+    // which is how a message typed into it is known to have been taken
+    // (messages.js). `activity` holds only the LAST hook, and a short turn
+    // has gone from UserPromptSubmit to Stop before anybody looks.
+    /** @type {Map<string, number>} */
+    this.lastSubmit = new Map();
+    // THE MESSAGES WAITING TO BE TYPED INTO RUNNING SESSIONS (`send`,
+    // protocol 34), and the one thing on this box that types them
+    // (messages.js). Held here beside `activity` because this is the process
+    // that hears a session's hooks and owns tmux. The words are in memory
+    // and nowhere else; what the last life of this process left waiting is
+    // on the records as who and how much, and is reported now as dropped.
+    this.messages = new Messages({
+      pane: {
+        screen: (name) => captureScreen(name),
+        styled: (name) => captureScreenStyled(name),
+        type: (name, text) => typeText(name, text),
+        key: (name, key) => void sendKeys(name, [key]),
+      },
+      look: (name) => this.#seenForMessage(name),
+      keep: (name, queued) => {
+        if (this.registry.has(name)) this.registry.upsert(name, { queued });
+      },
+      log,
+    });
+    this.messages.recover(this.registry.list());
+    if (hooks) hooks.messages = this.messages;
+  }
+
+  /**
+   * What the message queue needs to know about a session, asked each time
+   * (messages.js, Seen), or null for a name with no record.
+   *
+   * @param {string} name
+   * @returns {import('./messages.js').Seen|null}
+   */
+  #seenForMessage(name) {
+    const rec = this.registry.get(name);
+    if (!rec) return null;
+    return {
+      running: rec.status === 'running' && hasSession(name),
+      engine: rec.engines?.[rec.engineAt ?? 0]?.engine ?? DEFAULT_ENGINE,
+      phase: this.activity.get(name)?.phase ?? null,
+      submitAt: this.lastSubmit.get(name) ?? null,
+      starting: this.inFlight.has(name) || this.handingOn.has(name),
+      choosing: this.awaitingChoice.has(name),
+    };
+  }
+
+  /**
+   * Type a message into a running session's prompt, as its own person's
+   * next words; or put it in line, when the session is not at a resting
+   * prompt (`send`, protocol 34; messages.js has the rules).
+   *
+   * WHOSE SESSION IT IS IS NOT ASKED HERE. The hub types what it is handed
+   * and asks nobody whose prompt it is, as it does for `answer`: the fleet's
+   * coordinator decided that from who was asking, and this box's sidecar
+   * checked it again against these records before it called (sidecar.js).
+   * Somebody on the box with the hub's own token is this box's operator.
+   *
+   * @param {{ name: string, text: string, actor?: string|null, id?: string|null, interrupt?: boolean }} m
+   * @returns {Promise<import('./messages.js').SendResult>}
+   */
+  async send({ name, text, actor = null, id = null, interrupt = false }) {
+    if (!isValidName(name)) return { ok: false, code: 'bad_params', message: nameError(name) };
+    this.reconcile();
+    return this.messages.send({ name, text, by: actor, id, interrupt });
   }
 
   // --- reconciliation -----------------------------------------------------
@@ -221,6 +300,10 @@ export class SessionManager {
           stoppedAt: Date.now(),
         });
         log.info(`reconcile: ${rec.name} ended`);
+        // WHAT WAITED TO BE TYPED INTO IT has no prompt to go to: dropped,
+        // and said (messages.js).
+        this.messages.drop(rec.name, 'ended');
+        this.lastSubmit.delete(rec.name);
         // ITS CONTAINER GOES, AND WHAT IT PRINTED STAYS: it ran without
         // `--rm` so that `logs` can still say why it ended (podman.js,
         // retireSandboxContainer).
@@ -321,6 +404,15 @@ export class SessionManager {
         // pane is between two processes, and the watcher must not read that
         // as a session that came back to its prompt, or as one that ended.
         ...(this.handingOn.has(rec.name) ? { handingOn: true } : {}),
+        // HOW MANY MESSAGES WAIT TO BE TYPED INTO IT (`send`, protocol 34).
+        // A count, for a row to say "1 message waiting"; who sent each and
+        // how big is `queued` on the record, and the words are nowhere.
+        // AND WHETHER AN INTERRUPT WOULD STOP IT (messages.js canInterrupt),
+        // so a phone offers "Interrupt it first" only where pressing it does
+        // something (C-2).
+        ...(rec.status === 'running'
+          ? { queuedMessages: this.messages.waiting(rec.name), interruptible: this.messages.canInterrupt(rec.name, rec.engines?.[rec.engineAt ?? 0]?.engine ?? DEFAULT_ENGINE) }
+          : {}),
         // HOW FULL ITS WINDOW IS, from whichever reader can see the transcript:
         // the hook inside a sandbox, or this process for a session on the
         // box. Null is CANNOT TELL — not running, no assistant turn yet, no
@@ -896,6 +988,16 @@ export class SessionManager {
       // old one, and the pane is the only witness until it speaks again.
       this.#newLife(name);
       this.#clearLastLife(name);
+      // A queue belongs to the life that ended: a session brought back
+      // starts with nothing waiting, and anything that somehow still was is
+      // reported as dropped rather than typed into a conversation resumed
+      // hours later. EXCEPT A SESSION HANDED TO ITS NEXT ENGINE, which is
+      // the same session with another process in its pane: what waits is
+      // typed at the next engine's prompt, and whether that engine collects
+      // its own messages is for it to say again (messages.js, newPane).
+      if (handedOn) this.messages.newPane(name);
+      else this.messages.drop(name, 'ended');
+      this.lastSubmit.delete(name);
       const spawned = newSession({ name, cwd, command, nice: this.cfg.sessionNice });
       // Counted as warming from here, whether or not it lives: a start that
       // died is cheap to over-count for ninety seconds, and one that lived
@@ -1031,12 +1133,13 @@ export class SessionManager {
       }
       // NOT A FAILURE TO DIAGNOSE. The session is working; it just cannot
       // have a link, and the reason is the whole answer — no output to quote
-      // and no pane to look at. With no task or profile either, nothing can
-      // ever give it work: no verb sends text to a running session, so that is
-      // said too, with the way to start one that has a job.
+      // and no pane to look at. With no task or profile either, it sits at
+      // its prompt with nobody able to drive it by hand, so the one way to
+      // give it work is said: a message (`send`, protocol 34). Until 34
+      // nothing could, and this said to stop it and start again with a task.
       if (rc.noLink) {
         const idle = !resumeUuid && !(typeof prompt === 'string' && prompt.trim())
-          ? ' Nothing was asked of it either, and nothing else can hand it work, so it will sit at its prompt: stop it and start it again with a task.'
+          ? ' Nothing was asked of it either, so it sits at its prompt until it is sent a message, which is the way to give it work now.'
           : '';
         return { ok: true, message: `${cap(verb)} "${name}" in ${cwd}. ${rc.detail}${idle}`, session: this.registry.get(name) ?? rec };
       }
@@ -1285,6 +1388,11 @@ export class SessionManager {
       return { ok: false, message: `Could not stop "${name}": ${detail}` };
     }
     this.#newLife(name);
+    // WHAT WAITED TO BE TYPED INTO IT IS DROPPED, and the reply says how
+    // many: a message that sat in line and then silently never arrived is
+    // the one thing a queue must not do.
+    const dropped = this.messages.drop(name, 'stopped');
+    this.lastSubmit.delete(name);
     // The words a later engine would have been handed are for a session
     // that is running. A resume is Claude Code's own conversation again.
     this.firstMessages.delete(name);
@@ -1313,8 +1421,8 @@ export class SessionManager {
         // present self recovered the result only because the transcript
         // survives.
         ? `Stopped "${name}". Its conversation is kept — /resume ${name} brings it back.\n` +
-          'Its console output is gone with the container; the transcript usually still has it.'
-        : `Stopped "${name}".`,
+          'Its console output is gone with the container; the transcript usually still has it.' + droppedNote(dropped)
+        : `Stopped "${name}".${droppedNote(dropped)}`,
       session: updated,
     };
   }
@@ -1341,6 +1449,8 @@ export class SessionManager {
     if (this.cfg.binTtlMs > 0) {
       if (hasSession(name)) killSession(name);
       this.#newLife(name);
+      this.messages.drop(name, 'stopped');
+      this.lastSubmit.delete(name);
       if (this.cfg.sandbox) {
         void this.hooks?.close(name);
         // The CONTAINER stops; the VOLUMES stay. That is the whole
@@ -1440,6 +1550,8 @@ export class SessionManager {
   purge({ name }) {
     if (!isValidName(name)) return { ok: false, message: nameError(name) };
     if (hasSession(name)) killSession(name);
+    this.messages.drop(name, 'stopped');
+    this.lastSubmit.delete(name);
 
     let volumes = '';
     if (this.cfg.sandbox) {
@@ -1632,6 +1744,12 @@ export class SessionManager {
       return { ok: true, phase: null };
     }
     this.activity.set(name, { phase, event, detail, at, context: context ?? prev?.context ?? null });
+    // IT TOOK A PROMPT: what a message typed into it is confirmed by.
+    if (event === 'UserPromptSubmit') this.lastSubmit.set(name, at);
+    // BACK AT ITS PROMPT: the next message waiting for it, if one is
+    // (`send`, messages.js). Its own word that it is at rest, heard the
+    // moment it says so, which is why the queue lives in this process.
+    if (phase === 'ready') this.messages.onReady(name);
     // A TURN JUST ENDED, so its archive has something new (core/archive.js,
     // ArchivePacer). From working only: a second Notification while already
     // at the prompt is not another turn.

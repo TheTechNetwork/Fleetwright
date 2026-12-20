@@ -309,6 +309,11 @@ export class SessionWatcher {
     /** @type {Map<string, number>} */
     this.blockedAt = new Map();
     this.blockedSeen = false;
+    // Which of the hub's message events have been said already, by key
+    // (#messages), and whether its list has been read once yet.
+    /** @type {Set<string>} */
+    this.messagesSaid = new Set();
+    this.messagesSeen = false;
     // What each session's checkpoints were last said to be failing for, when
     // its last pass was, and how many passes in a row have failed
     // (#checkpoints).
@@ -354,6 +359,7 @@ export class SessionWatcher {
 
     this.#signins(quiet, state.engineSignins);
     this.#blocked(quiet, state.egressBlocked);
+    this.#messages(quiet, state.messageEvents);
     this.#checkpoints(quiet, state.sessions);
 
     const sessions = Array.isArray(state.sessions) ? state.sessions : [];
@@ -998,6 +1004,53 @@ export class SessionWatcher {
         text: lan ? 'was refused a site on this machine’s own network, which its sessions may not reach' : 'was refused a site that is not on the list of sites it may reach',
       });
     }
+  }
+
+  /**
+   * What became of each message sent to a session here (`send`, protocol
+   * 34; the hub's `messageEvents`, core/messages.js), each said once: that
+   * it waits and where in line, that it was typed and how that is known, or
+   * that it was dropped and why. With who sent it and how many bytes.
+   *
+   * THE FIELDS AND NO SENTENCE. The coordinator writes what the feed says
+   * from these, each held to its shape there (core.js messageEventText), so
+   * this box contributes a count, an address and a word; and it has no words
+   * of the message to contribute, because the hub's list has none.
+   *
+   * WHAT IS ALREADY THERE WHEN THIS WATCHER FIRST LOOKS IS NOT SAID, with
+   * one exception: a restart is not news, but a message DROPPED in the last
+   * two minutes is. A machine that restarts takes this process down with the
+   * hub, and "your message was lost in the restart" is the one of these
+   * events somebody is waiting to hear.
+   *
+   * @param {boolean} quiet @param {unknown} list
+   */
+  #messages(quiet, list) {
+    if (!Array.isArray(list)) return;
+    const first = !this.messagesSeen;
+    this.messagesSeen = true;
+    const now = Date.now();
+    for (const e of list.slice(-200)) {
+      if (!e || typeof e.key !== 'string' || typeof e.name !== 'string' || !['queued', 'delivered', 'dropped'].includes(e.kind)) continue;
+      if (this.messagesSaid.has(e.key)) continue;
+      this.messagesSaid.add(e.key);
+      if (first && !(e.kind === 'dropped' && Number.isFinite(e.at) && now - e.at < 120_000)) continue;
+      // Said even on the quiet first pass: that pass is quiet so a restart
+      // does not announce what was already there, and this is the one thing
+      // the restart itself did.
+      this.#fire(first ? false : quiet, {
+        event: `session.message-${e.kind}`,
+        name: e.name,
+        by: typeof e.by === 'string' ? e.by.slice(0, 260) : null,
+        bytes: Number.isSafeInteger(e.bytes) ? e.bytes : null,
+        ...(e.kind === 'queued' && Number.isSafeInteger(e.position) ? { position: e.position } : {}),
+        ...(e.kind === 'delivered' ? { waitedMs: Number.isSafeInteger(e.waitedMs) ? e.waitedMs : 0, interrupted: e.interrupted === true, confirmed: e.confirmed } : {}),
+        ...(e.kind === 'dropped' ? { why: e.why } : {}),
+      });
+    }
+    // As many as the hub keeps, and no more: a key it has let go of will not
+    // come back to be said twice.
+    if (this.messagesSaid.size > 400) this.messagesSaid = new Set([...this.messagesSaid].slice(-200));
   }
 
   /**

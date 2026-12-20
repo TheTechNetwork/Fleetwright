@@ -188,6 +188,35 @@ parameters are made from the verb table. `tree` from an MCP client is
 refused (a session heads a tree only under the grant a phone signs with its
 start), and the other two are the fleet's to write and are removed.
 
+## Sending a running session a message
+
+`fleet_send` types a message into a running session's prompt, as its next
+instructions (`send`, protocol 34; [`task-at-start.md`](./task-at-start.md),
+"v34"). Until 34 the tool descriptions told an agent that nothing could send
+a session a second message; they now say how.
+
+- **`name`, `text`, and `interrupt`** (true or false). `text` is words and
+  line breaks, up to 8,000 bytes. For a Claude Code session it may not start
+  with `/` or `!` or end with a backslash, and the refusal says why.
+- **Whose session.** One started in this conversation, or one the fleet
+  records as started by the person the client acts for. Anything else is
+  refused before it leaves the MCP server, as `fleet_stop` is.
+- **What comes back** is one of three words, and an agent should read which.
+  `delivered`: the session took it. `typed`: the keys went in at its prompt
+  and nothing has confirmed it yet; do not send it again without looking
+  (`fleet_peek`). `queued`: it is working or asking something, the message
+  waits, and `position` says where in line. A queued message is typed when
+  the session is back at its prompt, is never typed into a question, and is
+  dropped after a day or when the session stops; `fleet_events` says which.
+- **`interrupt: true`** stops what the session is doing first. It presses
+  Esc only while the session is working, and the reply's `interrupted` says
+  whether it did.
+- **On a machine that takes only what a person signed**, an MCP client needs
+  a grant of its own for this: in the Fleetwright app, You, Delegations, "Send
+  messages to my sessions" under An MCP client, then Allow. It is its own
+  switch, off until turned on, and the usual grant for an MCP client does not
+  cover it. Without it the refusal says exactly that.
+
 ## What is not exposed, and why that is a policy rather than a lock
 
 ```

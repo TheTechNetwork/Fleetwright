@@ -496,6 +496,25 @@ of Cloudflare and untrue of GitHub — it reports for classic tokens and not for
 app or fine-grained ones. That is a property of the token, not of the provider,
 and the catalogue's `wants` was already on screen to tell them apart.
 
+## A message for a running session
+
+Protocol 34 (`send`) gave a running session's page a message field, on both
+phones, in the same words (`SendWords`, held by
+`test/send-ios-in-apps.test.js` and `test/send-android-in-apps.test.js`
+against `test/helpers/send-words.js`).
+
+| | iPhone | Android |
+|---|---|---|
+| Field drawn only when the fleet says you may send (`maySend`), the session runs and is not asking | `SessionView.canSend` | `SessionSheet`, `canSend` |
+| "Interrupt it first", only while it works and its machine says one would stop it | `interruptible == true` | the same |
+| "It's working" only when told it is mid-turn | `atRest == false` | `midTurn == true`, read apart from the row's `atRest`, which reads silence as false |
+| A failed send keeps the words and says nothing was sent | the thrown error, then `SendWords.kept` | a reply that is not ok and has no code, then `SendWords.KEPT` |
+| Never held in the Outbox | not in `Outbox.holdable` | not in `Outbox.HOLDABLE` |
+| An MCP client's grant for sending, behind its own switch | `DelegationsView`, `allowMCP(send:)` | `YouScreen`, `allowMcp(…, sendToo)` |
+
+Neither phone says what became of a message in its own words: that is the
+machine's sentence, shown as it came.
+
 ## What is actually proven about the apps
 
 Written because a beta tester found **four documents giving four answers** and

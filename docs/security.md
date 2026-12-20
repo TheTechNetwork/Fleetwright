@@ -225,8 +225,18 @@ gained in v2. Concretely it can:
   instructed can reach is whatever that member's session can reach: their
   linked Claude account or a runner's kept login, their seeded provider
   tokens, the per-repository GitHub tokens the App mints for a runner, for
-  the job's life. Text into a session that is already running still has no
-  route;
+  the job's life;
+- **type into a session that is already running** (`send`, protocol 34,
+  decided by the owner on 19 Dec 2026), on a machine that takes unsigned
+  work. Until 34 a compromised coordinator could write a session's first
+  instructions and no later ones. Now it can add to them, in the name of the
+  session's own person, because on such a machine the sender's name is the
+  coordinator's word. Two things it still cannot do there: type into a
+  session as somebody the machine's own record does not name as its person
+  (the machine checks, SEC-PROTO-3.1a), or put anything into a question,
+  which is still answered by ordinal. A machine that takes only signed work
+  refuses a send its person did not sign or delegate, so there this is not
+  open at all;
 - `unlink` any member (denial), `stop`/`forget`/`purge` sessions, `reboot` hosts.
 
 **What it still cannot do:** read a refresh token or App private key (it never
@@ -1711,7 +1721,10 @@ of these hold**; if any fails, it widens §4.1 and the change MUST say so.
 1. it takes **no free text that reaches a terminal or a model's context** — an
    ordinal, an enum, a charset-checked name, or a `secret` typed for handling,
    never a `text`/`say`/`reply` that a `--dangerously-skip-permissions` session
-   would execute (`plan.md §4`);
+   would execute (`plan.md §4`). **Two verbs do, each by the owner's
+   decision and each with its bound written down:** `start.task` (v7) and
+   `send.text` (v34, decided 2026-12-19; SEC-PROTO-3.1a below). Neither is a
+   precedent for a third;
 2. it takes **no identity-shaped parameter** (`email`/`owner`/`account`/`user`)
    — aiming is by `scope`, resolved from the verified actor, never named;
 3. it takes **no path** — the coordinator cannot express a working directory;
@@ -1724,6 +1737,54 @@ of these hold**; if any fails, it widens §4.1 and the change MUST say so.
 *Falsify:* a test refuses any identity-shaped param name on any verb; `NAME_RE`
 anchoring; the `secret` type's charset. Point (4) is checkable only by a reviewer
 holding this list — that is what §11 is for.
+
+**SEC-PROTO-3.1a** — `send` (protocol 34) types a person's words into a
+running session's prompt. It is the one verb that carries free text to a
+session that already exists, and these MUST all hold, or the change that
+breaks one widens §4.1 and says so:
+
+1. **Only the session's own person.** The coordinator places a send by whose
+   session it is, with no admin bypass (`scheduler.js`, `OWNER_ONLY`), and for
+   a member's session by who may *start as* the member, not who manages it.
+   The machine MUST check again against the hub's own record of the session
+   (`sidecar.js`, `#heldToOwner`), in every signing mode, and MUST refuse when
+   the hub cannot say whose it is.
+2. **Signed as a plain start is, and no more loosely.** A machine that takes
+   only signed work takes a send only signed or under a grant.
+3. **An MCP client under a grant of its own.** `send` is in no standing
+   grant; the grant that covers it names that verb and nothing else
+   (`MCP_OWN_GRANT_VERBS`).
+4. **The words are never on a command line.** They travel as a field beside
+   the hub's `/send <name>` line; nothing of them is read to build the line.
+5. **Typed only at a resting prompt, never into a question.** A digit typed
+   into a permission dialog is an answer to it. The screen is read before the
+   first key and again before Enter, and Esc is never pressed at a dialog.
+6. **Words, not keys.** A tab, a carriage return or an escape is refused; for
+   Claude Code so is a first character of `/` or `!` and a last of a
+   backslash, each of which is a command and not a message.
+7. **Never recorded.** No event, record, log line or notification carries a
+   word of a message. What is recorded is who sent it, how many bytes, and
+   what became of it.
+8. **Never typed late or twice.** A waiting message is held in memory only,
+   dropped after twenty-four hours, and reported dropped when the hub
+   restarts.
+
+*Falsify:* `test/send-coordinator.test.js` (1 to 3 and 7 at the coordinator),
+`test/vault.test.js` "a box types a message only into…" (1 to 4 at the
+machine, with real signatures), `test/send-pane.test.js` on a real terminal
+and `scripts/claude-send-check.mjs` on the pinned Claude Code (4 to 6),
+`test/send-queue.test.js` (7 and 8).
+
+*What it does not close, said here and not hidden.* A person at the machine,
+or on Remote Control, can type into the same prompt in the instant a message
+goes in; the window is narrowed to the time between the last read of the
+screen and Enter, and is not zero. A message is instructions to an agent
+that may be running with its permission prompts off, so whoever may send one
+may do whatever that session may do; that is why the rule is the session's
+own person and nobody wider. And on a machine that takes unsigned work, a
+compromised coordinator can name anybody as the sender: the machine's own
+record stops it typing into a session as the wrong person, and does not stop
+it typing into a session as the right one (§4.1).
 
 **SEC-PROTO-4** — `answer` MUST remain an ordinal into a host-published option
 list, and its `promptId` guard MUST keep folding in a digest of the dialog body
@@ -2796,7 +2857,9 @@ Stated plainly, because omission is where a security document lies.
 Hold a change against this. If a box is unchecked, the change is not done.
 
 **Adding or changing a verb**
-- [ ] No free text reaching a terminal or model context (SEC-PROTO-3.1).
+- [ ] No free text reaching a terminal or model context (SEC-PROTO-3.1). The
+      two verbs that carry it (`start.task`, `send.text`) each took a decision
+      by the owner; a third takes another, and all eight of SEC-PROTO-3.1a.
 - [ ] No identity-shaped parameter; aiming is by `scope` (SEC-PROTO-3.2).
 - [ ] No path parameter (SEC-PROTO-3.3).
 - [ ] If it reads/writes a credential, §4.1 updated in the same change; the
