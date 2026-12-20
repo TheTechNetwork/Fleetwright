@@ -314,11 +314,15 @@ jobs:
 
       - name: What this Mac is
         # Printed and never judged. Both Mac jobs were on `macos-26` until
-        # December 2026 and moved to `xcode-27`, the same macOS with a newer
-        # Xcode, because GitHub ran out of those less often; what the steps
-        # below lean on is the operating system, its bash, Homebrew, the
-        # owner of /usr/local and the cores and memory the hub counts, so
-        # here they are for whoever next compares two images.
+        # December 2026 and moved to `xcode-27` because GitHub ran out of
+        # those less often. The name hides what moved with them: `xcode-27`
+        # was macOS 27.0.1 that month and `macos-26` was macOS 26.7.3, so
+        # these jobs prove the installer on macOS 27 now, and nothing here
+        # installs on macOS 26 (docs/ci.md, "The week of 13 to 19 December
+        # 2026", has what was compared). What the steps below lean on is the
+        # operating system, its bash, Homebrew, the owner of /usr/local and
+        # the cores and memory the hub counts, so here they are for whoever
+        # next compares two images, or finds this one has moved again.
         run: |
           sw_vers
           echo "cores: $(sysctl -n hw.ncpu), memory: $(( $(sysctl -n hw.memsize) / 1024 / 1024 )) MB, $(uname -m)"

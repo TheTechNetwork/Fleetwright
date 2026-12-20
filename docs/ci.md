@@ -115,7 +115,8 @@ to that list, or it stays unrun.
 way: the line Add a machine shows, which fetches a release, checks it and
 runs the installer inside it, with the packaged layout, the update helper and
 the watchdog that only a release has. **`phone-path` is that way**, on an
-`xcode-27` runner, with no secrets and nothing published.
+`xcode-27` runner (macOS 27 in December 2026), with no secrets and nothing
+published.
 
 What it proves, in order:
 
@@ -344,10 +345,21 @@ it:
   launchd needs already made and owned, which is the very thing that kept
   both daemons from starting on the first macOS runner. A failure in the
   first would leave the second either unrun or on a half installed box.
-- **`xcode-27` for both.** The same macOS with a newer Xcode, which these
-  jobs do not use; the `install` job prints what the Mac is (the operating
-  system, its two bashes, Homebrew, the owner of `/usr/local`, cores and
-  memory) so the next comparison of two images has something to compare.
+- **`xcode-27` for both, which is a trade and not only a move.** The name
+  says Xcode, and the image is also a newer macOS: on 20 December 2026
+  `xcode-27` was macOS 27.0.1 where `macos-26` was macOS 26.7.3. The rest
+  these jobs lean on is the same on both: `/bin/bash` 3.2.57 and no other
+  bash, Homebrew in `/opt/homebrew` with its own node, no tmux, a
+  `/usr/local/bin` the runner's account owns, three cores and 7 GB. Both
+  jobs pass on it, and the installer printed the same lines on the two
+  images, bar the version of tmux Homebrew had that day and the host's
+  name; so did every step of the phone's path. So these jobs now prove the
+  installer on macOS 27, and nothing in CI installs on macOS 26 any more.
+  It was done because GitHub ran out of `xcode-27` Macs less often (20%
+  against 34% above). Putting `install` back on `macos-26` would test both
+  systems, at the price of asking the pool that ran dry more often for one
+  Mac in every run. The `install` job prints what its Mac is, so the next
+  comparison of two images has something to compare.
 - **A second automatic re-run**, below.
 
 What still needs a person: a run that is dropped three times; a job that got
