@@ -28,9 +28,9 @@
 //             handle and no `tasks/get`
 //   send      a terminal session: a `fleet_send` that has to wait is a
 //             handle, the CLI polls `tasks/get`, and when the box says the
-//             message was typed the model is sent a turn of its own, with
-//             nobody typing, holding the fleet's sentence and never the
-//             message's words
+//             message was typed, and not before, the model is sent a turn of
+//             its own, with nobody typing, holding the fleet's sentence and
+//             never the message's words
 //   start     the same for a `fleet_start` that went to work, when the box
 //             says the session is back at its prompt
 //   quiet     the watcher's `notifications/message`, which the modern
@@ -94,16 +94,28 @@ async function startFleet() {
   /** What the stand-in box did, in order, for the report. @type {string[]} */
   const did = [];
   const health = () => core.onHostMessage('box', { v: PROTOCOL_VERSION, kind: 'health', hostId: 'box', health: { hostId: 'box', protocol: PROTOCOL_VERSION, labels: [], maxSessions: 5, running: Object.keys(sessions).length, free: 3, resumable: [], sessions: Object.values(sessions), loadavg: [0, 0, 0], loggedIn: true, claudeAccounts: 1, hub: { reachable: true }, sandboxed: true } });
+  // Every send gets an id of its own, as a real box gives one. The
+  // coordinator remembers for ten minutes what a box said about each message,
+  // by box, id and sender, so a task can end on a delivery that came before
+  // it was asked about. One id for every send let the terminal session's task
+  // end at once on the `-p` run's delivery, and the send line pass on the
+  // wrong event.
+  let sends = 0;
+  /** Sends the box has not yet said were typed. */
+  let untyped = 0;
   core.hostConnected('box', (/** @type {any} */ msg) => {
     if (msg.kind !== 'intent') return;
     /** @type {any} */
     let reply = { ok: true, text: 'done' };
     if (msg.verb === 'send') {
-      reply = { ok: true, text: '"probe" is working, so nothing was typed. Your message is next in line and is typed when it is back at its prompt.', sent: 'queued', position: 1, queuedMessages: 1, why: 'working', messageId: 'check-msg-1' };
-      did.push('send: queued, as check-msg-1');
+      const messageId = `check-msg-${++sends}`;
+      reply = { ok: true, text: '"probe" is working, so nothing was typed. Your message is next in line and is typed when it is back at its prompt.', sent: 'queued', position: 1, queuedMessages: 1, why: 'working', messageId };
+      did.push(`send: queued, as ${messageId}`);
+      untyped += 1;
       setTimeout(() => {
-        did.push('send: the box says check-msg-1 was typed');
-        void core.onHostMessage('box', { v: PROTOCOL_VERSION, kind: 'event', event: 'session.message-delivered', name: 'probe', by: `fleet:${who.email}`, bytes: Buffer.byteLength(String(msg.params?.text ?? '')), waitedMs: DONE_AFTER_MS, interrupted: false, confirmed: 'hook', messageId: 'check-msg-1' });
+        untyped -= 1;
+        did.push(`send: the box says ${messageId} was typed`);
+        void core.onHostMessage('box', { v: PROTOCOL_VERSION, kind: 'event', event: 'session.message-delivered', name: 'probe', by: `fleet:${who.email}`, bytes: Buffer.byteLength(String(msg.params?.text ?? '')), waitedMs: DONE_AFTER_MS, interrupted: false, confirmed: 'hook', messageId });
       }, DONE_AFTER_MS);
     } else if (msg.verb === 'start') {
       const name = String(msg.params?.name || 'job');
@@ -139,7 +151,9 @@ async function startFleet() {
     return answer(404, { ok: false });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
-  return { origin: `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (server.address()).port}`, token, did, close: () => server.close() };
+  /** Resolves once the box has said every message so far was typed. */
+  const typed = async () => { while (untyped > 0) await sleep(100); };
+  return { origin: `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (server.address()).port}`, token, did, typed, close: () => server.close() };
 }
 
 /**
@@ -303,7 +317,11 @@ async function check(bin, { pinned, network }) {
   hold('p: the call declares no MCP tasks, and is answered as it always was', Boolean(pCall && !pCall.m.params?._meta?.['io.modelcontextprotocol/clientCapabilities']?.extensions?.['io.modelcontextprotocol/tasks'] && pAnswer?.m?.result?.resultType === 'complete' && /next in line/.test(pAnswer.m.result.content?.[0]?.text ?? '')), `${String(p.stdout ?? '').slice(0, 400)}${String(p.stderr ?? '').slice(0, 400)}${p.error ? `\n${p.error.message}` : ''}\nthe wire: ${pw.map((x) => `${x.dir} ${JSON.stringify(x.m).slice(0, 200)}`).join('\n')}\nthe model: ${stub.requests.map((r) => `${r.kind}: ${r.user.slice(0, 200)}`).join('\n')}`);
   hold('p: no tasks/get', !pw.some((x) => x.m?.method === 'tasks/get'));
 
-  // send and start: one terminal session, as the fleet runs one.
+  // send and start: one terminal session, as the fleet runs one. Not before
+  // the box has said the `-p` run's message was typed: told any later, it
+  // could land inside the CLI's poll interval and a turn about it would look
+  // on time. Told first, a turn about it is at once, and the send line says so.
+  await fleet.typed();
   const vars = Object.entries(env).map(([k, v]) => `${k}=${shq(String(v))}`).join(' ');
   newSession({ name: 'tasks', cwd: world.dirs.trusted, command: `env -i TERM="$TERM" ${vars} ${shq(bin)} --mcp-config ${shq(config('t'))} --strict-mcp-config --allowedTools ${shq(tools)}; echo "${EXITED} with $?]"; sleep 3600` });
   const screen = () => captureScreen('tasks');
@@ -338,9 +356,14 @@ async function check(bin, { pinned, network }) {
   const handle = tw().find((x) => x.dir === '<<<' && x.m?.result?.resultType === 'task');
   hold('send: a fleet_send that has to wait is answered with an MCP task handle', Boolean(handle), readFileSync(log('t'), 'utf8').split('\n').filter((l) => / (ERR|ENV) |tools\/call|"id":1,/.test(l)).join('\n').slice(0, 3000));
   hold('send: the CLI polls tasks/get', tw().some((x) => x.dir === '>>>' && x.m?.method === 'tasks/get'));
-  hold('send: the model is told, in a turn of its own, that the message was typed', Boolean(sent.got), stub.requests.map((r) => `${r.kind}: ${r.user.slice(0, 160)}`).join('\n'));
+  // Timed from the call on the wire, and no sooner than the box says the
+  // message was typed: a turn any earlier was about some other message, and
+  // must not pass for this one.
+  const sendCall = tw().find((x) => x.dir === '>>>' && x.m?.method === 'tools/call' && x.m.params?.name === 'fleet_send');
+  const sendAfter = sent.got && sendCall ? sent.got.at - sendCall.at : null;
+  hold(`send: the model is told, in a turn of its own and no sooner than ${DONE_AFTER_MS / 1000} s after the call, that the message was typed`, sendAfter !== null && sendAfter >= DONE_AFTER_MS, `${sendAfter === null ? (sendCall ? 'no such turn' : 'no fleet_send call on the wire') : `the turn came ${(sendAfter / 1000).toFixed(1)} s after the call, before the box could have said this message was typed`}\n${stub.requests.map((r) => `${r.kind}: ${r.user.slice(0, 160)}`).join('\n')}`);
   if (sent.got) {
-    console.log(`         the model was sent, ${((sent.got.at - sent.typedAt) / 1000).toFixed(1)} s after the call, with nothing typed: ${notification(sent.got.user)}`);
+    console.log(`         the model was sent, ${((sent.got.at - (sendCall?.at ?? sent.typedAt)) / 1000).toFixed(1)} s after the call, with nothing typed: ${notification(sent.got.user)}`);
     hold('send: and never the message’s words', !sent.got.user.includes('MCP-TASKS-CHECK-WORDS'));
   }
 
