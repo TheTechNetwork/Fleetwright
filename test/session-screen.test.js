@@ -125,11 +125,34 @@ test('the dock\u2019s button reads as a button, in the same colours on both phon
   }
   assert.deepEqual(pairs.iOS, pairs.Android, 'the two phones fill the dock\u2019s button differently');
   // And the button wears them, on each phone.
-  // iOS: the page's one filled button (Page.swift, PrimaryButton), which the
-  // dock's two actions wear.
+  // iOS: the page's one filled button (Page.swift, PrimaryButton), which
+  // each of the dock's actions wears. There are three, and the dock draws
+  // one of them at a time: Send, where a message can be sent to the session
+  // (`send`, protocol 34); Remote Control, where it runs and one cannot; and
+  // Resume, where it is stopped. Send is the dock's button in exactly the
+  // sense this test is about, the thing a thumb is meant to find, so it is
+  // held to the measured pair like the other two and not let past it.
+  //
+  // NAMED, AND COUNTED. Each of the three is found with the style on the
+  // line after it, so one of them drawn some other way fails by name; and
+  // the page has no fourth, so a new filled button cannot arrive unnoticed.
   const page = readFileSync(new URL('../apps/ios/Fleetwright/Page.swift', import.meta.url), 'utf8');
   assert.match(page, /\.foregroundStyle\(Design\.Palette\.onAccent\)[\s\S]{0,120}\.background\(Design\.Palette\.accentDeep,/);
-  assert.equal((SCREEN.match(/\.buttonStyle\(\.fleetPrimary\)/g) ?? []).length, 2, 'Remote Control and Resume, on iOS');
+  const DOCK_ACTIONS = {
+    Send: /Button\(sending \? SendWords\.sending : SendWords\.send\) \{ send\(\) \}\n\s*\.buttonStyle\(\.fleetPrimary\)/,
+    'Remote Control': /Link\("Continue in Remote Control", destination: link\)\n\s*\.buttonStyle\(\.fleetPrimary\)/,
+    Resume: /Button\("Resume"\) \{[^\n]*\}\n\s*\.buttonStyle\(\.fleetPrimary\)/,
+  };
+  for (const [action, drawn] of Object.entries(DOCK_ACTIONS)) assert.match(SCREEN, drawn, `${action} is not the dock\u2019s filled button on iOS`);
+  assert.equal((SCREEN.match(/\.buttonStyle\(\.fleetPrimary\)/g) ?? []).length, Object.keys(DOCK_ACTIONS).length, 'Send, Remote Control and Resume on iOS, and no fourth filled button');
+  // ONE AT A TIME. The three are branches of the dock's one if and else: the
+  // question first, with no filled button of its own; then the message
+  // field, which holds Send; then Remote Control alone; then Resume.
+  const dock = SCREEN.slice(SCREEN.indexOf('private var dockContent: some View'), SCREEN.indexOf('private var messageField: some View'));
+  const order = ['if let prompt = session.prompt {', '} else if canSend {', '} else if session.isRunning, let url = session.rcUrl, let link = URL(string: url) {', '} else if session.isResumable {'].map((branch) => dock.indexOf(branch));
+  assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), 'the dock\u2019s branches are not one chain, in the order the page says');
+  assert.doesNotMatch(dock.slice(order[0], order[1]), /fleetPrimary/, 'a filled button beside a question');
+  assert.equal(dock.slice(order[1], order[2]).split('messageField').length - 1, 1, 'the message field, with Send in it, is the canSend branch');
   const sheet = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/SessionSheet.kt', import.meta.url), 'utf8');
   // Android: the page's one filled button (Screens.kt, PrimaryButton).
   const screens = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/Screens.kt', import.meta.url), 'utf8');
