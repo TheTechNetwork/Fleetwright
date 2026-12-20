@@ -161,12 +161,24 @@ function fixture({ brokenReleaseInstaller = false, localInstaller = true } = {})
   return { work, dist, checkout, state, envFile, manifestFile, base: path.join(work, 'opt', 'fleetwright') };
 }
 
-/** Run the helper the way install.sh does. */
+/**
+ * Run the helper the way install.sh does.
+ *
+ * WITH A TMPDIR OF THE FIXTURE'S, and asked afterwards to be empty. The helper
+ * works in `mktemp -d` and leaves it to an EXIT trap; its last line was an
+ * `exec`, which drops the trap, so every conversion left the release behind in
+ * /tmp. This file alone left a dozen per run, and the machine running the gate
+ * ran out of disk twice before anyone looked. Asked on every route here, the
+ * refusals and the heal as well as the handoff.
+ */
 function migrate(f, extraEnv = {}) {
-  return spawnSync('sh', [HELPER], {
+  const tmp = path.join(f.work, 'tmp');
+  mkdirSync(tmp, { recursive: true });
+  const r = spawnSync('sh', [HELPER], {
     encoding: 'utf8',
     env: {
       ...process.env,
+      TMPDIR: tmp,
       FLEETWRIGHT_ENV_FILE: f.envFile,
       FLEETWRIGHT_RELEASE_MANIFEST_FILE: f.manifestFile,
       FLEETWRIGHT_BASE: f.base,
@@ -179,6 +191,8 @@ function migrate(f, extraEnv = {}) {
       ...extraEnv,
     },
   });
+  assert.deepEqual(readdirSync(tmp), [], `the helper left its work directory behind:\n${r.stdout}${r.stderr}`.slice(0, 600));
+  return r;
 }
 
 /** Write the unit a converted box has: ExecStart naming `<base>/current`. */
