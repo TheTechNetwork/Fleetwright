@@ -664,8 +664,30 @@ test('a runner collects its own session’s messages over its socket, is told to
   assert.deepEqual((await get(mine, 'wait=0')).body.message, { id: 'sock-0004', text: 'and this, urgently' });
   assert.deepEqual((await get(mine, 'wait=0')).body.message, { id: 'sock-0003', text: 'after it stopped asking' });
 
-  // Only GET, and a hub with no queue (one from before messages) has no route.
+  // THE HUB STOPPING WHILE RUNNERS WAIT ON IT. Each has an ask open, and one
+  // connection after another for as long as its session lives. A socket
+  // closes only when every connection on it has, so the asks are answered
+  // (with nothing) and no connection is kept for the next one.
+  const third = await server.open('third');
+  const held = [get(mine, 'wait=20000'), get(third, 'interrupt=20000')];
+  await new Promise((r) => setTimeout(r, 80));
+  const closing = server.closeAll().then(() => 'closed');
+  assert.equal(await Promise.race([closing, new Promise((r) => setTimeout(() => r('still open after two seconds'), 2_000))]), 'closed');
+  assert.deepEqual((await Promise.all(held)).map((r) => r.body), [{ ok: true, message: null }, { ok: true, interrupt: false }]);
+  assert.equal(queue.waiting('neighbour'), 1, 'a hub that stops threw away what waited; its next start reports it');
+});
+
+test('a hub with no queue has no route for a runner’s messages, and the route takes only GET', async (t) => {
+  const { server } = harness(t);
+  const mine = await server.open('mine');
+  /** @param {string} sock @param {string} query */
+  const get = async (sock, query) => {
+    const r = /** @type {any} */ (await rawPost(sock, '', { method: 'GET', path: `${MESSAGE_PATH}?${query}` }));
+    return { status: r.status, body: JSON.parse(r.text) };
+  };
+  // A hub from before messages: what a runner is told when it says hello.
+  assert.equal((await get(mine, 'hello=1')).status, 404);
+  server.messages = new Messages({ pane: { screen: () => '', styled: () => '', type: async () => true, key: () => {} }, look: () => null, timers: false });
   assert.equal((/** @type {any} */ (await rawPost(mine, '{}', { path: MESSAGE_PATH }))).status, 405);
-  server.messages = null;
-  assert.equal((await get(mine, 'wait=0')).status, 404);
+  assert.equal((await get(mine, 'hello=1')).status, 200);
 });

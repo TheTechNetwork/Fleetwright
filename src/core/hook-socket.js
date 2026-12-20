@@ -334,6 +334,8 @@ export class HookSocketServer {
     // An ask it still holds is answered first, or the server would not close
     // until the fleet had: not known, since it may already have gone (H8).
     this.fleetAsks?.drop(name);
+    // And a runner's ask for a message, for the same reason.
+    this.messages?.letGo(name);
     const server = this.servers.get(name);
     if (server) {
       this.servers.delete(name);
@@ -356,6 +358,7 @@ export class HookSocketServer {
    */
   async closeAll() {
     this.fleetAsks?.drop(null);
+    this.messages?.letGo(null);
     const servers = [...this.servers.values()];
     this.servers.clear();
     await Promise.all(servers.map((server) => new Promise((resolve) => server.close(() => resolve(null)))));
@@ -588,6 +591,12 @@ export class HookSocketServer {
   async #message(name, req, res) {
     if (!this.messages) return json(res, 404, { ok: false, error: 'not found' });
     if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'GET only' });
+    // ONE CONNECTION AN ASK. A runner asks every couple of seconds for as
+    // long as its session lives, and on a connection kept alive between
+    // asks this socket could never be closed: closing waits for every
+    // connection, and that one is never idle long enough to be dropped. A
+    // hub being stopped would wait on every engine session it has.
+    res.setHeader('connection', 'close');
     const query = new URLSearchParams((req.url || '').split('?')[1] ?? '');
     const held = (/** @type {string} */ key) => {
       const n = Number(query.get(key));
