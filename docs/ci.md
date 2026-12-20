@@ -18,7 +18,7 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `worker.yml` — `container` | the same PRs, plus `scripts/container-smoke.sh` — builds `worker/Containerfile` under docker and drives it: pin, a real host enrolling, a restart, the state surviving it, a fresh machine joining with a join token through the installer’s own code | none |
 | `worker.yml` — `lasting` | PRs touching a lasting machine's first boot: `install/` (the installer, `fleetwright-vm-join`, the package's own scripts, the units), the first-boot lines (`src/fleet/host/vm-image.js`, `xo-pools.js`), what spends a join token on the machine (`vm-join.js`, `identity.js`, `src/core/join.js`) and in the coordinator (`join-tokens.js`, `hosts.js`, `src/fleet/protocol/lasting.js`), `src/core/kvm.js`, `worker/Containerfile`, the package's builders, or `scripts/lasting-smoke.mjs`; a push to `main` that changed one of them; every merge-queue run. Builds the host package twice and runs `scripts/lasting-smoke.mjs`: the coordinator from `worker/Containerfile` in workerd, a join token minted by its own `lasting` verb (asked of a stand-in for the box that manages the hypervisor), and a Debian 13 under systemd with the package installed as a machine image installs it and the join script from before lasting machines. That machine's first boot is then run as cloud-init's last stage runs it, twice: told it may not update itself, it is refused on its console and never powered off; allowed, it takes the newer build from a directory standing in for the fleet's apt repository, runs the real `fleetwright-vm-join` and the real installer with nobody there, and the job fails unless the coordinator lists it as a lasting machine made on that cluster, the token is spent and on no disk, in no log and in no process's environment, the machine has its name, sandboxing is on with podman installed and the service user running a container of the session image it pulled, both services are up and come back after a restart, nothing is scheduled to power it off, the service user is in `kvm` and the machine's health says microVMs are available (the runner has `/dev/kvm`), and the same token spent again is refused and takes the machine out of the fleet. **Not shown:** a hypervisor making the clone, the join reaching the guest, cloud-init itself (and so the copy of the user-data it keeps under `/var/lib/cloud`, which on Xen Orchestra holds the token: `hypervisors.md`, "How a clone joins"), the cloud-init drive wiped or said as not, nested virtualization passed through, the fence, and the fleet's signed apt repository | none |
 | `worker.yml` — `gate` (`Worker passed`) | every push, PR and merge-queue run | none |
-| `sandbox.yml` — `smoke` | PRs and pushes touching `sandbox/` (and, on a PR, `scripts/opencode-safe-check.mjs`, `scripts/reverse-api-smoke.mjs`, `scripts/egress-smoke.mjs` and the hub code the egress probe measures: `src/core/egress*.js`, `src/config.js`, `src/core/sandbox-args.js`, `src/core/sandbox-userns.js`, `src/core/podman.js`, `src/core/accounts.js`, `src/core/sandbox-variant.js`; and `scripts/egress-allow-smoke.mjs` with the box code a site allowed from a phone crosses: `src/fleet/protocol/egress.js`, `src/fleet/protocol/intent-signature.js`, `src/fleet/host/sidecar.js`, `src/fleet/host/intent-keys.js`, `src/fleet/host/pinned-admins.js`, `src/fleet/host/watcher.js`, `src/fleet/push.js`), before anything is published, once on amd64 and once on arm64, each on its own runner (`ubuntu-26.04`, `ubuntu-26.04-arm`) and each doing all of what follows: builds the session image and runs it, then the browser variant, where, with `--network none`, reverse-api-engineer starts, the `reverse-api` MCP server a session is given answers and reaches it, its skill is in place, and the Playwright MCP the CLI starts drives Chromium to a page on loopback and records that page's API call (no model is asked anything; the minimal image is seen to have none of it), then the engines variant, where `codex` and `opencode` each answer `--version` and the minimal image is seen to have neither. That image is then handed to rootless Podman, and the egress probe a box runs, `fleetwright doctor --egress`, runs on it first (`scripts/egress-smoke.mjs`): two throwaway people's internal networks and proxies made by the hub's own code, the proxy image built from the checkout as a box builds it, and a container of that image on each, checking that a site off the list is refused, one Claude needs is reached, plain HTTP is refused to a site not listed for it, nothing routes around the proxy over IPv4 or IPv6 or resolves around it, the session holds no network capability and the proxy none at all, the session's root is not the runner's account, and neither person reaches the other. It prints every line, how the networks looked included, and fails the job on any `FAIL`. One line is a warning: a session's link-local IPv6 address, over which the other end of its network was not tried ([egress.md](./egress.md), "What is measured"). Plain HTTP forwarded was the other until Round 2's proxy, and is now a `FAIL`. Then a site allowed from a phone, asked of the box (`scripts/egress-allow-smoke.mjs`, with tmux installed if the runner lacks it, and the hub's runtime packages as a box installs them): the real sidecar, its own signature check pinning a minter key made for the run from the fleet's address and taking a key list only signed by it, the hub's own HTTP route, session manager and record of refusals, two people's proxies, and a container on each person's network on the session line's own arguments with a tmux pane of its name. A signed `egressallow` for `me` is reached by the running session within seconds through the same proxy (same container id, a reload line in its log), with a TLS session it holds open elsewhere still answering; delegated (a real grant for another verb, and one naming `egressallow`), unsigned on a box that takes unsigned work, and on boxes that cannot check a signature, refused with the records, the lists and the proxy unchanged; for everybody, taken from anybody signed with nobody pinned and from the pinned admin alone once one is; Stop allowing closes the tunnel held open to the site; a refused site is said once in an hour and again after it, with the one in between counted (node's mock of `Date` around the hub's three reads, the hour being `Date.now()`), and the coordinator's push names it only sealed to a phone with a push key; and four names it resolves for its own containers to loopback, link-local, podman's network and the other person's session, allowed, are each still refused with that word. It fails the job on any `FAIL`, and removes its networks, proxies, containers and files. Then, with `--network none`: the runner's own `--signin` and `--signout` are run against both real engines as a box runs them, each held to the one line it must print and to exit 0, and Codex's own sandbox is asked to run one command under the policy a session that asks first gives it (`codex sandbox`, no model involved), in both user namespaces a box may be set to. And the real OpenCode is asked what its `build` agent resolves for `bash` and `edit` in a session that asks first, with the settings and the variable taken from the runner in the image, in a workspace holding each of three files that turned the asking off under the settings alone; the job fails unless every answer is ask (`scripts/opencode-safe-check.mjs`). Last, the browser and engines variant, with `--network none`: `codex` and `opencode` answer `--version`, Chromium and the reverse API tools are there, and Chromium started by name through the entrypoint renders a page. The sign-in, Codex's sandbox and OpenCode's answers are not asked of it again: it installs its engines with the engines variant's steps, at the same pins. No provider is asked anything and nobody is signed in. **Not asked of either engine:** a turn, which needs a provider; `opencode acp` and a Codex thread, which nothing here starts | none |
+| `sandbox.yml` — `smoke` | PRs and pushes touching `sandbox/` (and, on a PR, `scripts/opencode-safe-check.mjs`, `scripts/reverse-api-smoke.mjs`, `scripts/egress-smoke.mjs` and the hub code the egress probe measures: `src/core/egress*.js`, `src/config.js`, `src/core/sandbox-args.js`, `src/core/sandbox-userns.js`, `src/core/podman.js`, `src/core/accounts.js`, `src/core/sandbox-variant.js`; and `scripts/egress-allow-smoke.mjs` with the box code a site allowed from a phone crosses: `src/fleet/protocol/egress.js`, `src/fleet/protocol/intent-signature.js`, `src/fleet/host/sidecar.js`, `src/fleet/host/intent-keys.js`, `src/fleet/host/pinned-admins.js`, `src/fleet/host/watcher.js`, `src/fleet/push.js`), the weekly rebuild and a run by hand; after `image` and before anything is given a name, once on amd64 and once on arm64, each on its own runner (`ubuntu-26.04`, `ubuntu-26.04-arm`) and each doing all of what follows. **On a push, the weekly run and a run by hand it pulls, by digest, the four images `image` has just pushed and runs those**, so what gets a name is what was run; a PR pushes nothing, so there it builds its own, as it always did. It runs the session image, then the browser variant, where, with `--network none`, reverse-api-engineer starts, the `reverse-api` MCP server a session is given answers and reaches it, its skill is in place, and the Playwright MCP the CLI starts drives Chromium to a page on loopback and records that page's API call (no model is asked anything; the minimal image is seen to have none of it), then the engines variant, where `codex` and `opencode` each answer `--version` and the minimal image is seen to have neither. That image is then handed to rootless Podman, and the egress probe a box runs, `fleetwright doctor --egress`, runs on it first (`scripts/egress-smoke.mjs`): two throwaway people's internal networks and proxies made by the hub's own code, the proxy image built from the checkout as a box builds it, and a container of that image on each, checking that a site off the list is refused, one Claude needs is reached, plain HTTP is refused to a site not listed for it, nothing routes around the proxy over IPv4 or IPv6 or resolves around it, the session holds no network capability and the proxy none at all, the session's root is not the runner's account, and neither person reaches the other. It prints every line, how the networks looked included, and fails the job on any `FAIL`. One line is a warning: a session's link-local IPv6 address, over which the other end of its network was not tried ([egress.md](./egress.md), "What is measured"). Plain HTTP forwarded was the other until Round 2's proxy, and is now a `FAIL`. Then a site allowed from a phone, asked of the box (`scripts/egress-allow-smoke.mjs`, with tmux installed if the runner lacks it, and the hub's runtime packages as a box installs them): the real sidecar, its own signature check pinning a minter key made for the run from the fleet's address and taking a key list only signed by it, the hub's own HTTP route, session manager and record of refusals, two people's proxies, and a container on each person's network on the session line's own arguments with a tmux pane of its name. A signed `egressallow` for `me` is reached by the running session within seconds through the same proxy (same container id, a reload line in its log), with a TLS session it holds open elsewhere still answering; delegated (a real grant for another verb, and one naming `egressallow`), unsigned on a box that takes unsigned work, and on boxes that cannot check a signature, refused with the records, the lists and the proxy unchanged; for everybody, taken from anybody signed with nobody pinned and from the pinned admin alone once one is; Stop allowing closes the tunnel held open to the site; a refused site is said once in an hour and again after it, with the one in between counted (node's mock of `Date` around the hub's three reads, the hour being `Date.now()`), and the coordinator's push names it only sealed to a phone with a push key; and four names it resolves for its own containers to loopback, link-local, podman's network and the other person's session, allowed, are each still refused with that word. It fails the job on any `FAIL`, and removes its networks, proxies, containers and files. Then, with `--network none`: the runner's own `--signin` and `--signout` are run against both real engines as a box runs them, each held to the one line it must print and to exit 0, and Codex's own sandbox is asked to run one command under the policy a session that asks first gives it (`codex sandbox`, no model involved), in both user namespaces a box may be set to. And the real OpenCode is asked what its `build` agent resolves for `bash` and `edit` in a session that asks first, with the settings and the variable taken from the runner in the image, in a workspace holding each of three files that turned the asking off under the settings alone; the job fails unless every answer is ask (`scripts/opencode-safe-check.mjs`). Last, the browser and engines variant, with `--network none`: `codex` and `opencode` answer `--version`, Chromium and the reverse API tools are there, and Chromium started by name through the entrypoint renders a page. The sign-in, Codex's sandbox and OpenCode's answers are not asked of it again: it installs its engines with the engines variant's steps, at the same pins. No provider is asked anything and nobody is signed in. **Not asked of either engine:** a turn, which needs a provider; `opencode acp` and a Codex thread, which nothing here starts. Its summary says what is inside each image it ran: the Debian point release, the versions of Chromium, `gh` and Node.js, and how many packages their repositories serve a newer version of | none — `GITHUB_TOKEN` with `packages: read`, for the pull by digest |
 | `machine-image.yml` — `smoke`, twice | PRs and pushes touching what the image is built from (`sandbox/machine/`, `bin/`, `src/`, `package.json`, `package-lock.json`, `openapi.json`, `tools/build-host-package.mjs`, `tools/rollout.mjs`), `scripts/machine-smoke.mjs` or itself: builds the fleet's machine image with rootless Podman through the hub's own code, once from a checkout and once from a packaged release unpacked as a box has one, starts one with a ticket and a fleet that does not exist, starts a session in it with a plain program where Claude Code would be and asks the hub inside whether it heard that session's SessionStart hook, extends the machine and ends it, then stops another under the hub and reads how its log ended. The three limits a box gives a machine (memory, processors, processes) are applied where the runner's user can be handed its own cgroup controllers, read back out of the machine's cgroup, and the hub inside is asked how many sessions it would take; **where Podman will not set them the run goes on without, and says so as a warning and in the job's summary**, so a green run shows the limits only when its summary says they were applied | none, and nothing is published: a box builds this image itself |
 | `image-size.yml` | every PR, measuring only the images its diff goes into (`scripts/image-size.mjs`, `imagesTouched`): builds each at the merge base and at the head, for linux/amd64, and writes what changed to one comment on the pull request, edited on every later push. The number is the image's file system unpacked (a tar of the built image), not the compressed download; a side that did not build is "cannot tell", never a size. Nothing is pushed or run, and it gates nothing. The machine image is measured when its Containerfile, entrypoint, `bin/`, the packager or the dependencies change, not for every source edit | none |
 | `worker.yml` — `deploy` | push to `main` | Cloudflare |
@@ -31,7 +31,8 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `trivy.yml` — `image` | PRs, for the images their files go into (`scripts/trivy.mjs`, `targetsTouched`), built from the tree; daily, all four, the session image as published on GHCR. Reports what is installed in each and fails for no finding | none |
 | `trivy.yml` — `report` | after the two above, except on a fork's PR and in a merge queue: uploads each scan to code scanning under its own category (`trivy-repository`, `trivy-session`, …) | none — `GITHUB_TOKEN` with `security-events: write`, in a job that never has Trivy |
 | `trivy.yml` — `gate` (`Trivy passed`) | every run | none |
-| `sandbox.yml` — `image` | pushes touching `sandbox/`, once `smoke` has passed on that push | none — `GITHUB_TOKEN` with `packages: write`, publishing the session image to GHCR as `latest`, `web` (with a browser), `engines` (with Codex and OpenCode) and `web-engines` (with both). Each architecture is built on its own runner, amd64 on `ubuntu-26.04` and arm64 natively on `ubuntu-26.04-arm` (it was emulated under QEMU, which killed Node one run in forty), and pushed untagged by digest; `publish` then gives each variant its names on an index of both halves, so neither architecture is published without the other. What `smoke` ran is its own build of the same Containerfile at the same commit, on each architecture; what is published is built again from it minutes later |
+| `sandbox.yml` — `image` | pushes touching `sandbox/`, every Monday at 03:47 UTC, and by hand; a PR that touches what `smoke` watches builds the same and pushes nothing | none — `GITHUB_TOKEN` with `packages: write`. Builds the session image's four variants (minimal, with a browser, with Codex and OpenCode, with both), each architecture on its own runner, amd64 on `ubuntu-26.04` and arm64 natively on `ubuntu-26.04-arm` (it was emulated under QEMU, which killed Node one run in forty), and pushes each to GHCR **untagged, by digest**, where no box pulls it. A push builds from the layer cache, so only what the commit changed is rebuilt; the weekly run and a run by hand build with no cache and the base image pulled, and leave the cache holding the new layers ([below](#the-weekly-rebuild-of-the-session-image)) |
+| `sandbox.yml` — `publish` | the same runs, a PR excepted, once `smoke` has passed on both architectures | none — `GITHUB_TOKEN` with `packages: write`, giving the digests `smoke` pulled and ran their names: `latest`, `web`, `engines` and `web-engines`, each on an index of both halves, so neither architecture is published without the other and nothing is published that was not run. It is handed the digests by `smoke`, not by `image`. Its summary lists each name with its digest and what is inside it |
 | `edge-image.yml` | PRs and pushes touching `scripts/edge-image/`, `scripts/opnsense-room.mjs` or itself; manual, with a release to build | none — `GITHUB_TOKEN` with `contents: write` publishing the edge router image as a release, which the host downloads (`EDGE_IMAGE`) and Renovate moves the pin to; `id-token`/`attestations: write` for its provenance; a PR only uploads an artifact. See [`scripts/edge-image/README.md`](../scripts/edge-image/README.md) |
 | `host-release.yml` — `package` | PRs and pushes to main touching what a host runs (`bin/`, `src/`, `install/`, `sandbox/`, the builders) | none — builds the tarball twice and compares, runs every entry point the way the unit does |
 | `host-release.yml` — `attach` | published release | none — `GITHUB_TOKEN` with `contents: write`, attaching the host tarball and manifest |
@@ -1635,7 +1636,7 @@ package in an image, a Containerfile, a secret.
 | | what Trivy reads | on |
 |---|---|---|
 | `repository` | `package-lock.json`, `worker/package-lock.json`, `push-relay/package-lock.json`, development dependencies included; `sandbox/Containerfile`, `sandbox/egress/Containerfile`, `sandbox/machine/Containerfile` and `worker/Containerfile`, by the Dockerfile checks compiled into the pinned binary; every tracked file, for a secret | every PR, merge-queue run, push to `main`, and daily |
-| `image (session)` | the session image with a browser and both engines, which holds every package the other three variants do: Debian's packages, npm's, the Go binaries | a PR that changes `sandbox/` (built from its tree); daily, the image **as published** on GHCR |
+| `image (session)` | the session image with a browser and both engines, which holds every package the other three variants do: Debian's packages, npm's, the Go binaries | a PR that changes `sandbox/` (built from its tree); daily, the image **as published** on GHCR, which `sandbox.yml` rebuilds every Monday before this run ([below](#the-weekly-rebuild-of-the-session-image)) |
 | `image (egress)`, `(coordinator)`, `(machine)` | the same, for the egress proxy, the coordinator's container and the machine image | a PR whose files go into one; daily, built from `main` |
 
 Left out, because Trivy has nothing to read:
@@ -1775,6 +1776,147 @@ Code scanning is already on for `codeql.yml`, and this needs no secret.
   are on cannot be seen from inside the repository. `osvVulnerabilityAlerts`
   does not need them.
 
+## The weekly rebuild of the session image
+
+> rebuild and publish the session image and add the weekly rebuild
+
+`sandbox.yml` used to build only when `sandbox/` changed, and from a layer
+cache, so a layer was rebuilt only by a commit that changed it or a layer
+above it. Nothing reinstalled a Debian package because Debian had fixed it.
+On 19 December 2026 Trivy read the image
+published four days earlier and found 171 critical or high findings Debian
+had already fixed, 165 of them in Chromium. The run that had published it
+built all four variants in six seconds each.
+
+Every Monday at 03:47 UTC, and whenever it is run by hand, the workflow now
+builds all four variants on both architectures **with no cache and the base
+image pulled**, runs them, and gives them their names. A push to `main` that
+changes `sandbox/` still builds from the cache: it is about what the commit
+changed, and it starts from the layers the last weekly run left, so its
+packages are as old as that run and no older.
+
+The cache is GitHub's to drop: it keeps ten gigabytes for the repository and
+drops what has not been read in a week. A push that finds no cache rebuilds
+everything. That is what the push of 20 December 2026 did (its four builds
+took one to two minutes each, not six seconds, and what it published has
+that day's packages), which made the image current by accident, and is not
+something to count on.
+
+| on | built | published |
+|---|---|---|
+| pull request | from the cache; `smoke` builds copies of its own | nothing |
+| push to `main` touching `sandbox/` | from the cache, so only the changed layers are new | once `smoke` has run those digests |
+| Monday 03:47 UTC | fresh: no cache, base image pulled; the cache is then rewritten | once `smoke` has run those digests |
+| by hand (`workflow_dispatch`) | fresh, the same | the same; from a branch other than `main` it publishes only the `sha-…` names, never `latest` |
+
+### What gets a name is what was run
+
+`image` pushes each variant untagged, by digest. `smoke` pulls its
+architecture's four by digest and runs them. `publish` is handed the digests
+by `smoke`, in an artifact each leg uploads as its last step, and names
+those. A check that fails on either architecture, for any variant, leaves
+every name where it was: boxes keep last week's image.
+
+Before this, `smoke` built copies of its own and `image` published what the
+cache held. Three of the smoke's four were built by a plain `docker build`
+on a new runner, so the smoke started that day's Chromium and the registry
+was handed a Chromium from weeks before that nothing had started. That was
+true of pushes too, and is fixed for them the same way.
+
+All four variants are started on both architectures; none is published
+unrun. They are not all asked the same things: the sign-in, Codex's sandbox,
+the egress probe and OpenCode's answers are asked of `engines` and not again
+of `web-engines`, which installs its engines with the same steps at the same
+pins.
+
+### What a rebuild moves, and what it cannot
+
+Read from the Containerfile and from each pinned package's own manifest.
+
+**Moves:**
+
+- every Debian package an `apt-get install` line names: Chromium and its
+  fonts, bubblewrap, Python, git, curl and the rest. None is pinned to a
+  version, so none can ask for a version Debian has since dropped, which is
+  what would fail a fresh build.
+- `debian:13-slim`, as Docker Hub has it that morning. **No line runs
+  `apt-get upgrade`**, so a package that came with the base image (libc,
+  OpenSSL's libraries, `shadow`) moves when that image is rebuilt upstream,
+  not on the day Debian publishes the fix. The **Behind** column says how
+  many packages are waiting; it is a count, and fails nothing.
+- Node.js, to the newest release of the major `NODE_MAJOR` names, and `gh`,
+  to GitHub's newest. Neither has a version pin, and Renovate moves neither.
+  A finding inside `gh` goes when GitHub ships a build without it, and not
+  before.
+- on `web` and `web-engines`, the Python packages `reverse-api-engineer`
+  depends on. It is pinned; its 21 requirements are all `>=`.
+
+**Cannot move:** Claude Code, Codex and OpenCode. Each is an `ARG` in the
+Containerfile that Renovate moves in a commit, and each depends on nothing
+but its own binary at exactly its own version. Nor `reverse-api-engineer`
+itself, the Playwright it names (exact, as are that package's two
+dependencies), the Node major, the Debian release, or any script of ours. A
+weekly rebuild never changes an engine.
+
+### How a box gets it
+
+A name moving on GHCR changes nothing on a box by itself. As the code is:
+
+- **`/update`** pulls the image the box is set to and says whether it moved
+  (`refreshSandboxImageStep`), on a checkout and on a packaged box alike, and
+  not with `--check`. This is how a box gets Monday's image.
+- A box with no image pulls one at install, or when its first session starts.
+- **No timer, unless the box asks for one.** `FLEETWRIGHT_SANDBOX_REFRESH_MS`
+  is 0 by default; set, the box pulls when it makes a new session's volume,
+  at most once in that interval.
+- A session already running keeps the image it started on. A box set to a
+  digest, or to an image it builds itself (`localhost/…`), is not moved.
+
+`/updates` shows the start of the digest a box holds ("currently
+`8df1d02b8d9c`"). On the Podman this was read on (4.9) that is the digest of
+the name itself, the first one the run's summary lists for it.
+
+### Checking a run, without anybody's laptop
+
+The `publish` job's summary lists each name with the digest the registry
+answers for it, its two halves as the registry lists them, whether each half
+is the manifest `smoke` pulled and started (**Run**), and what `smoke` read
+out of that image: the Debian point release, the versions of Chromium, `gh`
+and Node.js, and **Behind**. The job is red if a name points at anything
+`smoke` did not record.
+
+Then Trivy. Its daily run (08:23 UTC) pulls `:web-engines` from GHCR and
+scans it as published, so Monday's scan is of the image this run made, and
+any day's is of what boxes are being handed. The findings are in that run's
+summary and under *Security → Code scanning*, category `trivy-session`:
+alerts a rebuild cleared close on that scan. To see it sooner, run `Trivy`
+by hand.
+
+### When the weekly run fails
+
+Nothing was published, and boxes keep the image they had. Then:
+
+- **`image` failed.** A package or a download was not there: read the build's
+  log, and run the workflow again by hand (*Actions → Sandbox image → Run
+  workflow*, on `main`) once it is.
+- **`smoke` failed.** Something Debian, nodesource or GitHub served this
+  week does not run: the step's name says what. The images it failed are in
+  the registry by digest and under no name. **The layer cache now holds
+  those layers**, so a push that changes `sandbox/` builds from them and
+  fails the same check until the cause is dealt with: by the package's next
+  release and another run by hand, or by a commit to the Containerfile
+  holding that package back, which is a decision and yours.
+- **It shows as cancelled.** It shares a queue with pushes to `main` so that
+  two runs never name `latest` in the wrong order, and GitHub keeps one run
+  waiting in a queue: a second push while it waited replaced it. Run it by
+  hand.
+- **It passed and a session is worse for it.** The summary of the run before
+  has last week's digest for each name. Putting a name back on it is one
+  command for somebody signed in to GHCR with `write:packages`:
+  `docker buildx imagetools create -t ghcr.io/<owner>/fleetwright-session:latest ghcr.io/<owner>/fleetwright-session@sha256:<last week's>`,
+  then `/update` on the boxes. Nothing here does that for you, and it has
+  not yet been needed or run.
+
 ## apt — a signed repository on a Worker
 
 `apt-repo.yml` publishes the stable releases whose rollout is complete to
@@ -1865,7 +2007,8 @@ The floor is `contents: read`. The jobs that raise their own:
 | `host-release.yml` — attach | `contents: write` | uploads the host tarball and manifest to the release |
 | `host-release.yml` — attach-deb | `contents: write` | uploads the debs to the release |
 | `apt-repo.yml` — publish | `contents: read` | reads releases; deploys the apt Worker with the Cloudflare token |
-| `sandbox.yml` | `packages: write` | pushes the session image to GHCR |
+| `sandbox.yml` | `packages: write` | pushes the session image to GHCR by digest (`image`) and names it (`publish`) |
+| `sandbox.yml` — `smoke` | `packages: read` | pulls, by digest, the images it runs; it pushes nothing |
 | `image-size.yml` — `changes`, `comment` | `pull-requests: write` | writes and edits the one size comment on the pull request; a fork's pull request gets a token that cannot, and the table is then only in the job's summary |
 | `ios.yml`, `mac-host.yml`, `codeql.yml` — `changes` | `actions: read` | lists the workflow's own runs on `main`, to compare a push with the last commit it passed on |
 | `renovate-pin.yml` | `contents: read`, `pull-requests: read` | lists Renovate's open pull requests; the push uses `RENOVATE_PIN_TOKEN`, not the workflow token (below) |
