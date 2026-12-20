@@ -56,6 +56,7 @@ import { cleanText, messageProblem, TITLE_MAX, BRIEF_MAX, TASK_MAX, MESSAGE_MAX 
 import { SEAL_KEY_RE } from '../seal.js';
 import { delegationShape } from './intent-signature.js';
 import { MEMBER_ID_RE, MAX_INSTRUCTIONS } from './members.js';
+import { CHECKPOINT_BRANCH_RE, CHECKPOINT_BRANCH_MAX, CHECKPOINT_BRANCH_SHAPE, CHECKPOINT_MINUTES, CHECKPOINT_PROTOCOL } from './checkpoint.js';
 import { TASK_ID_RE, TASK_BRANCH_RE, TASK_REPO_RE } from './tasks.js';
 import { ENGINES_PARAM_RE, ENGINES_OFF_RE, PROVIDERS_OFF_RE } from './engines.js';
 import { TREE_ID_RE, TREE_PARENT_RE, SPAWN_MAX_DEPTH } from './spawn.js';
@@ -752,8 +753,33 @@ export const PVESETUP_STEPS = Object.freeze([
 // session next comes back to its prompt. A new verb with required
 // parameters, so a box under 34 is never sent it (buildIntent refuses) and
 // the coordinator says, by name, to update it. `answer` stays an ordinal.
+//
+// v35, 20 Dec 2026: CHECKPOINT COMMITS (docs/checkpoints.md). Asked for as:
+// "Add an optional checkpoint setting on start (e.g. checkpoint: { every:
+// 15m, branch: "cloud-work" }). The host commits any changes in the
+// session's git workdir as a WIP commit and pushes that branch on that
+// interval, separately from the archive snapshot. Never push to main or the
+// default branch." `start` gains three parameters, all optional, all SIGNED
+// (none is `setBy: 'fleet'`): `checkpointBranch`, which turns it on and is
+// held to a name that is not `main`, `master`, `HEAD` or `gh-pages` by its
+// pattern (checkpoint.js, CHECKPOINT_BRANCH_RE); `checkpointEvery`, whole
+// minutes between 5 and 240, so there is one spelling to sign; and
+// `checkpointPublic`, `yes` or `no`, the person's own leave for a public
+// repository, without which a box refuses one when the push would be made.
+// The repository's default branch is not a name a pattern can know: the box
+// asks GitHub for it before every push and refuses it, and refuses a default
+// it could not read. NEVER DROPPED: a box under 35 would be sent the start
+// without them (buildIntent leaves out what is newer than the box), start
+// the session, and never push, with the reply saying it started; and the
+// bytes the person signed would no longer be the ones the box rebuilds. So
+// the coordinator refuses such a start by name (#cannotCarry). Health gains
+// `checkpoints` and `checkpointsWhy`, whether the box can take one at all
+// (a Windows runner is given no repository tokens); a session's list entry
+// gains what its checkpoints are doing (checkpoint.js, checkpointSession);
+// and a box sends `session.checkpoint-failed { name, why }`, a code and
+// never a sentence, when one stops being pushed.
 /** @type {number} */
-export const PROTOCOL_VERSION = 34;
+export const PROTOCOL_VERSION = 35;
 
 /** The first protocol whose boxes take `send`, a message typed into a running session. */
 export const SEND_PROTOCOL = 34;
@@ -1378,6 +1404,48 @@ export const VERBS = Object.freeze({
         shapeName: 'a session, written machine/name',
         describe: 'Set by the fleet on a session started by a session: the session that asked for it, as machine/name. Anything sent here is removed.',
       },
+      // CHECKPOINT COMMITS (v35, docs/checkpoints.md). THREE FLAT PARAMETERS,
+      // because a parameter is one scalar and a device signs each one. SIGNED,
+      // all three: none is `setBy: 'fleet'`, so the fleet cannot turn a
+      // checkpoint on, aim it at another branch or allow a public repository
+      // for a start a person signed without it (the box rebuilds the signed
+      // bytes from what it was sent). NEVER DROPPED for an older box either:
+      // #cannotCarry refuses the start by name.
+      checkpointBranch: {
+        type: 'text',
+        required: false,
+        max: CHECKPOINT_BRANCH_MAX,
+        pattern: CHECKPOINT_BRANCH_RE,
+        shapeName: CHECKPOINT_BRANCH_SHAPE,
+        since: CHECKPOINT_PROTOCOL,
+        describe:
+          'Turn on checkpoint commits: every `checkpointEvery` minutes the machine commits what changed in the ' +
+          'session’s git checkout as a WIP commit and pushes it to this branch of the checkout’s own GitHub ' +
+          'repository, with the session owner’s GitHub credential. A branch of its own: never main, master, ' +
+          'gh-pages or the repository’s default branch (the machine asks GitHub which that is before every ' +
+          'push), and not the branch the session itself is working on. Never forced: a branch holding ' +
+          'somebody else’s commits is refused. Files whose names look like credentials, files over 50MB and ' +
+          'checkouts inside the checkout are left out, and said. A session’s list entry says what was last ' +
+          'pushed, or why not.',
+      },
+      checkpointEvery: {
+        type: 'int',
+        required: false,
+        min: CHECKPOINT_MINUTES.min,
+        max: CHECKPOINT_MINUTES.max,
+        since: CHECKPOINT_PROTOCOL,
+        describe: `Minutes between checkpoints, ${CHECKPOINT_MINUTES.min} to ${CHECKPOINT_MINUTES.max}; ${CHECKPOINT_MINUTES.default} when left out. Needs \`checkpointBranch\`.`,
+      },
+      checkpointPublic: {
+        type: 'enum',
+        required: false,
+        values: ['yes', 'no'],
+        since: CHECKPOINT_PROTOCOL,
+        describe:
+          '`yes` lets checkpoints go to a PUBLIC repository, where anyone can read what is pushed: uncommitted ' +
+          'work, and any file nobody meant to publish. Left out or `no`, a public repository is refused when ' +
+          'the push would be made. Needs `checkpointBranch`.',
+      },
     },
     mutating: true,
     // SELF-CONTAINED, because this string is now read out of context. The MCP
@@ -1391,7 +1459,9 @@ export const VERBS = Object.freeze({
       '`send` types a message into a running session (protocol 34), and a person can drive it. ' +
       'There is no path parameter: a session works in a fixed directory, so where it runs is a property of ' +
       'the host rather than something to ask for. Name a `secret` the host holds and the session can fetch ' +
-      'its value at runtime; the value never crosses this protocol.',
+      'its value at runtime; the value never crosses this protocol. Name a `checkpointBranch` and the ' +
+      'machine commits the session’s git checkout and pushes it to that branch every `checkpointEvery` ' +
+      'minutes (protocol 35), so work survives a machine that ends; never to main or the default branch.',
   },
   // FREE TO ADD, unlike the parameter above: an old host answers `unknown_verb`
   // and the caller learns something true. It ships in the same version anyway

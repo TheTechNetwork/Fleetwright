@@ -16,6 +16,7 @@
 // WHAT IS DELIBERATELY NOT EXPOSED is the interesting half — see DEFAULT_DENY.
 
 import { VERBS } from '../fleet/protocol/intents.js';
+import { CHECKPOINT_BRANCH_MAX, CHECKPOINT_MINUTES } from '../fleet/protocol/checkpoint.js';
 
 /**
  * Verbs a fleet MCP server does not offer unless it is told to.
@@ -513,10 +514,51 @@ const aliasesFor = (/** @type {number} */ maxWaitSeconds) => [
  * it would be wrong. `omit` takes `tag` too, for a verb that goes to the
  * machine named and is never placed by a tag.
  *
- * @type {Record<string, { name?: string, description?: string, omit?: string[], host?: string, schema?: Record<string, any> }>}
+ * @type {Record<string, { name?: string, description?: string, omit?: string[], host?: string, schema?: Record<string, any>, add?: Record<string, any> }>}
  *   `schema`, a parameter this tool types or words differently from the wire; the server maps it back (server.js)
+ *   `add`, a property this tool takes that is no one parameter of the verb's: the server turns it into the ones it stands for
  */
 const OVERRIDE = {
+  // A CHECKPOINT IS ONE SETTING HERE AND THREE PARAMETERS ON THE WIRE
+  // (intents.js, v35). It was asked for as `checkpoint: { every: "15m",
+  // branch: "cloud-work" }`, and that is what a model writes; the protocol
+  // carries three flat scalars because a device signs each one. The server
+  // flattens it (server.js, checkpointFromWords) and refuses one it cannot
+  // read, in words, before anything is sent. The three flat names are left
+  // off this tool so there is one way to say it.
+  start: {
+    omit: ['checkpointBranch', 'checkpointEvery', 'checkpointPublic'],
+    add: {
+      checkpoint: {
+        type: 'object',
+        description:
+          'Save the session’s work as it goes: the machine commits what changed in the session’s git checkout ' +
+          'as a WIP commit and pushes it to `branch` of the checkout’s own GitHub repository every `every`, and ' +
+          'once more when the session is stopped, with the GitHub credential of the person you act for. ' +
+          'A branch of its own: never main, master, gh-pages or the repository’s default branch, not the ' +
+          'branch the session is working on, and never forced over commits that are not this session’s. ' +
+          'Files whose names look like credentials (.env, *.pem, id_rsa and the like), files over 50MB and ' +
+          'checkouts inside the checkout are left out, and the commit says so. A machine that cannot push ' +
+          'checkpoints (one older than protocol 35, or a Windows runner) refuses the start by name. ' +
+          'fleet_list says what was last pushed for each session, or why nothing was.',
+        properties: {
+          branch: { type: 'string', maxLength: CHECKPOINT_BRANCH_MAX, description: 'The branch to push to, like "cloud-work". Letters, digits, . _ - and /.' },
+          every: {
+            type: 'string',
+            description: `How often: minutes or hours, like "15m" or "1h". Between ${CHECKPOINT_MINUTES.min} and ${CHECKPOINT_MINUTES.max} minutes; ${CHECKPOINT_MINUTES.default} when left out.`,
+          },
+          public: {
+            type: 'boolean',
+            description:
+              'true lets checkpoints go to a PUBLIC repository, where anyone can read what is pushed, uncommitted ' +
+              'work included. Left out or false, a public repository is refused when the push would be made.',
+          },
+        },
+        required: ['branch'],
+        additionalProperties: false,
+      },
+    },
+  },
   logs: {
     description:
       'Read a service journal on one host — the hub, the coordinator or the sidecar. ' +
@@ -681,6 +723,8 @@ export function toolsFor({ allow = null, deny = DEFAULT_DENY, budgetMinutes = 15
         properties[param] = OVERRIDE[verb]?.schema?.[param] ?? schemaFor(param, spec);
         if (spec.required) required.push(param);
       }
+      // What this tool takes in place of parameters it leaves off (`add`).
+      Object.assign(properties, OVERRIDE[verb]?.add ?? {});
       // `host` is not a protocol parameter — it is placement, carried beside
       // the intent. Offered on every tool because addressing one box by name is
       // the only way to reach an ephemeral host, which is the case this server

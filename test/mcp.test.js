@@ -25,6 +25,17 @@ const rpc = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method,
 
 // --- the tools come from the verbs ------------------------------------------
 
+/**
+ * A PARAMETER A TOOL TAKES AS PART OF ONE SETTING, and the property it rides
+ * in (tools.js, OVERRIDE.add): `fleet_start` takes `checkpoint: { branch,
+ * every, public }` where the wire carries three flat parameters. Named here
+ * so the three tests below can still say "nothing invented, nothing
+ * unreachable"; that each one is really sent is proved by calling the tool
+ * ("fleet_start takes a checkpoint as one setting…", below).
+ * @type {Record<string, Record<string, string>>}
+ */
+const INSIDE = { start: { checkpointBranch: 'checkpoint', checkpointEvery: 'checkpoint', checkpointPublic: 'checkpoint' } };
+
 test('no verb parameter is unreachable from any tool', () => {
   // This used to say the PLAIN tool must offer every parameter of its verb, so
   // that a hand-maintained list could not drift from the protocol. The property
@@ -39,7 +50,7 @@ test('no verb parameter is unreachable from any tool', () => {
     if (!forVerb.length) continue; // denied by default, which is its own test
     const offered = new Set(forVerb.flatMap((t) => Object.keys(t.inputSchema.properties)));
     for (const param of Object.keys(def.params || {})) {
-      assert.ok(offered.has(param), `${verb}: no tool offers ${param}`);
+      assert.ok(offered.has(param) || offered.has(INSIDE[verb]?.[param]), `${verb}: no tool offers ${param}`);
     }
   }
 });
@@ -88,6 +99,8 @@ test('every exposed tool is a real verb, with the verb\'s own parameters', () =>
       // in it — which is also why a tag could never be a verb parameter:
       // adding one to an existing verb is a flag day.
       if (param === 'host' || param === 'tag') continue;
+      // One setting standing for parameters the verb does take (INSIDE).
+      if (Object.values(INSIDE[tool.verb] ?? {}).includes(param)) continue;
       assert.ok(param in (def.params || {}), `${tool.name} offers ${param}, which ${tool.verb} does not take`);
     }
   }
@@ -100,6 +113,9 @@ test('required stays required, and enums keep their values', () => {
     const wanted = Object.entries(def.params || {}).filter(([, s]) => s.required).map(([p]) => p).sort();
     assert.deepEqual((tool.inputSchema.required || []).sort(), wanted, tool.name);
     for (const [param, spec] of Object.entries(def.params || {})) {
+      // Carried inside one setting of the tool's own (INSIDE), which has its
+      // own shape and its own test.
+      if (INSIDE[tool.verb]?.[param]) continue;
       if (spec.type === 'enum') {
         // ONE EXEMPTION, AND IT IS NARROW: an opt-in the wire spells as an
         // enum of exactly `yes` may be a boolean to an agent, which is what
@@ -1222,6 +1238,72 @@ test('fleet_send says what its three answers mean, and no tool still says a sess
   }
   // `answer` is still an ordinal, and still not offered unasked.
   assert.ok(!tools.some((t) => t.name === 'fleet_answer'));
+});
+
+test('fleet_start takes a checkpoint as one setting and sends the three parameters the wire carries, or says what is wrong with it', async () => {
+  // Asked for as `checkpoint: { every: "15m", branch: "cloud-work" }`, which
+  // is what a model writes. The wire carries three flat parameters because a
+  // device signs each one. If the two drift apart, an agent's checkpoint is
+  // either refused as an unknown parameter or, worse, silently not sent.
+  const { McpServer } = await import('../src/mcp/server.js');
+  /** @type {any[]} */
+  const starts = [];
+  const fetch = async (/** @type {any} */ _url, /** @type {any} */ init) => {
+    const body = JSON.parse(String(init?.body || '{}'));
+    if (body.verb === 'start') starts.push(body.params);
+    return { status: 200, json: async () => ({ ok: true, text: 'started', sessions: [{ name: 'job', status: 'running' }] }) };
+  };
+  const server = new McpServer({ coordinator: 'https://f.example', credential: 'fwk_a', write: () => {}, watchMs: 0, fetch: /** @type {any} */ (fetch) });
+  /** @param {unknown} checkpoint */
+  const call = async (checkpoint) => {
+    const r = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'fleet_start', arguments: { task: 'do it', checkpoint } } });
+    return { refused: r.result.isError === true, text: String(r.result.content[0].text) };
+  };
+
+  // The tool offers the one setting, and none of the three flat names.
+  const tool = toolsFor().find((t) => t.name === 'fleet_start');
+  assert.deepEqual(Object.keys(tool.inputSchema.properties.checkpoint.properties), ['branch', 'every', 'public']);
+  assert.deepEqual(tool.inputSchema.properties.checkpoint.required, ['branch']);
+  for (const flat of ['checkpointBranch', 'checkpointEvery', 'checkpointPublic']) assert.equal(flat in tool.inputSchema.properties, false, `${flat} is offered beside the setting it is part of`);
+  // What a public repository means is said where the switch is, not only in a document.
+  assert.match(tool.inputSchema.properties.checkpoint.properties.public.description, /PUBLIC repository, where anyone can read what is pushed/);
+  assert.match(tool.inputSchema.properties.checkpoint.description, /never main, master, gh-pages or the repository’s default branch/);
+
+  assert.equal((await call({ every: '15m', branch: 'cloud-work' })).refused, false);
+  assert.equal((await call({ branch: 'cloud-work', every: '1h', public: true })).refused, false);
+  assert.equal((await call({ branch: 'cloud-work', public: false })).refused, false);
+  assert.deepEqual(starts, [
+    { task: 'do it', checkpointBranch: 'cloud-work', checkpointEvery: 15 },
+    { task: 'do it', checkpointBranch: 'cloud-work', checkpointEvery: 60, checkpointPublic: 'yes' },
+    { task: 'do it', checkpointBranch: 'cloud-work' },
+  ]);
+
+  // REFUSED HERE, IN WORDS, and nothing sent: an agent was never shown the
+  // wire's names, so the fleet's refusal of one would tell it nothing.
+  const refusals = /** @type {Array<[unknown, RegExp]>} */ ([
+    [{ every: '2m', branch: 'cloud-work' }, /between 5 and 240 minutes apart/],
+    [{ every: 'often', branch: 'cloud-work' }, /minutes or hours, like "15m" or "1h"/],
+    [{ every: '15m' }, /needs a branch to push to/],
+    [{ branch: 'main' }, /main is not a branch a checkpoint goes to/],
+    [{ branch: 'cloud-work', public: 'everyone' }, /`public` is true or false/],
+    [{ branch: 'cloud-work', force: true }, /takes branch, every and public, and not force/],
+    ['cloud-work', /A checkpoint is written \{ branch: "cloud-work", every: "15m" \}/],
+  ]);
+  for (const [setting, says] of refusals) {
+    const r = await call(setting);
+    assert.equal(r.refused, true, JSON.stringify(setting));
+    assert.match(r.text, says);
+  }
+  assert.equal(starts.length, 3, 'a start was sent with a checkpoint that was refused');
+
+  // And the instructions an agent reads once say what one is for, where it
+  // never goes, and what `public` costs, in those words: an agent that does
+  // not know reads "work there is not saved anywhere" and saves nothing.
+  const said = String((await server.handleMessage({ jsonrpc: '2.0', id: 2, method: 'initialize', params: {} })).result.instructions);
+  assert.match(said, /CHECKPOINTS SAVE WORK A MACHINE WOULD TAKE WITH IT\. fleet_start with `checkpoint: \{ branch:\s+"cloud-work", every: "15m" \}`/);
+  assert.match(said, /never main, master, gh-pages or the repository\u2019s default\s+branch/);
+  assert.match(said, /A PUBLIC repository is refused unless the setting says `public: true`, and then anyone can\s+read what is pushed there, uncommitted work included/);
+  assert.match(said, /is not saved anywhere unless the session was started\s+with a `checkpoint`/);
 });
 
 test('fleet_send types a message only into a session that is the caller’s, and sends interrupt: true as the wire’s yes', async () => {

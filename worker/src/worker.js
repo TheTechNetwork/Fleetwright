@@ -1216,6 +1216,91 @@ const OPENAPI = JSON.stringify({
           "maySend": {
             "type": "boolean",
             "description": "On `GET /api/hosts` (protocol 34): whether the person asking may send this session a message (`send`). The coordinator's own word, never the machine's: true when the session's machine speaks 34 and the session is theirs, or runs as a member they started it as or may act for. False for an admin looking at somebody else's session, and for a machine older than 34. Absent from a coordinator older than 34. An app draws its message field from this and nothing else; the machine still checks whose the session is against its own record."
+          },
+          "checkpointBranch": {
+            "type": "string",
+            "description": "Protocol 35 (docs/checkpoints.md): the branch this session's git checkout is committed and pushed to on an interval, when its start named one (`start.checkpointBranch`). Fixed at start. Absent from a session started without one, and from a machine older than 35; with it absent none of the `checkpoint` fields below is present, and an app draws nothing."
+          },
+          "checkpointEvery": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 240,
+            "description": "Protocol 35: minutes between this session's checkpoints."
+          },
+          "checkpointPublic": {
+            "type": "boolean",
+            "description": "Protocol 35: whether the start was signed to let checkpoints go to a public repository (`start.checkpointPublic`). False, a public repository is refused when the push would be made (`checkpointWhy: public`)."
+          },
+          "checkpointRepo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Protocol 35: the one repository this session's checkpoints go to, as `owner/repo` on github.com. Pinned by the first pass that found a checkout, from its `origin`, and never changed after. `null` until then: nothing is known yet, which is not the same as nowhere."
+          },
+          "checkpointAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Protocol 35: when the machine last tried a checkpoint, epoch ms. `null` when it has not yet."
+          },
+          "checkpointOk": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Protocol 35: what the last try came to. `true`: pushed, or nothing had changed. `false`: not pushed, and `checkpointWhy` and `checkpointText` say why. `null`: nothing to say yet, because no try has been made or the session has not cloned a repository (`checkpointWhy: no-checkout`). Null is never false: an app draws it as waiting, not as a failure."
+          },
+          "checkpointPushedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Protocol 35: when a checkpoint last landed on GitHub, epoch ms. Kept across later tries that failed, so an app can say when work was last saved. `null` when none has."
+          },
+          "checkpointCommit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Protocol 35: the branch's tip after that push, a full commit id. `null` when none has landed."
+          },
+          "checkpointWhy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "no-checkout",
+              "several-checkouts",
+              "no-origin",
+              "not-github",
+              "no-credential",
+              "read-only",
+              "public",
+              "default-branch",
+              "default-unknown",
+              "empty-repository",
+              "same-branch",
+              "other-history",
+              "origin-changed",
+              "too-big",
+              "too-slow",
+              "rejected",
+              "unreachable",
+              "could-not-read",
+              null
+            ],
+            "description": "Protocol 35: why the last try pushed nothing, one of a fixed list, or `null` when it pushed or nothing had changed. `no-checkout` is waiting and not a failure. Anything a machine says that is not on the list is held as `null`."
+          },
+          "checkpointText": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 600,
+            "description": "Protocol 35: the machine's own sentence about the last try, one line: what was pushed and what was left out of it, or why nothing was. Shown on the session's own page, to whoever may see the session; never put in a notification, whose words are the coordinator's."
           }
         }
       },
@@ -1344,6 +1429,18 @@ const OPENAPI = JSON.stringify({
                   "null"
                 ],
                 "description": "Protocol 26: whether a session on this machine may start sessions of its own, which it may only when the machine runs sessions in a container with their hook sockets (docs/session-trees.md). `null` from a machine older than 26 or one that has not said: cannot tell, and no session is offered leave to start others there."
+              },
+              "checkpoints": {
+                "type": "boolean",
+                "description": "Protocol 35 (docs/checkpoints.md): whether this machine can commit and push a session's checkout on an interval (`start.checkpointBranch`). Absent from a machine older than 35 and from one that has not said, which is cannot tell: a start with a checkpoint is refused there by name (`no_checkpoints`, or `host_outdated`), never sent with the setting dropped, and an app offers the option only where this is true."
+              },
+              "checkpointsWhy": {
+                "type": "string",
+                "enum": [
+                  "no-git",
+                  "windows"
+                ],
+                "description": "Protocol 35: why `checkpoints` is false. `windows`: a Windows runner is given no repository tokens. `no-git`: git is not installed on a machine that runs sessions without a container. Absent otherwise."
               },
               "spawnEngines": {
                 "type": [
@@ -1859,7 +1956,7 @@ const OPENAPI = JSON.stringify({
           },
           "event": {
             "type": "string",
-            "description": "session.awaiting-input, session.ended, session.error, session.rc-online, host.enrolled, host.refused, host.revoked, enrol.minted, intent, session.message-queued, session.message-delivered, session.message-dropped (protocol 34: a message sent to a session waits, was typed, or was never typed; the sentence is the fleet's own and names who sent it and how many bytes, never the words)"
+            "description": "session.awaiting-input, session.ended, session.error, session.rc-online, host.enrolled, host.refused, host.revoked, enrol.minted, intent, session.message-queued, session.message-delivered, session.message-dropped (protocol 34: a message sent to a session waits, was typed, or was never typed; the sentence is the fleet's own and names who sent it and how many bytes, never the words), session.checkpoint-failed (protocol 35: a session's checkpoints stopped being pushed; sent once when it begins, not on every try, and the sentence is the fleet's own for one of a fixed list of reasons, never the machine's)"
           },
           "name": {
             "type": [
@@ -4275,7 +4372,7 @@ const OPENAPI = JSON.stringify({
                   "params": {
                     "type": "object",
                     "additionalProperties": true,
-                    "description": "The verb's parameters. For `endrunner` (protocol 23): `runner`, the runner's name as status shows it (gha-\u2026); `repo` and `run` are set by the coordinator from that runner's enrolment, replacing anything sent, and only the runner's owner may ask. For `start` (protocol 25): `engines`, a person's own engines for a session that names no `member`, in order, as `memberEngines` is written (`claude-code,codex=<model>,opencode=<provider>/<model>`); signed with the rest and never cut by the coordinator, which places the start where the first runs. With `member` as well it is refused (`bad_params`), and a machine older than 25 is refused by name (`host_outdated`), as is one that says it runs none of them (`no_engine`). For `sandbox`: `to`, one of `minimal`, `browser`, `engines` and `browser-engines`; the last two from protocol 25, refused by name for an older machine. For `boxengines` (protocol 25, the machine's admins only): `engines` and `providers`, each a comma list of what to turn off on that machine (`codex`, `opencode`; `openrouter`, `ai-gateway`) or an empty string for nothing; with neither it is a read, and the answer is `enginesOff` and `apiProvidersOff`. For `enginesignin`: `member` (a member's id), `engine` (`codex` or `opencode`) and `action` (`start`, `status`, `cancel` or `signout`), all three required before protocol 25 and `member` optional from it, when the engine is the signer's own, and signed by the device with the rest of the intent. And `reply`, optional: an uncompressed P-256 public key, 87 characters of base64url, made by the asking device for this one request, as a vault request's `reply` is. With it the machine seals what it says of the page, the code and the account to that key (`sealed`) and says nothing of them in the clear. It is signed with the rest, so nobody between can change it. For `start` (protocol 26): `tree`, signed, the id of the tree a session heads when its person lets it start sessions of its own; only with a grant for that tree\u2019s sessions in `delegation`, signed by the same person (`spawn`), and otherwise refused (`bad_params`), as it is on a start held for a new machine. `treeDepth` and `treeParent` are set by the coordinator on a start it makes for a session\u2019s ask, and removed from anything sent. A start with `tree` goes only to a machine that speaks 26 and says its sessions may start others: one named that is older is refused `host_outdated`, and one that runs sessions without a container `needs_container`. For `boxengines` (protocol 26): `spawnEngines`, an engines line or an empty string, what sessions started by sessions run on when they land on that machine; refused `host_outdated` for an older machine. For `send` (protocol 34): `name`, a running session; `text`, the message, typed into that session's prompt as its own person's next words: words and line breaks, at most 8000 bytes, with no tab, carriage return, escape or other control character (`bad_params`); and `interrupt`, optional, `yes` to press Esc first, which stops what the session is doing. Only the session's own person may send, or whoever may start as the member it runs as: anybody else is told what a name that does not exist is told (`unknown_session`), an admin naming somebody else's session is told whose it is (`not_yours`), and a credential that names nobody is refused (`not_signed_in`). A machine older than 34 is refused by name (`host_outdated`). Signed as a plain `start` is; unsigned, a machine that takes only signed requests takes it under a delegation whose grant carries `send`, which the phones sign as a grant of its own and not as part of the one they make for an MCP client. The machine checks again, against its own record, that the session is the sender's (`not_yours`, or `owner_unchecked` when it cannot tell). A message is never typed into a question or a permission dialog, and for a Claude Code session one that starts with `/` or `!`, or ends with a backslash, is refused (`not_a_message`): Claude Code reads those as its own commands and not as words."
+                    "description": "The verb's parameters. For `endrunner` (protocol 23): `runner`, the runner's name as status shows it (gha-\u2026); `repo` and `run` are set by the coordinator from that runner's enrolment, replacing anything sent, and only the runner's owner may ask. For `start` (protocol 25): `engines`, a person's own engines for a session that names no `member`, in order, as `memberEngines` is written (`claude-code,codex=<model>,opencode=<provider>/<model>`); signed with the rest and never cut by the coordinator, which places the start where the first runs. With `member` as well it is refused (`bad_params`), and a machine older than 25 is refused by name (`host_outdated`), as is one that says it runs none of them (`no_engine`). For `sandbox`: `to`, one of `minimal`, `browser`, `engines` and `browser-engines`; the last two from protocol 25, refused by name for an older machine. For `boxengines` (protocol 25, the machine's admins only): `engines` and `providers`, each a comma list of what to turn off on that machine (`codex`, `opencode`; `openrouter`, `ai-gateway`) or an empty string for nothing; with neither it is a read, and the answer is `enginesOff` and `apiProvidersOff`. For `enginesignin`: `member` (a member's id), `engine` (`codex` or `opencode`) and `action` (`start`, `status`, `cancel` or `signout`), all three required before protocol 25 and `member` optional from it, when the engine is the signer's own, and signed by the device with the rest of the intent. And `reply`, optional: an uncompressed P-256 public key, 87 characters of base64url, made by the asking device for this one request, as a vault request's `reply` is. With it the machine seals what it says of the page, the code and the account to that key (`sealed`) and says nothing of them in the clear. It is signed with the rest, so nobody between can change it. For `start` (protocol 26): `tree`, signed, the id of the tree a session heads when its person lets it start sessions of its own; only with a grant for that tree\u2019s sessions in `delegation`, signed by the same person (`spawn`), and otherwise refused (`bad_params`), as it is on a start held for a new machine. `treeDepth` and `treeParent` are set by the coordinator on a start it makes for a session\u2019s ask, and removed from anything sent. A start with `tree` goes only to a machine that speaks 26 and says its sessions may start others: one named that is older is refused `host_outdated`, and one that runs sessions without a container `needs_container`. For `boxengines` (protocol 26): `spawnEngines`, an engines line or an empty string, what sessions started by sessions run on when they land on that machine; refused `host_outdated` for an older machine. For `send` (protocol 34): `name`, a running session; `text`, the message, typed into that session's prompt as its own person's next words: words and line breaks, at most 8000 bytes, with no tab, carriage return, escape or other control character (`bad_params`); and `interrupt`, optional, `yes` to press Esc first, which stops what the session is doing. Only the session's own person may send, or whoever may start as the member it runs as: anybody else is told what a name that does not exist is told (`unknown_session`), an admin naming somebody else's session is told whose it is (`not_yours`), and a credential that names nobody is refused (`not_signed_in`). A machine older than 34 is refused by name (`host_outdated`). Signed as a plain `start` is; unsigned, a machine that takes only signed requests takes it under a delegation whose grant carries `send`, which the phones sign as a grant of its own and not as part of the one they make for an MCP client. The machine checks again, against its own record, that the session is the sender's (`not_yours`, or `owner_unchecked` when it cannot tell). A message is never typed into a question or a permission dialog, and for a Claude Code session one that starts with `/` or `!`, or ends with a backslash, is refused (`not_a_message`): Claude Code reads those as its own commands and not as words. For `start` (protocol 35, docs/checkpoints.md): `checkpointBranch`, a branch of its own that the machine commits the session's git checkout to and pushes, with the session owner's GitHub credential, every `checkpointEvery` minutes (5 to 240, 15 when left out) and once more when the session stops; and `checkpointPublic`, `yes` or `no`, the person's leave for a public repository. All three are signed with the rest of the start, so nothing between can add one, aim it elsewhere or allow a public repository. The branch is held to a plain name that is not `main`, `master`, `HEAD` or `gh-pages` (`bad_params`), as is an interval or `checkpointPublic` with no branch, and a branch that is the start's own `taskBranch`. A machine older than 35 is refused by name (`host_outdated`), and one that says it cannot push checkpoints, or has not said, likewise (`no_checkpoints`): the start is never sent with the setting dropped. With no machine named it goes to one that can. A start held for a new machine (`start` beside a `provision`) keeps all three, and a Windows machine is refused then (`bad_params`). The machine refuses, when a push would be made and in a sentence on the session's `checkpointText`: the repository's default branch as GitHub reports it, a default it could not read, an empty repository, a public repository without `checkpointPublic: yes`, the branch the session is working on, a branch holding commits that are not the session's (it never forces), and a checkout whose `origin` is no longer the repository first pinned."
                   },
                   "actor": {
                     "type": "string"

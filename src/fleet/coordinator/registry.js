@@ -23,6 +23,7 @@ import { PROTOCOL_VERSION, PROTOCOL_MIN } from '../protocol/intents.js';
 import { HOLDER_ID_RE } from '../protocol/holder-join.js';
 import { ENGINE_IDS, API_PROVIDER_IDS, decodeEngines } from '../protocol/engines.js';
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, TREE_PARENT_RE } from '../protocol/spawn.js';
+import { CHECKPOINT_PROTOCOL, checkpointSession, checkpointHost } from '../protocol/checkpoint.js';
 import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS, EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, EGRESS_LAN_PROTOCOL, seenShape, allowedShape, lanShape } from '../protocol/egress.js';
 import { believedCreator } from './hosts.js';
 import { KVM_STATES, KVM_WHY } from '../protocol/lasting.js';
@@ -297,6 +298,7 @@ export function attributed(host, health) {
     ...engineFacts(/** @type {Record<string, unknown>} */ (health)),
     ...treeFacts(/** @type {Record<string, unknown>} */ (health)),
     ...egressFacts(/** @type {Record<string, unknown>} */ (health)),
+    ...checkpointFacts(/** @type {Record<string, unknown>} */ (health)),
   };
   // A SESSION'S PLACE IN A TREE, from a box that speaks 26 and from no other:
   // an older box has no tree, and one that says it has is not believed.
@@ -307,6 +309,21 @@ export function attributed(host, health) {
       if (speaks) return { ...s, ...sessionTree(s) };
       const { tree, treeDepth, treeParent, ...rest } = s;
       return rest;
+    });
+  }
+  // WHAT EACH SESSION'S CHECKPOINTS ARE DOING (protocol 35), from a box that
+  // speaks 35 and from no other, each field held to its shape
+  // (checkpointSession): a branch that is one, a repository that reads as
+  // one, a reason from the fixed list, a sentence of one bounded line. A
+  // phone draws these; a value that is not one is null, which is drawn as
+  // nothing known and never as a state (C-5). From an older box they are
+  // removed: it has no checkpoints, whatever its frame carries.
+  if (Array.isArray(held.sessions) && held.sessions.some((/** @type {any} */ s) => s && typeof s === 'object' && Object.keys(s).some((k) => k.startsWith('checkpoint')))) {
+    const speaks = Number(health.protocol) >= CHECKPOINT_PROTOCOL;
+    held.sessions = held.sessions.map((/** @type {any} */ s) => {
+      if (!s || typeof s !== 'object') return s;
+      const rest = Object.fromEntries(Object.entries(s).filter(([k]) => !k.startsWith('checkpoint')));
+      return speaks ? { ...rest, ...(checkpointSession(s) ?? {}) } : rest;
     });
   }
   // WHAT EACH SESSION STARTED WITH ON THE INTERNET, from any box that says,
@@ -378,6 +395,25 @@ function treeFacts(health) {
     const said = health.spawnEngines;
     out.spawnEngines = !speaks ? undefined : said === '' ? '' : typeof said === 'string' && decodeEngines(said).ok ? said : null;
   }
+  return out;
+}
+
+/**
+ * Whether a box takes checkpoints (protocol 35, docs/checkpoints.md), held to
+ * its shape and ONLY FROM A BOX THAT SPEAKS 35: `checkpoints` true or false,
+ * and for false a reason from the fixed list. Anything else is left out,
+ * which is cannot tell, and a start with a checkpoint is never sent to a box
+ * that has not said yes (core.js #cannotCarry).
+ *
+ * @param {Record<string, unknown>} health
+ */
+function checkpointFacts(health) {
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  if (!('checkpoints' in health) && !('checkpointsWhy' in health)) return out;
+  const said = Number(health.protocol) >= CHECKPOINT_PROTOCOL ? checkpointHost(health) : { checkpoints: null, checkpointsWhy: null };
+  out.checkpoints = said.checkpoints === null ? undefined : said.checkpoints;
+  out.checkpointsWhy = said.checkpointsWhy === null ? undefined : said.checkpointsWhy;
   return out;
 }
 
