@@ -122,6 +122,7 @@ and "dead host" is the one it retries.
 | `restore` | `name` | ✅ | `/restore <name>` |
 | `purge` | `name` | ✅ | `/purge <name>` — the irreversible one |
 | `answer` | `name`, `option` (1–9), `promptId?` | ✅ | `/answer <name> <1-9> [promptId]` |
+| `send` | `name`, `text` (raw, up to 8,000 bytes, words and line breaks, v34), `interrupt?` (`yes`, v34) | ✅ | `/send <name> [--interrupt]`, with the words beside the line as the field `message` and never on it. Types a message into a running session's prompt as its next instructions. Only the session's own person may send; the machine checks that again from its own record. Answers `sent` (`delivered`, `typed` or `queued`), `position`, `queuedMessages`, and `interrupted` when an interrupt was asked for. `docs/task-at-start.md`, "v34" |
 | `logs` | `name?`, `service?` (`hub`\|`coordinator`\|`sidecar`\|`boot`), `machine?` (18), `lines?` (1–200) | | `/logs [name\|service] [lines]`; `boot` is answered by the sidecar itself (`docs/proxmox.md`, "A machine that does not join") |
 | `update` | `restart?` (`yes`\|`no`) | ✅ | `/update [--restart]` |
 | `upgrade` | `apply?` (`yes`\|`no`), `held?` (v24: the id of the held-back plan `updates` showed, 16 hex digits; the box upgrades those packages only while that is still the plan, and a host before 24 is refused by name) | ✅ | `/upgrade [--apply\|--held <id>]` |

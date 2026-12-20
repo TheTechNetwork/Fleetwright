@@ -45,7 +45,7 @@
 
 import { BootConsoles, bootLogAnswer } from './pve-console.js';
 import os from 'node:os';
-import { validateIntent, isMutating, PROTOCOL_VERSION, PROTOCOL_MIN, REPO_RE, RUNNER_HOST_RE, LINK_ROLES } from '../protocol/intents.js';
+import { validateIntent, isMutating, PROTOCOL_VERSION, PROTOCOL_MIN, SEND_PROTOCOL, REPO_RE, RUNNER_HOST_RE, LINK_ROLES } from '../protocol/intents.js';
 import { readConfigFrame } from '../protocol/config-frame.js';
 import { PendingVerifiers } from './pkce.js';
 import { exchangeCode, exchangeCloudflareCode, connectedText } from '../coordinator/oauth.js';
@@ -419,6 +419,10 @@ const CAPABILITY_VERBS = new Set([
   'lasting',
   // The machine's own network (v33): `egressLan` in the next frame.
   'egresslan',
+  // A message sent to a session (v34): how many wait for it,
+  // `queuedMessages`, is in the next frame, and a phone that just sent one
+  // should not be shown the frame from before it.
+  'send',
 ]);
 
 /**
@@ -1038,6 +1042,12 @@ export class Sidecar {
     // words: "not on the list" of a site that is, and a person would allow
     // it again to no end. Silence is the true thing it can be told.
     if (event?.event === 'session.egress-blocked' && event.siteWhy === 'lan' && (this.coordinatorSpeaks ?? 0) < EGRESS_LAN_PROTOCOL) return;
+    // WHAT BECAME OF A MESSAGE (protocol 34) is told only to a coordinator
+    // that writes its sentence itself (core.js messageEventText). One from
+    // before would keep the event with no words at all, under a kind neither
+    // phone has a label for; and such a coordinator cannot have sent the
+    // message, so there is nobody there waiting to be told.
+    if (typeof event?.event === 'string' && event.event.startsWith('session.message-') && (this.coordinatorSpeaks ?? 0) < SEND_PROTOCOL) return;
     try {
       this.transport.send({ v: PROTOCOL_VERSION, kind: 'event', hostId: this.hostId, ...event });
     } catch (e) {
@@ -1413,6 +1423,22 @@ export class Sidecar {
       }
     }
 
+    // A MESSAGE IS TYPED ONLY INTO A SESSION THIS BOX'S OWN RECORD SAYS IS
+    // THE SENDER'S (`send`, protocol 34), WHATEVER THIS BOX'S MODE. The
+    // coordinator refuses first and decides nothing here: it is the party
+    // this box does not believe, and on a box that takes unsigned work its
+    // word is all that names the sender. So whose the session is comes from
+    // the hub's record, which the coordinator did not write (#heldToOwner).
+    // The precedent is a session's port, opened only for the person the
+    // hub's record names (core/session-port.js).
+    if (intent.verb === 'send') {
+      const refused = await this.#heldToOwner(intent);
+      if (refused) {
+        this.log.warn(`sidecar: refused send ${intent.id} at ${intent.params.name} from ${intent.actor ?? 'nobody'}: ${refused.why}`);
+        return { v: PROTOCOL_VERSION, kind: 'reply', id: intent.id, ok: false, error: { code: refused.code }, text: refused.text };
+      }
+    }
+
     // A PERSON'S OWN ENGINES (v25, docs/engines.md): a start that names no
     // member, with the list its signer signed. Cut here to what this box
     // runs, because the coordinator may not cut a signed list (#ownEngines).
@@ -1772,6 +1798,68 @@ export class Sidecar {
       text:
         `What ${intent.actor} granted this connection does not cover ${session}, which runs as ${name}: it names ${named}. ` +
         `Grant it again from the Fleetwright app on a phone, under You \u2192 Delegations, with ${name} among the members it may start as. Nothing was done.`,
+    };
+  }
+
+  /**
+   * Why this box will not type this sender's words into the session a `send`
+   * names, or null when its own record says the session is theirs (protocol
+   * 34).
+   *
+   * THEIRS IS ONE OF THREE THINGS, each read from the hub's record of the
+   * session and none from the intent:
+   *
+   *  - it was created by them (`createdBy` is `fleet:` and their address);
+   *  - it runs as a member, and they started it (`startedBy`);
+   *  - it runs as a member the minter's signed list lets them start as
+   *    (`currentMembers`, the list #actingAs holds a member start to). Not
+   *    with a list this box may no longer use: then only the two above.
+   *
+   * A SESSION STARTED ON THE MACHINE ITSELF (from its own console or command
+   * line, or adopted off tmux) is nobody's the fleet knows, and is refused
+   * for everybody the fleet names: whoever sits at the machine types into it
+   * there.
+   *
+   * A HUB THAT DOES NOT ANSWER IS CANNOT TELL, AND THAT REFUSES. A check
+   * that lapsed while the hub was slow would be a check a busy box does not
+   * make. A name the hub has no running session for is not judged here: the
+   * hub answers that for itself, in its own words.
+   *
+   * @param {any} intent
+   * @returns {Promise<{ code: string, text: string, why: string }|null>}
+   */
+  async #heldToOwner(intent) {
+    const session = String(intent.params.name);
+    const sender = String(intent.actor || '').trim().toLowerCase();
+    /** @type {any} */
+    let state = null;
+    try {
+      state = await this.hub.state();
+    } catch {
+      state = null;
+    }
+    if (!state || !Array.isArray(state.sessions)) {
+      return {
+        code: 'owner_unchecked',
+        why: 'the hub did not say whose session it is',
+        text: `${this.hostId} could not read from its own session manager whose session ${session} is, so it cannot tell whether it is yours to type into. Nothing was sent. Try again in a moment.`,
+      };
+    }
+    const row = state.sessions.find((/** @type {any} */ r) => r && r.name === session);
+    if (!row) return null;
+    const mine = `fleet:${sender}`;
+    const by = (/** @type {unknown} */ v) => String(v ?? '').trim().toLowerCase();
+    if (sender && by(row.createdBy) === mine) return null;
+    const member = typeof row.member === 'string' && row.member ? row.member : null;
+    if (sender && member) {
+      if (by(row.startedBy) === mine) return null;
+      if (this.intentKeys?.currentMembers?.get(member)?.may.includes(sender)) return null;
+    }
+    const whose = member || by(row.createdBy).startsWith('fleet:') ? 'was started by somebody else' : 'was started on this machine itself, by nobody the fleet knows';
+    return {
+      code: 'not_yours',
+      why: `its own record says the session ${whose}`,
+      text: `${this.hostId}\u2019s own record says "${session}" ${whose}, so it does not type ${sender || 'an unnamed sender'}\u2019s words into it. Nothing was sent.`,
     };
   }
 
@@ -2670,6 +2758,10 @@ export class Sidecar {
       // hostname, and refused every reboot from a phone with "This box is
       // RPI-7550-ARM, not rpi-7550". The name is this process's to say.
       if (intent.verb === 'reboot') meta.fleetName = this.hostId;
+      // WHICH SEND THIS IS: the intent's own id, beside the words. The hub
+      // answers a repeat of it from what it did the first time and does not
+      // type the message again, and numbers the message's events by it.
+      if (intent.verb === 'send') meta.messageId = intent.id;
       // FROM THE FLEET, said on every line built from an intent, so the hub
       // holds a start to the operator's FLEETWRIGHT_SKIP_PERMISSIONS off even
       // where this process still holds the operator's token, which the hub
@@ -2741,7 +2833,13 @@ export class Sidecar {
         text: behind ? `${r.text ?? ''}\n\n${behind}` : (r.text ?? ''),
         // WHY A SITE WAS NOT ALLOWED (v31), as a code beside the sentence,
         // for a phone to choose its words by: a word, never the box's prose.
-        ...((intent.verb === 'egressallow' || intent.verb === 'egresslan') && r.ok === false && typeof r.code === 'string' && /^[a-z_]{1,32}$/.test(r.code) ? { error: { code: r.code } } : {}),
+        ...((intent.verb === 'egressallow' || intent.verb === 'egresslan' || intent.verb === 'send') && r.ok === false && typeof r.code === 'string' && /^[a-z_]{1,32}$/.test(r.code) ? { error: { code: r.code } } : {}),
+        // WHAT BECAME OF A MESSAGE (`send`, protocol 34), as data beside the
+        // sentence, each field held to its shape and nothing else the hub
+        // put in its reply carried: `sent` is one of three words, `position`
+        // and `queuedMessages` small whole numbers, `interrupted` a yes or
+        // no, `why` one of five words. A phone draws its line from these.
+        ...(intent.verb === 'send' ? sendFacts(r) : {}),
         ...(sessions ? { sessions } : {}),
         ...(single?.rcUrl ? { rcUrl: single.rcUrl } : {}),
         ...(r.buttons ? { buttons: r.buttons } : {}),
@@ -3908,6 +4006,14 @@ export class Sidecar {
         prompt: this.#promptFor(s),
         awaitingSince: this.watcher?.awaitingSince?.(s.name) ?? null,
         startedAt: s.createdAt ?? null,
+        // HOW MANY MESSAGES WAIT TO BE TYPED INTO IT (`send`, protocol 34),
+        // as the hub counts them: a whole number for a running session, and
+        // null when the hub did not say, which is cannot tell and never zero.
+        queuedMessages: waitingCount(s),
+        // WHETHER AN INTERRUPT WOULD STOP IT, when the hub said: a yes or a
+        // no, and absent from a hub that did not (cannot tell, so no phone
+        // offers the switch).
+        ...(typeof s.interruptible === 'boolean' ? { interruptible: s.interruptible } : {}),
       };
     });
   }
@@ -4270,6 +4376,10 @@ export class Sidecar {
             // `prompt` says what it is asking when the pane can be read;
             // this says it is waiting even when it cannot, and for how long.
             awaitingSince: this.watcher?.awaitingSince?.(s.name) ?? null,
+            // HOW MANY MESSAGES WAIT TO BE TYPED INTO IT (`send`, protocol
+            // 34): the hub's count, or null when it did not say.
+            queuedMessages: waitingCount(s),
+            ...(typeof s.interruptible === 'boolean' ? { interruptible: s.interruptible } : {}),
             // HOW THIS RUN HAS SPENT ITS TIME — working, blocked on a person,
             // at its own prompt — from its own hooks (src/core/activity.js
             // advancePhases). Closed totals and the moment the open stretch
@@ -5183,6 +5293,15 @@ export function toCommandLine({ verb, params, actor }) {
       // step two. Both are `name`-typed, so neither can carry anything but
       // the characters a pin or a hostname has.
       return ['/reboot', p.pin, p.confirm].filter(Boolean).join(' ');
+    case 'send':
+      // A NAME AND ONE LITERAL FLAG, and that is the whole line. The name is
+      // charset-checked by validateIntent; `interrupt` is an enum of one, so
+      // the only thing it can add is the word below. THE WORDS ARE NOT HERE
+      // AND MUST NEVER BE: commandMeta() carries them as the field `message`.
+      // Whatever a message says (a flag, a quote, a `;`, a line laid out as
+      // another command) it cannot reach this line, because nothing of it is
+      // read to build it.
+      return `/send ${p.name}${p.interrupt === 'yes' ? ' --interrupt' : ''}`;
     case 'answer':
       // A digit and a hex id — both safe in a command line, unlike the free
       // text this verb exists to refuse. commandMeta carries nothing extra.
@@ -5337,6 +5456,37 @@ export function toCommandLine({ verb, params, actor }) {
 }
 
 /**
+ * The fields of a hub's answer to `/send` that travel to the fleet, each
+ * only in its own shape (`send`, protocol 34; core/messages.js SendResult).
+ *
+ * @param {any} r
+ */
+export function sendFacts(r) {
+  const count = (/** @type {unknown} */ v) => (Number.isSafeInteger(v) && /** @type {number} */ (v) >= 0 && /** @type {number} */ (v) <= 64 ? /** @type {number} */ (v) : null);
+  const position = count(r?.position);
+  const waiting = count(r?.queuedMessages);
+  return {
+    ...(['delivered', 'typed', 'queued'].includes(r?.sent) ? { sent: r.sent } : {}),
+    ...(position !== null ? { position } : {}),
+    ...(waiting !== null ? { queuedMessages: waiting } : {}),
+    ...(typeof r?.interrupted === 'boolean' ? { interrupted: r.interrupted } : {}),
+    ...(['working', 'asking', 'typing', 'starting', 'unseen'].includes(r?.why) ? { why: r.why } : {}),
+  };
+}
+
+/**
+ * How many messages wait to be typed into a session, as the hub's record of
+ * it says (`queuedMessages`, core/sessions.js list): a small whole number,
+ * or null when the hub said nothing, which is cannot tell (C-5).
+ *
+ * @param {any} s
+ * @returns {number|null}
+ */
+function waitingCount(s) {
+  return Number.isSafeInteger(s?.queuedMessages) && s.queuedMessages >= 0 && s.queuedMessages <= 64 ? s.queuedMessages : null;
+}
+
+/**
  * The parts of an intent that are prose rather than command.
  *
  * Kept beside commandFor() on purpose: the two together are the whole
@@ -5387,6 +5537,11 @@ export function commandMeta(verb, params = {}, actor = '') {
     // File content, for the same reason and by the same route: prose and
     // payloads travel beside a command rather than inside it.
     ...(verb === 'writefile' && typeof params?.content === 'string' ? { content: params.content } : {}),
+    // A MESSAGE FOR A RUNNING SESSION (`send`, protocol 34): the words, by
+    // the same route and for the same reason, only more so. They will be
+    // typed into a terminal; on the line they would be split on spaces, read
+    // for flags, and written to every journal that logs a command.
+    ...(verb === 'send' && typeof params?.text === 'string' ? { message: params.text } : {}),
     // THE DISPATCH TICKET, for the same reason and by the same route: it is a
     // credential, and a credential on a command line is a credential in the
     // journal of every surface that logs one.

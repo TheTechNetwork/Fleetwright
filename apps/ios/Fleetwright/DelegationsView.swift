@@ -36,6 +36,9 @@ struct DelegationsView: View {
     @State private var startable: [Fleet.Member] = []
     /// The members the next grant to an MCP client names. None, until chosen.
     @State private var chosen: Set<String> = []
+    /// Whether the next grant to an MCP client comes with one for sending
+    /// messages (SendWords.grant). Off until turned on, every time.
+    @State private var sendToo = false
     /// The delegation whose page is open.
     @State private var opened: Fleet.Delegation?
 
@@ -87,6 +90,17 @@ struct DelegationsView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                // TYPING INTO A RUNNING SESSION IS ASKED FOR BY ITSELF. It is
+                // a grant of its own, signed beside the other only with this
+                // on, because what it lets a client do is put words into work
+                // that is already under way (`send`, protocol 34).
+                Toggle(SendWords.grant, isOn: $sendToo)
+                    .disabled(busy)
+                    .frame(minHeight: 44)
+                Text(SendWords.grantHint)
+                    .fleetType(.label)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
                 // The page's one step forward is the shorter grant; the
                 // longer one is the same step, quieter.
                 Button("Allow for a day") { Task { await allowMCP(days: 1) } }
@@ -137,6 +151,7 @@ struct DelegationsView: View {
         if d.verbs == ["vmctl"] { return "Ending machines kept ready" }
         if d.verbs == ["provision"] && d.expires - d.issuedAt > 24 * 3600 * 1000 { return "Making machines kept ready" }
         if d.verbs.count > 8 { return "An MCP client" }
+        if d.verbs == Fleet.mcpSendVerbs { return SendWords.grantName }
         return "Sent in your name: \(d.verbs.joined(separator: ", "))"
     }
 
@@ -182,7 +197,7 @@ struct DelegationsView: View {
         busy = true
         defer { busy = false }
         do {
-            let reply = try await Fleet(settings: settings).allowMCP(days: days, members: Array(chosen))
+            let reply = try await Fleet(settings: settings).allowMCP(days: days, members: Array(chosen), send: sendToo)
             result = reply.text ?? ""
         } catch {
             result = error.localizedDescription

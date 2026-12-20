@@ -174,6 +174,35 @@ class Fleet(
          * machine said, or a machine too old to say.
          */
         val egress: String? = null,
+        /**
+         * WHETHER YOU MAY SEND THIS SESSION A MESSAGE (`send`, protocol 34),
+         * as the fleet says it: true when its machine speaks 34 and the
+         * session is yours, or runs as a member you may start as. The
+         * fleet's own word, never the machine's. Null from a fleet older
+         * than 34 and false for an admin looking at somebody else's: either
+         * way no message field is drawn (C-2).
+         */
+        val maySend: Boolean? = null,
+        /**
+         * How many messages wait to be typed into it, as its machine counts
+         * them. Null is CANNOT TELL (an older machine, or one that did not
+         * say) and is never drawn as zero.
+         */
+        val queuedMessages: Int? = null,
+        /**
+         * Whether a message sent with an interrupt would stop what it is
+         * doing, as its machine says: always for Claude Code, and for
+         * another engine only in a session image that listens for it. Null
+         * is cannot tell, and then no interrupt is offered.
+         */
+        val interruptible: Boolean? = null,
+        /**
+         * Whether it is in the middle of a turn, when its machine said
+         * whether it is at its prompt. [atRest] reads a machine that said
+         * nothing as false, which is right for a row and wrong for a
+         * sentence that says "It's working": null here is cannot tell.
+         */
+        val midTurn: Boolean? = null,
     ) {
         /** One move from an engine to the member's next. [reason] is why the first one stopped: `limit`, `auth` or `model`. */
         data class EngineMove(val at: Long?, val from: String?, val to: String?, val reason: String?)
@@ -2934,6 +2963,31 @@ class Fleet(
         intent("status", buildMap { if (!name.isNullOrBlank()) put("name", name) })
 
     /**
+     * Type a message into a running session's prompt, as its next
+     * instructions (`send`, protocol 34).
+     *
+     * THE WORDS GO AS THEY WERE WRITTEN, line breaks and all, signed by this
+     * phone for the session's machine like any request that names one. With
+     * [interrupt] the session is stopped first, which only its machine can
+     * say whether it did.
+     *
+     * NEVER HELD FOR LATER: `send` is not in [Outbox.HOLDABLE], so a send
+     * that cannot reach the fleet answers not ok with no code, and the
+     * caller keeps the words in its field. Sent an hour late, a message
+     * would be typed into whatever the session was doing by then.
+     */
+    suspend fun sendMessage(name: String, text: String, interrupt: Boolean = false, host: String? = null): Reply =
+        intent(
+            "send",
+            buildMap {
+                put("name", name)
+                put("text", text)
+                if (interrupt) put("interrupt", "yes")
+            },
+            host = host,
+        )
+
+    /**
      * Answer a waiting prompt by selecting an option the HOST published.
      *
      * An ordinal, never text: send-keys into a pane reaches a root shell.
@@ -4924,17 +4978,33 @@ class Fleet(
      * Let an MCP client act as you, on any box, for [days]. [members] are the
      * members it may start sessions as, by id: none unless the person chose
      * them, and then they are in what this phone signs.
+     *
+     * `send` IS ITS OWN GRANT, AND ONLY WHEN ASKED FOR. Typing words into a
+     * running session is not among [MCP_DELEGATED_VERBS], so the grant above
+     * never covers it; with [send] true a second grant is signed that names
+     * that one verb and nothing else, for the same time and the same
+     * members. It is kept after the first, and a refusal of it is what is
+     * answered.
      */
-    suspend fun allowMcp(days: Int, members: List<String> = emptyList()): Reply = withContext(Dispatchers.IO) {
-        val made = signingFleets(listOf("*")).mapNotNull {
-            DeviceSigning(settings, it).delegation(MCP_DELEGATED_VERBS, listOf("*"), emptyMap(), days * 24L * 3600 * 1000, members)
+    suspend fun allowMcp(days: Int, members: List<String> = emptyList(), send: Boolean = false): Reply = withContext(Dispatchers.IO) {
+        val fleets = signingFleets(listOf("*"))
+        val lifetime = days * 24L * 3600 * 1000
+        val made = fleets.mapNotNull {
+            DeviceSigning(settings, it).delegation(MCP_DELEGATED_VERBS, listOf("*"), emptyMap(), lifetime, members)
         }
         val d = made.firstOrNull()
             ?: return@withContext Reply(false, SessionTreesWords.NOT_LISTED, emptyList())
         runCatching {
             // The one asked for first, and the other way beside it after.
             val json = keepAskedFirst(listOf(d), made.drop(1)) { keepGrant(it) } ?: JSONObject()
-            Reply(json.optBoolean("ok", false), json.optString("text"), emptyList())
+            val allowed = Reply(json.optBoolean("ok", false), json.optString("text"), emptyList())
+            if (!send || !allowed.ok) return@runCatching allowed
+            val sending = fleets.mapNotNull {
+                DeviceSigning(settings, it).delegation(MCP_SEND_VERBS, listOf("*"), emptyMap(), lifetime, members)
+            }
+            val s = sending.firstOrNull() ?: return@runCatching allowed
+            val kept = keepAskedFirst(listOf(s), sending.drop(1)) { keepGrant(it) } ?: return@runCatching allowed
+            if (kept.optBoolean("ok", false)) allowed else Reply(false, kept.optString("text"), emptyList())
         }.getOrElse { Reply(false, it.message ?: "could not reach your fleet", emptyList()) }
     }
 
@@ -5924,6 +5994,14 @@ class Fleet(
                 treeParent = o.optString("treeParent").takeIf { it.isNotBlank() && it != "null" },
                 // Held to its words, and anything else Unknown (Egress.kt).
                 egress = Egress.word(Egress.FACTS, o.takeIf { it.has("egress") && !it.isNull("egress") }?.optString("egress")),
+                // Each only as the thing it is: a real yes or no, a whole
+                // number. `optBoolean` would read a missing field as false,
+                // which for maySend is right by luck and for the others
+                // would turn "did not say" into an answer.
+                maySend = o.opt("maySend") as? Boolean,
+                queuedMessages = (o.opt("queuedMessages") as? Int)?.takeIf { it >= 0 },
+                interruptible = o.opt("interruptible") as? Boolean,
+                midTurn = (o.opt("atRest") as? Boolean)?.let { !it },
             )
         }
     }
@@ -6585,6 +6663,14 @@ internal val MCP_DELEGATED_VERBS = listOf(
     "peek", "start", "channel", "sandbox", "secrets", "resume", "stop", "logs", "files", "readfile",
     "forget", "verify", "provision", "vmctl", "endrunner", "runnerrepo", "linkrepo", "xoprobe",
 )
+
+/**
+ * The one verb the grant behind "Send messages to my sessions" names
+ * (src/fleet/protocol/intent-signature.js, MCP_OWN_GRANT_VERBS). Kept apart
+ * from [MCP_DELEGATED_VERBS] so that no grant covers it by accident.
+ * Fleet.swift `mcpSendVerbs` is the same list.
+ */
+internal val MCP_SEND_VERBS = listOf("send")
 
 /**
  * GRANTS THAT STAND ON THEIR OWN, NOT CARRIED WITH A REQUEST ([Fleet.allowMcp],

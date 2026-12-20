@@ -125,6 +125,14 @@ arbitrary text, so a model driving `fleet_*` tools cannot express the thing
 even if it tries. The bridge inherits the bound instead of promising to respect
 it, which is the only kind of promise worth having.
 
+*From protocol 34 there is one such verb, by the owner's decision of 19 Dec
+2026: `send`, which types a message into a running session for the session's
+own person ([`task-at-start.md`](./task-at-start.md), "v34"). The rule for
+this surface is unchanged. A chat bridge is not that person at their phone,
+and an MCP client sends only under a grant of its own that a person turns on;
+a bridge that relayed a chat's text into `send` would be the thing this line
+forbids, with a name that sounds allowed.*
+
 **2. `answer` stays in `DEFAULT_DENY`.** The comment in `src/mcp/tools.js` is
 the whole argument: *"the prompt exists because a session stopped to ask a
 person something, and an agent that answers it has decided on that person's
