@@ -312,19 +312,56 @@ test('a machine’s report about a message is written in the coordinator’s wor
   }
 });
 
-test('a message that was never typed buzzes the session’s person, and one that was queued or typed does not', async () => {
-  const { pushed, says } = await fleet();
+test('a message that was never typed buzzes whoever sent it and the session’s person, nobody else, and one that was queued or typed buzzes nobody', async () => {
+  const { core, pushed, says, said } = await fleet();
   const by = `fleet:${NINA.email}`;
   await says('ops', 'queued', { name: 'ninas', by, bytes: 40, position: 1 });
   await says('ops', 'delivered', { name: 'ninas', by, bytes: 40, waitedMs: 60_000, confirmed: 'screen' });
   assert.deepEqual(pushed, [], 'the sender already has the reply; a buzz for it is noise');
   await says('ops', 'dropped', { name: 'ninas', by, bytes: 40, why: 'stopped' });
   assert.equal(pushed.length, 1);
-  // Nina's phone, and the admin's, who is told of every session; not Kim's.
-  assert.deepEqual(pushed[0].to, [ELI.email, NINA.email]);
+  // Nina's phone: she sent it, and it is her session. Not the admin's: the
+  // words were hers and not the fleet's. Not Kim's.
+  assert.deepEqual(pushed[0].to, [NINA.email]);
   assert.equal(pushed[0].title, 'ninas on ops');
   assert.equal(pushed[0].body, 'A message of 40 bytes from nina@example.test was never typed: the session was stopped first. It is not typed late; send it again if it is still wanted.');
   assert.equal(pushed[0].data.event, 'session.message-dropped');
+
+  // A SENDER WHO IS NOT THE SESSION'S PERSON. `loosies` runs as Debbie and
+  // was started by Gus; custody lets Nina start as Debbie, so she may send
+  // to it. Both are told, each on their own phone, and the admin is not.
+  const GUS = 'gus@example.test';
+  core.devices.set(`dev-${GUS}`, { token: `t-${GUS}`, platform: 'android', actor: `fleet:${GUS}`, clientId: `c-${GUS}` });
+  core.clients.clients.set(`c-${GUS}`, /** @type {any} */ ({ id: `c-${GUS}`, admin: false }));
+  const org = new OrgMembers({ now: () => Date.now() });
+  for (const [id, m] of /** @type {Array<[string, any]>} */ ([
+    ['eli', { name: 'Eli', kind: 'person', email: ELI.email, role: 'owner' }],
+    ['kim', { name: 'Kim', kind: 'person', email: KIM.email, role: 'team lead', reportsTo: 'eli' }],
+    ['debbie', { name: 'Debbie', kind: 'agent', role: 'software engineer', reportsTo: 'kim' }],
+  ])) assert.equal(org.set(ELI, id, m).ok, true, id);
+  core.org = org;
+  core.memberCustody = new Map([['debbie', [NINA.email]]]);
+  said.ops = [...said.ops, { name: 'loosies', status: 'running', createdBy: 'fleet:debbie@members.invalid', member: 'debbie', startedBy: `fleet:${GUS}` }];
+  await core.onHostMessage('ops', {
+    v: PROTOCOL_VERSION, kind: 'health', hostId: 'ops',
+    health: { hostId: 'ops', protocol: PROTOCOL_VERSION, labels: [], maxSessions: 9, running: said.ops.length, free: 1, resumable: [], loadavg: [0, 0, 0], loggedIn: true, claudeAccounts: 1, hub: { reachable: true }, sandboxed: true, sessions: said.ops },
+  });
+  await says('ops', 'dropped', { name: 'loosies', by, bytes: 40, why: 'ended' });
+  assert.deepEqual(pushed.at(-1)?.to, [GUS, NINA.email].sort());
+
+  // WHO SENT IT IS THE BOX'S WORD, believed only for somebody who may send
+  // to that session. A box naming Kim, who manages Debbie and may not start
+  // as her, or the admin, puts nothing on their phones: the session's
+  // person is told, and nobody the box chose. (Each on a session of its
+  // own: one session's drops buzz once in HOST_PUSH_QUIET_MS.)
+  await says('ops', 'dropped', { name: 'debbies', by: `fleet:${KIM.email}`, bytes: 40, why: 'ended' });
+  assert.deepEqual(pushed.at(-1)?.to, [NINA.email]);
+  await says('ops', 'dropped', { name: 'kims', by: `fleet:${ELI.email}`, bytes: 40, why: 'ended' });
+  assert.deepEqual(pushed.at(-1)?.to, [KIM.email]);
+  // And a session the box does not hold tells nobody at all.
+  const before = pushed.length;
+  await says('ops', 'dropped', { name: 'nobodys', by, bytes: 40, why: 'ended' });
+  assert.equal(pushed.length, before);
 });
 
 test('an unsigned message reaches a machine that takes only signed requests under a grant of its own, and never under the one for an MCP client', async () => {
