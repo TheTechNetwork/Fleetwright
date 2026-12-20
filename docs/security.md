@@ -1721,19 +1721,33 @@ breaks one widens §4.1 and says so:
    first key and again before Enter, and Esc is never pressed at a dialog.
 6. **Words, not keys.** A tab, a carriage return or an escape is refused; for
    Claude Code so is a first character of `/` or `!` and a last of a
-   backslash, each of which is a command and not a message.
+   backslash, each of which is a command and not a message. Asked again as
+   a waiting message is typed, of the engine the pane is on then: a session
+   handed to its member's next engine keeps what waits, and a `!` that was
+   words to Codex is a shell command to Claude Code. One the new engine
+   would not read as the words sent is dropped, and said to be, and never
+   typed. And only an engine runner collects its messages over its
+   session's socket: a Claude Code session is refused that route, so code
+   in its sandbox cannot take its person's words off the line untyped and
+   have them counted as delivered.
 7. **Never recorded.** No event, record, log line or notification carries a
    word of a message. What is recorded is who sent it, how many bytes, and
    what became of it.
 8. **Never typed late or twice.** A waiting message is held in memory only,
    dropped after twenty-four hours, and reported dropped when the hub
-   restarts.
+   restarts. The line is read after the two-second look at a prompt and
+   not before it, so a message whose day ran out meanwhile is not typed,
+   and one that was typed is not left waiting. Keys that went in and never
+   showed, so that Enter was not pressed, are taken back out of the prompt;
+   where that cannot be seen to work, the answer and the event say the
+   words may still be there.
 
 *Falsify:* `test/send-coordinator.test.js` (1 to 3 and 7 at the coordinator),
 `test/vault.test.js` "a box types a message only into…" (1 to 4 at the
 machine, with real signatures), `test/send-pane.test.js` on a real terminal
 and `scripts/claude-send-check.mjs` on the pinned Claude Code (4 to 6),
-`test/send-queue.test.js` (7 and 8).
+`test/send-queue.test.js` (6 between engines, 7 and 8),
+`test/hook-socket.test.js` (6, the socket).
 
 *What it does not close, said here and not hidden.* A person at the machine,
 or on Remote Control, can type into the same prompt in the instant a message

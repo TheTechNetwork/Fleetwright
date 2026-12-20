@@ -69,8 +69,11 @@ permission dialog or a question, where a digit is an answer; never while the
 session works; never over words somebody is typing. A message that cannot go
 in waits in a line of at most eight, is typed one a turn when the session is
 back at its prompt, and is dropped after twenty-four hours, or when the
-session stops, or when the machine's hub restarts. A dropped message is said
-to be dropped, in the session's events and to its sender's phone. The words
+session stops, or when the machine's hub restarts, or when the session is
+handed to an engine that would not read it as the words sent. A dropped
+message is said to be dropped, in the session's events and to its sender's
+phone, and to the session's person's when that is somebody else
+([`push.md`](push.md)). The words
 are held in memory only, so nothing can be typed late or twice.
 
 **What comes back.** One of three words. `delivered`: the session confirmed
