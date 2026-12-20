@@ -22,6 +22,9 @@ import { Sidecar } from '../src/fleet/host/sidecar.js';
 import { HubClient } from '../src/fleet/host/hub-client.js';
 import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
 import { LASTING_RUNCMD } from '../src/fleet/host/vm-image.js';
+import { lastingCloudConfig, machineCloudConfig } from '../src/fleet/host/xo-pools.js';
+import { holderCloudConfig } from '../src/fleet/host/xo-holder.js';
+import { pveVendorConfig } from '../src/fleet/host/pve-pools.js';
 import { startStubHub } from './helpers/stub-hub.js';
 
 const ELI = 'eli@example.com';
@@ -117,15 +120,31 @@ test('a box makes or removes a lasting machine only as its person signed it, wha
  * is kept for the service; `refused`, the fleet said no and the token is
  * gone. The installer ends 0 after each.
  *
- * @param {import('node:test').TestContext} t @param {Record<string, unknown>} join
- * @param {{ kvm?: boolean, fleet?: 'named'|'silent'|'refused' }} [opts]
+ * `drive` is what `blkid -L cidata` finds, standing in for the cloud-init
+ * drive: a file, or a device of the kernel's own, because a block device is
+ * the one thing here nothing but root can make. So the script's "is it a
+ * block device" is asked as "is it there", and `readOnly` is what `blockdev
+ * --getro` says of it. `dd` and the search are the machine's own.
+ *
+ * @param {import('node:test').TestContext} t @param {Record<string, unknown>|string} join  the join file, or its text
+ * @param {{ kvm?: boolean, fleet?: 'named'|'silent'|'refused', drive?: string|null, readOnly?: boolean }} [opts]
  */
-function joinScript(t, join, { kvm = false, fleet = 'named' } = {}) {
+function joinScript(t, join, { kvm = false, fleet = 'named', drive = null, readOnly = false } = {}) {
   const root = scratch(t, 'lasting-join');
   const bin = path.join(root, 'bin');
   mkdirSync(bin);
   for (const c of ['blkid', 'hostnamectl', 'modprobe', 'shutdown', 'systemctl', 'fleetwright']) stub(bin, c, c === 'blkid' ? 1 : 0);
   const at = (/** @type {string} */ p) => path.join(root, p);
+  if (drive) {
+    writeFileSync(path.join(bin, 'blkid'), `#!/bin/sh\n[ "$1 $2" = "-L cidata" ] || exit 1\nprintf '%s\\n' '${drive}'\n`, { mode: 0o755 });
+    writeFileSync(path.join(bin, 'blockdev'), `#!/bin/sh\n[ "$1" = --getro ] || exit 1\necho ${readOnly ? 1 : 0}\n`, { mode: 0o755 });
+  }
+  // For the join that is not lasting: install(1) without the owner only root
+  // may give a file, and the /etc it reads the sidecar's unit from and writes
+  // its environment in.
+  writeFileSync(path.join(bin, 'install'), '#!/bin/bash\na=()\nwhile [ $# -gt 0 ]; do if [ "$1" = -o ]; then shift 2; else a+=("$1"); shift; fi; done\nexec /usr/bin/install "${a[@]}"\n', { mode: 0o755 });
+  mkdirSync(at('etc/systemd/system'), { recursive: true });
+  writeFileSync(at('etc/systemd/system/fleetwright-sidecar.service'), '[Service]\nUser=fleetwright-sidecar\n');
   const installer = at('usr/local/lib/fleetwright-sidecar/current/install/install.sh');
   mkdirSync(path.dirname(installer), { recursive: true });
   // The installer: what it was run with, and what its join left behind.
@@ -134,8 +153,9 @@ function joinScript(t, join, { kvm = false, fleet = 'named' } = {}) {
   writeFileSync(installer, `env | grep '^FLEETWRIGHT_' | sort >"${at('installer-env')}"\nprintf '%s\\n' "$*" >"${at('installer-args')}"\nmkdir -p "${state}"\n${left}\n`);
   if (kvm) writeFileSync(at('dev-kvm'), '');
   mkdirSync(at('run/fleetwright'), { recursive: true });
-  writeFileSync(at('run/fleetwright/join.json'), JSON.stringify(join));
+  writeFileSync(at('run/fleetwright/join.json'), typeof join === 'string' ? join : JSON.stringify(join));
   const script = readFileSync(path.join(ROOT, 'install/fleetwright-vm-join'), 'utf8')
+    .replaceAll('[ -b "$drive" ]', '[ -e "$drive" ]')
     .replaceAll('/usr/local/lib/fleetwright-sidecar', at('usr/local/lib/fleetwright-sidecar'))
     .replaceAll('/opt/fleetwright', at('opt/fleetwright'))
     .replaceAll('/usr/lib/fleetwright', at('usr/lib/fleetwright'))
@@ -199,6 +219,66 @@ test('a join that is not lasting is the temporary machine’s, and a malformed l
   assert.equal(named.run(['--can', 'lasting']).status, 0);
   assert.equal(named.run(['--can', 'teleport']).status, 1);
   assert.deepEqual(named.calls(), []);
+});
+
+/** The join file a cloud-config writes, as cloud-init writes it: the line under its `content: |`. @param {string} config */
+function joinFileOf(config) {
+  const lines = config.split('\n');
+  return `${lines[lines.indexOf('    content: |', lines.indexOf('  - path: /run/fleetwright/join.json')) + 1].trim()}\n`;
+}
+
+/** What the script said about the drive: every line of its own that names it. @param {{ stdout: string }} r */
+const saidOfDrive = (r) => r.stdout.split('\n').filter((l) => l.includes('cloud-init drive'));
+
+const LASTING_DRIVE = lastingCloudConfig({ name: 'lab-box', coordinatorUrl: 'https://fleet.example.com', token: TOKEN });
+const WHO_READS = 'where root here and whoever can read this machine\'s disks on the hypervisor can read it until the drive is taken off the machine';
+
+test('the join script says it wiped the cloud-init drive when the write took, and the join is gone from it', (t) => {
+  // Xen Orchestra's drive: a disk, holding the cloud-config the box wrote.
+  const drive = path.join(scratch(t, 'cidata'), 'drive');
+  writeFileSync(drive, LASTING_DRIVE);
+  const j = joinScript(t, joinFileOf(LASTING_DRIVE), { drive });
+  const r = j.run([j.at('run/fleetwright/join.json')]);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.deepEqual(saidOfDrive(r), ['fleetwright-vm-join: wiped the cloud-init drive']);
+  assert.ok(!readFileSync(drive).includes(TOKEN), 'and it was: the token is not on the drive any more');
+});
+
+test('a cloud-init drive that refuses the write is never said to be wiped, and the machine still joins', { skip: !existsSync('/dev/full') && 'needs /dev/full, a device that refuses every write' }, (t) => {
+  // It said "wiped the cloud-init drive" whatever dd answered (C-5): on
+  // Proxmox VE the drive is a CD-ROM and the write never takes. /dev/full
+  // refuses the write for root too, which a file's mode does not.
+  const j = joinScript(t, joinFileOf(LASTING_DRIVE), { drive: '/dev/full' });
+  const r = j.run([j.at('run/fleetwright/join.json')]);
+  assert.deepEqual(saidOfDrive(r), ['fleetwright-vm-join: could not wipe the cloud-init drive /dev/full: the write failed; a search of it did not find the join this machine was given']);
+  assert.equal(r.status, 0, 'a drive it could not wipe does not stop the join');
+  assert.match(r.stdout, /joined https:\/\/fleet\.example\.com as lab-box, a lasting machine/);
+});
+
+test('a read-only cloud-init drive is said as not wiped and left alone, with whether the join was found on it and which', (t) => {
+  const dir = scratch(t, 'cidata');
+  let n = 0;
+  /** @param {string} content @param {string} join @param {string} said */
+  const boot = (content, join, said) => {
+    const drive = path.join(dir, `drive-${++n}`);
+    writeFileSync(drive, content);
+    const j = joinScript(t, join, { drive, readOnly: true });
+    const r = j.run([j.at('run/fleetwright/join.json')]);
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.deepEqual(saidOfDrive(r), [`fleetwright-vm-join: the cloud-init drive ${drive} is read-only, so it was not wiped${said}`]);
+    assert.equal(readFileSync(drive, 'utf8'), content, 'nothing was written to it');
+  };
+  // PROXMOX VE, a session's machine or a lasting one: the drive holds the
+  // snippet every clone boots with, and the join came in the SMBIOS serial.
+  boot(pveVendorConfig(), joinFileOf(LASTING_DRIVE), '; a search of it did not find the join this machine was given');
+  // A DRIVE THAT DOES HOLD IT, by what each kind of machine joins with: the
+  // cloud-config each box's own code writes (a cluster's own machine is given
+  // its pin this way on Proxmox VE too, install/fleetwright-pve-setup).
+  boot(LASTING_DRIVE, joinFileOf(LASTING_DRIVE), `, with the join token still on it, ${WHO_READS}`);
+  const session = machineCloudConfig({ name: 'vm-0123456789ab', coordinatorUrl: 'https://fleet.example.com', ticket: `fwt_${'0'.repeat(12)}_${'c'.repeat(48)}`, owner: ELI, minutes: 60 });
+  boot(session, joinFileOf(session), `, with the ticket still on it, ${WHO_READS}`);
+  const holder = holderCloudConfig({ hostId: 'holder-0a1b2c', pin: '123456', coordinatorUrl: 'https://fleet.example.com', address: 'xo.example.com', secret: 'ab'.repeat(32) });
+  boot(holder, joinFileOf(holder), `, with the pin and the secret still on it, ${WHO_READS}`);
 });
 
 /**

@@ -8,6 +8,58 @@ name: Sandbox image
 # that behaved differently from another running the same commit. An image built
 # in one place and pulled by name is the only version of "the sandbox" that is
 # actually one thing.
+#
+# WHAT EACH EVENT DOES, AND WHY
+#
+#   pull request   builds the four variants on both architectures from the
+#                  layer cache and pushes nothing, then runs builds of its
+#                  own (`smoke`). The question is whether the change builds
+#                  and runs; nothing of it reaches a box.
+#   push to main   a change under sandbox/: builds from the layer cache, so
+#                  only what the commit changed is rebuilt. A bump of Claude
+#                  Code reinstalls Claude Code and leaves Debian's packages
+#                  as old as the cache, which the weekly run keeps to a
+#                  week. Published once `smoke` has run those digests.
+#   every week     builds with NO CACHE and the base image pulled, so every
+#                  package is what Debian serves that morning, publishes
+#                  once `smoke` has run those digests, and leaves the cache
+#                  holding the new layers for the week's pushes and pull
+#                  requests to start from.
+#   by hand        the same as the weekly run: nobody dispatches this to get
+#                  the cached layers out again.
+#
+# THE WEEKLY RUN EXISTS BECAUSE NOTHING ELSE REBUILT A PACKAGE. A push built
+# from the cache, and the cache was only ever replaced a layer at a time, by
+# a commit that changed that layer or one above it. On 19 December 2026
+# Trivy read the image published four days before under `web-engines` and
+# found 171 critical or high findings Debian had already fixed, 165 of them
+# Chromium's, and 8 more in `gh`. The same Containerfile built little more
+# than an hour later with no cache had none of the 179. The run that had
+# published it built all four variants in six seconds each.
+#
+# WHAT A WEEKLY REBUILD MOVES, read from the Containerfile and from each
+# pinned package's own manifest, and not assumed:
+#
+#   * every Debian package an `apt-get install` line names, at whatever
+#     trixie and its security archive serve: none is pinned to a version, so
+#     none can ask for one Debian has dropped. Chromium and its fonts,
+#     bubblewrap and Python on the variants that have them.
+#   * `debian:13-slim` itself, as Docker Hub has it that morning. No line
+#     runs `apt-get upgrade`, so a package that came with the base moves
+#     when that image is rebuilt, and not on the day Debian fixes it. The
+#     summary counts what is behind; it is not hidden.
+#   * Node.js, to the newest release of the major NODE_MAJOR names
+#     (nodesource), and `gh`, to GitHub's newest (its apt repository has no
+#     pin and Renovate does not move it).
+#   * on the browser variants, the Python packages reverse-api-engineer
+#     depends on: it is pinned, and every one of its requirements is `>=`.
+#
+# AND WHAT IT CANNOT: Claude Code, Codex and OpenCode. Each is an ARG that
+# Renovate moves in a commit, and each depends on nothing but its own
+# binary at exactly its own version. Nor reverse-api-engineer, the
+# Playwright it names (exact, as are that package's two dependencies), the
+# Node major, Debian 13, or a script of ours. An engine never changes
+# version on a Monday.
 on:
   # NOT sandbox/machine/, which is another image with a workflow of its own
   # (machine-image.yml): a change there changes nothing a session runs in,
@@ -29,11 +81,31 @@ on:
   # what they do of it is decided, is watched.
   pull_request:
     paths: ['sandbox/**', '!sandbox/machine/**', 'scripts/opencode-safe-check.mjs', 'scripts/reverse-api-smoke.mjs', 'src/core/egress*.js', 'src/config.js', 'src/core/sandbox-args.js', 'src/core/sandbox-userns.js', 'src/core/podman.js', 'src/core/accounts.js', 'src/core/sandbox-variant.js', 'scripts/egress-smoke.mjs', 'scripts/egress-allow-smoke.mjs', 'src/fleet/protocol/egress.js', 'src/fleet/protocol/intent-signature.js', 'src/fleet/host/sidecar.js', 'src/fleet/host/intent-keys.js', 'src/fleet/host/pinned-admins.js', 'src/fleet/host/watcher.js', 'src/fleet/push.js', '.github/workflows/sandbox.yml']
+  # MONDAY, 03:47 UTC. Outside 13:00 to 22:00 UTC, when this repository's
+  # runners have been short (docs/ci.md). Off the hour, when every schedule
+  # on GitHub starts and most start late. Hours before the daily Trivy run
+  # (trivy.yml, 08:23 UTC), which scans the published image, so Monday's scan
+  # reads what this published and not what it replaced. And at the start of
+  # a week, so a run that failed is read on a working day.
+  schedule:
+    - cron: '47 3 * * 1'
   workflow_dispatch:
 
+# ONE GROUP WITH THE PUSHES TO MAIN, so a rebuild and a push never build at
+# once: the later of two would name `latest`, and could be the one built from
+# the older layers. The price is GitHub's: a run waiting in a group is
+# cancelled by the next to arrive, so a weekly run that waited behind a push
+# can be cancelled by a second push. It then shows as cancelled, and
+# docs/ci.md says what to do.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # 'true' on the weekly run and by hand, 'false' on a push and a pull
+  # request. The builds in `image` read it, and nothing else decides whether
+  # a layer may come from the cache.
+  FRESH: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 
 # packages: write is the whole reason this needs more than the default — it
 # pushes to GHCR with the automatic token, so there is no registry credential
@@ -43,17 +115,31 @@ permissions:
   packages: write
 
 jobs:
-  # PUBLISHED ONLY ONCE IT HAS BEEN RUN. This job pushed `latest`, `web` and
-  # `engines` as it built them, and `smoke` came after it: on main a smoke
-  # that failed left the image it had just failed under the name every box
-  # pulls. It now waits for `smoke`, and a run whose smoke fails publishes
-  # nothing.
+  # BUILT ONCE, RUN, THEN NAMED. This job builds each variant and pushes it
+  # to the registry untagged, by digest, where no box can pull it by a name;
+  # `smoke` pulls those digests and runs them; `publish` gives the ones that
+  # passed their names. So what a box pulls is, byte for byte, what was run.
   #
-  # WHAT WAS RUN IS NOT BYTE FOR BYTE WHAT IS PUSHED. `smoke` builds its own
-  # copies, on each architecture, and this job builds them again minutes
-  # later, from the same Containerfile at the same commit with the same pins.
-  # What can differ between the two is what a pin does not hold: a package
-  # Debian moved in those minutes.
+  # IT WAS NOT. This job pushed `latest`, `web` and `engines` as it built
+  # them, with `smoke` after it. Then it waited for `smoke`, which was better
+  # and still not the same image: `smoke` built copies of its own, three of
+  # them with a plain `docker build` on a runner with no cache to read, which
+  # installed that day's Chromium, and this job then published what the layer
+  # cache held, which could be weeks older. The browser a box pulled had
+  # never been started by anything. With a weekly run publishing unattended
+  # that is the hole a new Chromium or a new libc from Debian walks through,
+  # so it is closed for every event that publishes, pushes included.
+  #
+  # FRESH ON THE WEEKLY RUN AND BY HAND, CACHED ON A PUSH (the header says
+  # why). Fresh is three things. The first build takes `no-cache` and
+  # `pull`, so no layer of it comes from anywhere and the base is the
+  # registry's. The three after it read no cache from GitHub's store, and so
+  # can reuse only what this job's own builder made minutes earlier, on a
+  # runner that did not exist before the job: the base layers of the first
+  # build, and for `web-engines` the browser layer of `web`. That keeps the
+  # four variants on one set of base layers, as the cached path does, and
+  # not four installs of Debian a minute apart. And every build still
+  # writes its cache, so the layers a push starts from next are these.
   #
   # EACH ARCHITECTURE ON ITS OWN MACHINE. arm64 as well as amd64, because
   # design.md's case for dialling out rather than listening is a Pi behind a
@@ -67,10 +153,9 @@ jobs:
   # no reason in this repository is a box that does not get its fix. Each
   # leg now builds natively, arm64 on GitHub's arm64 runner (free for a
   # public repository), and pushes untagged, by digest; `publish` below
-  # names the pair once both have built, so either failing publishes
+  # names the pair once both have been run, so either failing publishes
   # neither.
   image:
-    needs: smoke
     strategy:
       matrix:
         include:
@@ -99,7 +184,10 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository_owner }}/fleetwright-session
           # `latest` is what a host pulls by default; the sha tag is what makes
-          # "which image is that box running" answerable after the fact.
+          # "which image is that box running" answerable after the fact. A
+          # weekly rebuild of a commit moves that commit's sha tag to the new
+          # image with every other name; the digests of the one before are
+          # in the summary of the run that published it.
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=long
@@ -116,12 +204,16 @@ jobs:
           # away: the point there is finding out that the Containerfile is
           # broken, not publishing it.
           outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          # THE FIRST BUILD OF A FRESH RUN USES NOTHING: no layer from any
+          # cache, and the base image as the registry has it now.
+          no-cache: ${{ env.FRESH == 'true' }}
+          pull: ${{ env.FRESH == 'true' }}
           # ONE CACHE PER IMAGE AND ARCHITECTURE. The builds of this job
           # shared the default scope, and each export replaces that scope's
           # index, so the last build of a run (engines) was the only one whose
           # layers the next run could find: the browser image installed
-          # Chromium again on every push. Each now keeps its own; the smoke job
-          # reads the one of this for its own architecture.
+          # Chromium again on every push. Each now keeps its own; a pull
+          # request's smoke reads the one of this for its own architecture.
           cache-from: type=gha,scope=session-minimal-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=session-minimal-${{ matrix.arch }}
 
@@ -150,7 +242,11 @@ jobs:
           build-args: WITH_CHROMIUM=1
           labels: ${{ steps.meta-web.outputs.labels }}
           outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
-          cache-from: type=gha,scope=session-web-${{ matrix.arch }}
+          # ON A FRESH RUN THIS READS NO CACHE FROM GITHUB'S STORE, and so
+          # builds on the layers the step above made and installs the
+          # browser new. The same for the two builds below.
+          pull: ${{ env.FRESH == 'true' }}
+          cache-from: ${{ env.FRESH != 'true' && format('type=gha,scope=session-web-{0}', matrix.arch) || '' }}
           cache-to: type=gha,mode=max,scope=session-web-${{ matrix.arch }}
 
       # AND THE SAME IMAGE WITH THE OTHER ENGINES IN IT (docs/engines.md):
@@ -180,7 +276,8 @@ jobs:
           build-args: WITH_ENGINES=1
           labels: ${{ steps.meta-engines.outputs.labels }}
           outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
-          cache-from: type=gha,scope=session-engines-${{ matrix.arch }}
+          pull: ${{ env.FRESH == 'true' }}
+          cache-from: ${{ env.FRESH != 'true' && format('type=gha,scope=session-engines-{0}', matrix.arch) || '' }}
           cache-to: type=gha,mode=max,scope=session-engines-${{ matrix.arch }}
 
       # AND BOTH AT ONCE: the browser and the engines, as a fourth tag. A box
@@ -212,10 +309,11 @@ jobs:
             WITH_ENGINES=1
           labels: ${{ steps.meta-web-engines.outputs.labels }}
           outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
-          cache-from: type=gha,scope=session-web-engines-${{ matrix.arch }}
+          pull: ${{ env.FRESH == 'true' }}
+          cache-from: ${{ env.FRESH != 'true' && format('type=gha,scope=session-web-engines-{0}', matrix.arch) || '' }}
           cache-to: type=gha,mode=max,scope=session-web-engines-${{ matrix.arch }}
 
-      # WHAT WAS PUSHED, for the job that names it: each variant's digest on
+      # WHAT WAS PUSHED, for the job that runs it: each variant's digest on
       # this architecture, and the tags it gets, in a directory of its own.
       - name: Record each variant's digest and tags
         if: github.event_name != 'pull_request'
@@ -250,18 +348,31 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # THE NAMES, given once both architectures have built: each variant's tags
-  # on an index holding its amd64 and its arm64 digest. A variant with
+  # THE NAMES, given once both architectures have been run: each variant's
+  # tags on an index holding its amd64 and its arm64 digest. A variant with
   # anything but exactly two is refused, so a box is never handed an image
   # that has only one of its halves.
+  #
+  # IT IS HANDED ONLY WHAT `smoke` WROTE DOWN. The digests come from the
+  # artifact each smoke leg uploads as its last step, which lists what that
+  # leg pulled and ran, and not from the one `image` uploads: a digest no
+  # smoke passed on is not in this job's hands to name, whatever `needs`
+  # says.
+  #
+  # NO VARIANT AND NO ARCHITECTURE IS PUBLISHED UNRUN. All four variants are
+  # started on both architectures, each on a runner of its own kind. What is
+  # asked of each differs, and `smoke` says so where it asks: the sign-in,
+  # Codex's sandbox, the egress probe and OpenCode's answers are asked of
+  # `engines` and not again of `web-engines`, which installs its engines with
+  # the same steps at the same pins.
   publish:
-    needs: image
+    needs: smoke
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/download-artifact@v8.0.2
         with:
-          pattern: session-digests-*
+          pattern: session-smoked-*
           merge-multiple: true
           path: ${{ runner.temp }}/digests
       - uses: docker/setup-buildx-action@v4.4.1
@@ -281,7 +392,7 @@ jobs:
           }
           for variant in minimal web engines web-engines; do
             count=$(halves "$variant" | grep -c . || true)
-            test "$count" = 2 || { echo "$variant has $count architectures built, not 2: nothing is published"; exit 1; }
+            test "$count" = 2 || { echo "$variant has $count architectures run, not 2: nothing is published"; exit 1; }
           done
           for variant in minimal web engines web-engines; do
             tags=()
@@ -291,6 +402,58 @@ jobs:
             docker buildx imagetools create "${tags[@]}" "${sources[@]}"
             docker buildx imagetools inspect "${tags[1]}"
           done
+
+      # WHAT WAS PUBLISHED, WHERE IT CAN BE CHECKED WITHOUT ANYBODY'S LAPTOP:
+      # each name with the digest the registry now answers for it, and under
+      # it each architecture's half with what `smoke` read out of that very
+      # image while it ran it. The digest a box shows for its image
+      # (`/updates`) is one of these.
+      #
+      # "BEHIND" IS A COUNT AND NOT A VERDICT: the packages Debian, nodesource
+      # or GitHub's apt repository served a newer version of when the image
+      # was run. Zero after a fresh build is the claim a rebuild makes;
+      # anything else after one is a package that came with `debian:13-slim`
+      # and waits for that image, or one that moved in the minutes between.
+      # After a push it is how old the cache is. A leg that could not ask
+      # says so, which is not zero (C-5 in CLAUDE.md).
+      - name: Say what was published, and what is inside it
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/digests"
+          fact() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1; }
+          unrun=0
+          {
+            echo '### Session image: what was published'
+            echo
+            if [ "$FRESH" = true ]; then
+              echo "Built with no cache and the base image pulled ($EVENT), so every package is what its repository served when this run built."
+            else
+              echo "Built from the layer cache ($EVENT): only the layers this commit changed were rebuilt, and the packages in the others are as old as the last weekly rebuild."
+            fi
+            echo
+            echo '| Name | Digest | Architecture | Run | Debian | Chromium | `gh` | Node.js | Behind |'
+            echo '|---|---|---|---|---|---|---|---|---|'
+            for variant in minimal web engines web-engines; do
+              first=$(head -1 "$dir/$variant/tags")
+              published=$(docker buildx imagetools inspect "$first" --format '{{json .Manifest}}' || true)
+              index=$(printf '%s' "$published" | jq -r '.digest // empty' 2>/dev/null || true)
+              names=$(sed -e 's/^.*:/`:/' -e 's/$/`/' "$dir/$variant/tags" | paste -sd ' ' -)
+              echo "| $names | \`${index:-cannot tell}\` | both | | | | | | |"
+              for arch in amd64 arm64; do
+                f="$dir/$variant/facts-$arch"
+                half=$(printf '%s' "$published" | jq -r --arg arch "$arch" '.manifests[]? | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' 2>/dev/null || true)
+                if [ -n "$half" ] && [ "$half" = "$(fact "$f" manifest)" ]; then run=yes; else run='**NO**'; unrun=1; fi
+                echo "| | \`${half:-cannot tell}\` | $arch | $run | $(fact "$f" debian) | $(fact "$f" chromium) | $(fact "$f" gh) | $(fact "$f" node) | $(fact "$f" behind) |"
+              done
+            done
+            echo
+            echo 'For each name, the first digest is the one a pull of that name resolves and a box shows the start of under `/updates`; the two below it are its halves as the registry lists them, and **Run** says that half is the manifest `smoke` pulled and started. The daily Trivy run scans `:web-engines` as it is here (docs/ci.md, "The weekly rebuild").'
+          } > "$RUNNER_TEMP/published.md"
+          cat "$RUNNER_TEMP/published.md"
+          cat "$RUNNER_TEMP/published.md" >> "$GITHUB_STEP_SUMMARY"
+          test "$unrun" = 0 || { echo "::error::a name was given to a manifest that smoke did not record running, or the registry could not be asked; the table says which"; exit 1; }
 
   # THE IMAGE, RUNNING. Everything above this line proves the Containerfile
   # builds; nothing proved the thing it built works, and the difference is not
@@ -310,19 +473,28 @@ jobs:
   # engines' own binaries are each a different build per architecture, and
   # the one a Pi pulls was published without ever being started.
   #
-  # `load: true` rather than push: nothing here is published. cache-from is
-  # the GHA cache the last run's `image` leg for the same architecture
-  # filled, so this rebuilds only what changed since.
+  # THE IMAGES RUN HERE ARE THE ONES THAT WILL BE NAMED, on every event that
+  # names any: `image` pushed each variant untagged, and this pulls its own
+  # architecture's four by digest and runs those. Nothing below builds an
+  # image on a push, the weekly run or a run by hand. `publish` waits for
+  # both legs and is handed only the digests a leg wrote down after its last
+  # check passed, so a failure anywhere below leaves every name where it was.
   #
-  # FIRST, AND THE JOB ABOVE WAITS FOR IT (it says why): it is written below
-  # `image` because it was once run after it.
+  # A PULL REQUEST HAS NOTHING TO PULL, because it pushes nothing: it builds
+  # its own copies here, the minimal image from the layer cache and the other
+  # three with `docker build`, as this job always did. That is a run of the
+  # change, and not of bits anybody will be handed.
   smoke:
     name: the image actually runs (${{ matrix.arch }})
-    # READ ONLY: it builds and loads images locally and pushes nothing, so it
-    # does not get the workflow's packages: write. The GHA cache it reads
+    needs: image
+    # READ ONLY: it pulls or builds images and pushes nothing, so it does not
+    # get the workflow's packages: write. packages: read is for the pull by
+    # digest, which a registry asks a token for when the package is private,
+    # as a fork's is on its first run. The GHA cache a pull request reads
     # from takes the runtime's own token, not this one.
     permissions:
       contents: read
+      packages: read
     strategy:
       # One architecture failing says nothing about the other: run both to
       # the end, so a red arm64 leg is not hidden behind a cancelled amd64 one.
@@ -338,7 +510,53 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: docker/setup-buildx-action@v4.4.1
 
+      # WHAT `image` PUSHED FOR THIS ARCHITECTURE, pulled by digest and given
+      # the four local names the steps below run. A digest is the content:
+      # what is pulled is what was built and what `publish` will name, or the
+      # pull fails. Exactly one digest to a variant, or nothing is run.
+      - uses: actions/download-artifact@v8.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: session-digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests
+      - uses: docker/login-action@v4.8.0
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The images that will be named, pulled by digest
+        if: github.event_name != 'pull_request'
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/fleetwright-session"
+          for pair in minimal:smoke web:web engines:engines web-engines:web-engines; do
+            variant=${pair%%:*}; tag=${pair##*:}
+            digests=$(find "$RUNNER_TEMP/digests/$variant" -maxdepth 1 -type f -printf '%f\n' | grep -E '^[0-9a-f]{64}$' || true)
+            test "$(printf '%s\n' "$digests" | grep -c .)" = 1 || { echo "$variant has not exactly one digest for $ARCH: '$digests'"; exit 1; }
+            docker pull "$image@sha256:$digests"
+            docker tag "$image@sha256:$digests" "fleetwright-session:$tag"
+            # WRITTEN DOWN FOR `publish`, and uploaded only if every step
+            # below passes: the digest that was pulled, the architecture in
+            # it, the tags it gets, and the manifest of this architecture
+            # inside it, which is what a name will point at.
+            mkdir -p "$RUNNER_TEMP/smoked/$variant"
+            printf '%s\n' "$ARCH" > "$RUNNER_TEMP/smoked/$variant/$digests"
+            cp "$RUNNER_TEMP/digests/$variant/tags" "$RUNNER_TEMP/smoked/$variant/tags"
+            manifest=$(docker buildx imagetools inspect "$image@sha256:$digests" --format '{{json .Manifest}}' \
+              | jq -r --arg arch "$ARCH" 'if .manifests then (.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest) else .digest end')
+            case "$manifest" in sha256:*) ;; *) echo "the registry named no $ARCH manifest in $variant@sha256:$digests: '$manifest'"; exit 1 ;; esac
+            printf 'manifest=%s\n' "$manifest" > "$RUNNER_TEMP/smoked/$variant/facts-$ARCH"
+          done
+          docker image ls fleetwright-session
+
+      # A PULL REQUEST'S OWN BUILD of the minimal image. `load: true` rather
+      # than push: nothing of a pull request is published. cache-from is the
+      # GHA cache the `image` leg for the same architecture filled.
       - uses: docker/build-push-action@v7.4.0
+        if: github.event_name == 'pull_request'
         with:
           context: sandbox
           file: sandbox/Containerfile
@@ -377,7 +595,12 @@ jobs:
       - name: The browser variant starts, and says whether it keeps its sandbox
         run: |
           set -eu
-          docker build --build-arg WITH_CHROMIUM=1 -t fleetwright-session:web -f sandbox/Containerfile sandbox/
+          # Built here on a pull request only; on every other event
+          # fleetwright-session:web is the digest pulled above, and a name
+          # that is missing fails the `docker run` below.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            docker build --build-arg WITH_CHROMIUM=1 -t fleetwright-session:web -f sandbox/Containerfile sandbox/
+          fi
           docker run --rm --entrypoint sh fleetwright-session:web -euc '
             command -v chromium >/dev/null || { echo "MISSING: chromium"; exit 1; }
             chromium --version
@@ -460,7 +683,9 @@ jobs:
         timeout-minutes: 15
         run: |
           set -eu
-          docker build --build-arg WITH_ENGINES=1 -t fleetwright-session:engines -f sandbox/Containerfile sandbox/
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            docker build --build-arg WITH_ENGINES=1 -t fleetwright-session:engines -f sandbox/Containerfile sandbox/
+          fi
           docker run --rm --entrypoint sh fleetwright-session:engines -euc '
             for tool in fleetwright-engine codex opencode; do
               command -v "$tool" >/dev/null || { echo "MISSING: $tool"; exit 1; }
@@ -488,7 +713,7 @@ jobs:
       # ROOTLESS PODMAN, because a session and a sign-in run under it and the
       # two questions below have different answers under docker: its seccomp
       # profile and its user namespaces are not Podman's. The image is the
-      # one docker just built, handed over, not built twice.
+      # one docker holds from the step above, handed over, not fetched twice.
       - name: The engines image, handed to rootless Podman
         timeout-minutes: 10
         run: |
@@ -521,7 +746,7 @@ jobs:
       # as a box builds it. Node for the script, at the version CI runs.
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: "Egress: the probe a box runs, on rootless Podman"
         timeout-minutes: 15
         run: node scripts/egress-smoke.mjs --image localhost/fleetwright-session:engines-smoke
@@ -636,7 +861,7 @@ jobs:
       # The hub's Node, because the script is the hub's code.
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: A session's port is reached from a helper container, never by exec into the session
         timeout-minutes: 10
         env:
@@ -694,7 +919,9 @@ jobs:
         timeout-minutes: 15
         run: |
           set -eu
-          docker build --build-arg WITH_CHROMIUM=1 --build-arg WITH_ENGINES=1 -t fleetwright-session:web-engines -f sandbox/Containerfile sandbox/
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            docker build --build-arg WITH_CHROMIUM=1 --build-arg WITH_ENGINES=1 -t fleetwright-session:web-engines -f sandbox/Containerfile sandbox/
+          fi
           docker run --rm --network none --entrypoint sh fleetwright-session:web-engines -euc '
             for tool in fleetwright-engine codex opencode bwrap chromium reverse-api-engineer fleetwright-reverse-api-mcp; do
               command -v "$tool" >/dev/null || { echo "MISSING: $tool"; exit 1; }
@@ -780,3 +1007,58 @@ jobs:
             test "$(git config --global --get credential.https://github.com.helper)" = fleet
             echo "--- a first session comes up seeded ---"
           '
+
+      # WHAT IS INSIDE WHAT WAS RUN, read out of the images themselves: the
+      # Debian point release, and the versions of the packages a rebuild
+      # moves and no pin holds. In this job's summary on every event, a pull
+      # request included, and handed to `publish` to say beside each name.
+      #
+      # "BEHIND" IS ASKED OF THE REPOSITORIES, NOW: how many packages in the
+      # image apt would upgrade. `Error-Mode=any` because an `apt-get update`
+      # that reached nothing still exits 0, and the count after it would be a
+      # confident zero about lists that are not there. A leg that could not
+      # ask says so (C-5 in CLAUDE.md), and fails nothing: the network of a
+      # runner is not the image's fault.
+      - name: What is inside each image that was run
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          {
+            printf '### What is inside each image that was run (%s)\n\n' "$ARCH"
+            echo '| Variant | Debian | Chromium | `gh` | Node.js | Behind |'
+            echo '|---|---|---|---|---|---|'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for pair in minimal:smoke web:web engines:engines web-engines:web-engines; do
+            variant=${pair%%:*}; tag=${pair##*:}
+            facts=$(docker run --rm --entrypoint sh "fleetwright-session:$tag" -euc '
+              version() { dpkg-query -W -f "\${Version}" "$1" 2>/dev/null || echo "not installed"; }
+              echo "debian=$(cat /etc/debian_version)"
+              echo "chromium=$(version chromium)"
+              echo "gh=$(version gh)"
+              echo "node=$(version nodejs)"
+              if apt-get update -qq -o APT::Update::Error-Mode=any >/dev/null 2>&1; then
+                echo "behind=$(apt-get -s upgrade 2>/dev/null | grep -c "^Inst " || true)"
+                apt-get -s upgrade 2>/dev/null | sed -n "s/^Inst /a newer one is served: /p" >&2
+              else
+                echo "behind=cannot tell"
+              fi
+            ')
+            printf '%s\n' "--- $variant" "$facts"
+            fact() { printf '%s\n' "$facts" | sed -n "s/^$1=//p" | head -1; }
+            echo "| $variant | $(fact debian) | $(fact chromium) | $(fact gh) | $(fact node) | $(fact behind) |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$GITHUB_EVENT_NAME" != pull_request ]; then printf '%s\n' "$facts" >> "$RUNNER_TEMP/smoked/$variant/facts-$ARCH"; fi
+          done
+
+      # THE LAST STEP, AND ALL THAT `publish` IS HANDED: the digests this leg
+      # pulled and ran, written down above before anything was asked of
+      # them, and uploaded only now that every step has passed. A leg that
+      # failed uploads nothing, and `publish` then has one half of each
+      # variant or none, which it refuses.
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: session-smoked-${{ matrix.arch }}
+          path: ${{ runner.temp }}/smoked/
+          if-no-files-found: error
+          retention-days: 1

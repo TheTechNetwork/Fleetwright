@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// ONE AUTOMATIC RE-RUN FOR A macOS JOB THAT NEVER GOT A MAC.
+// TWO AUTOMATIC RE-RUNS, AT MOST, FOR A macOS JOB THAT NEVER GOT A MAC.
 //
 // GitHub runs at most five macOS jobs at once for this account, and when its
 // pool runs dry it gives up on a queued job 15 to 41 minutes in: the job ends
@@ -8,12 +8,15 @@
 // 2026-12-14 that was 44 of 248 macOS jobs, and every one was re-run by hand.
 // docs/ci.md, "macOS runners are the scarce kind", has the numbers.
 //
-// .github/workflows/macos-rerun.yml runs this when a run of a workflow with a
-// macOS job completes. It asks for `rerun-failed-jobs` ONCE, and only when all
-// of these hold:
+// .github/workflows/macos-rerun.yml runs this each time an attempt of a run
+// of a workflow with a macOS job completes. It asks for `rerun-failed-jobs`
+// once for that attempt, and only when all of these hold:
 //
-//   1. it is the run's first attempt, so a re-run that also found no Mac is
-//      left for a person, and this never loops;
+//   1. it is the run's first or second attempt (LAST_ATTEMPT_RE_RUN). So a
+//      run is re-run by this twice at most, a third attempt that also found
+//      no Mac is left for a person, and this never loops: the number is the
+//      run's own count of its attempts, which only GitHub writes, and a
+//      re-run somebody asked for by hand counts against it like any other;
 //   2. at least one job ended `cancelled` without ever getting a runner: no
 //      runner id, no runner name, no step started;
 //   3. every other job that did not pass is one of those too. The endpoint
@@ -23,6 +26,16 @@
 //   4. the run is still the latest for its head. Its commit is still the tip
 //      of the branch, or of the open pull request the branch is the head of,
 //      and no newer run of the same workflow exists on that branch.
+//
+// IT WAS ONE RE-RUN UNTIL DECEMBER 2026, and the week of 13 to 19 December is
+// why it is two. A re-run straight after a drop got its Macs 15 times and was
+// dropped again 6 times; four of those were asked for a third time, by hand,
+// and two of the four then got every Mac they asked for (both asked for one),
+// a third got one of its three. A second re-run costs nothing but the wait: a
+// job that is dropped never started, and one that is not is the job that had
+// to run anyway. What it must never do is in the other three conditions, and
+// each is asked again for the attempt in hand: the second re-run is decided
+// from the second attempt's jobs, and from the head as it is by then.
 //
 // THE FOURTH IS THE ONE THAT BIT. Every macOS workflow puts a pull request's
 // runs in one concurrency group with `cancel-in-progress`, so a re-run of an
@@ -49,6 +62,12 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+/**
+ * The last attempt of a run this re-runs: the first and the second, so two
+ * automatic re-runs and no third. Condition 1.
+ */
+export const LAST_ATTEMPT_RE_RUN = 2;
 
 /** A job conclusion that is not a failure, so `rerun-failed-jobs` leaves it. */
 const PASSED = new Set(['success', 'skipped', 'neutral']);
@@ -127,14 +146,19 @@ async function stillLatest(run, repo, api) {
 }
 
 /**
- * Decides, and re-runs when every condition holds. Returns the one line.
+ * Decides for one attempt of a run, and re-runs it when every condition
+ * holds: once for the attempt it is given, however often it is asked about
+ * later ones. Returns the one line.
  * @param {Run} run @param {string} repo @param {Api} api
  * @returns {Promise<string>}
  */
 export async function rerunOnce(run, repo, api) {
   const what = `${run.name} run ${run.id} (${short(run.head_sha)}, ${run.event})`;
   if (run.conclusion === 'success') return `not re-run: ${what} passed`;
-  if (run.run_attempt !== 1) return `not re-run: ${what}: this is attempt ${run.run_attempt}, and only a first attempt is re-run`;
+  // A whole number from 1 up to the cap, or no re-run: an attempt this cannot
+  // count is not one it may add to.
+  if (!Number.isInteger(run.run_attempt) || run.run_attempt < 1) return `not re-run: ${what}: its attempt is ${JSON.stringify(run.run_attempt)}, which is not a count this can hold to ${LAST_ATTEMPT_RE_RUN}`;
+  if (run.run_attempt > LAST_ATTEMPT_RE_RUN) return `not re-run: ${what}: this is attempt ${run.run_attempt}, and only the first ${LAST_ATTEMPT_RE_RUN} attempts are re-run`;
   /** @type {{ total_count: number, jobs: Job[] }} */
   const listed = await api.get(`/repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
   if (listed.total_count > listed.jobs.length) {
@@ -145,7 +169,7 @@ export async function rerunOnce(run, repo, api) {
   const latest = await stillLatest(run, repo, api);
   if (!latest.ok) return `not re-run: ${what}: ${latest.why}, and a re-run of an older commit would cancel the newer one's run`;
   await api.post(`/repos/${repo}/actions/runs/${run.id}/rerun-failed-jobs`);
-  return `re-ran the failed jobs of ${what}: ${names(jobs.unacquired)} never got a runner, and ${short(run.head_sha)} is still the head of ${latest.head}`;
+  return `re-ran the failed jobs of ${what}: ${names(jobs.unacquired)} never got a runner, and ${short(run.head_sha)} is still the head of ${latest.head} (automatic re-run ${run.run_attempt} of ${LAST_ATTEMPT_RE_RUN} at most)`;
 }
 
 /**

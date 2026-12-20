@@ -35,6 +35,7 @@ import { signinBox, TOKEN } from './helpers/stub-signin-podman.js';
 import { SIGNIN_PAGES as RUNNER_PAGES } from '../sandbox/engine.mjs';
 import { codexSignIn } from './helpers/engine-files.js';
 import { startStubHub } from './helpers/stub-hub.js';
+import { allGone } from './helpers/child-coverage.js';
 
 /** Wait until `said()` is true, or say what never happened. */
 async function until(/** @type {() => boolean|Promise<boolean>} */ said, /** @type {string} */ what, ms = 15_000) {
@@ -696,20 +697,30 @@ ${ends ? 'exit 0' : 'exec sleep 30'}
   const signins = new EngineSignins(cfg, opts);
   t.after(async () => {
     await signins.close();
+    /** @type {number[]} */
+    const killed = [];
     for (const engine of ['codex', 'opencode']) {
       // Only one that is known: a group of 0 is this process's own.
       const left = pid(`fw-signin-${engine}-debbie`);
       try {
-        if (left > 0) process.kill(-left, 'SIGKILL');
+        if (left > 0) {
+          process.kill(-left, 'SIGKILL');
+          killed.push(left);
+        }
       } catch { /* gone already */ }
     }
     // What held a container's output open, which nothing the box does reaches.
     for (const held of readIfThere(path.join(dir, 'held.pid')).split('\n').map(Number).filter((n) => Number.isInteger(n) && n > 0)) {
       try {
         process.kill(held, 'SIGKILL');
+        killed.push(held);
       } catch { /* gone already */ }
     }
-    rmSync(dir, { recursive: true, force: true });
+    // A killed process is not gone the instant the kill returns, and until it
+    // is it can still write here: a remove that raced one failed in CI with
+    // ENOTEMPTY. Wait for them, then remove with retries, as the stub does.
+    await allGone(killed, 2000);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const kept = () => readIfThere(signins.file);
   const calls = () => readIfThere(path.join(dir, 'podman.log')).split('\n').filter(Boolean);
