@@ -831,8 +831,13 @@ export class McpServer {
       // STILL GOING ON THE FIRST LOOK, AND THE CLIENT TAKES MCP TASKS: a
       // handle now, and the answer in a turn of its own when it is decided.
       // The box is the reply's, from a single box; a record may say it too.
+      //
+      // NOT FOR A SESSION SITTING AT ITS PROMPT THAT HAS NOT WORKED: it
+      // started idle, or has done nothing since it started, and never comes
+      // back to a prompt it never left. Its MCP task would never end, so it
+      // is waited on as before, which runs out the clock and says so.
       const box = String(session?.hostId || reply?.hostId || '');
-      if (first && ctx.tasks && box) {
+      if (first && ctx.tasks && box && session?.atRest !== true) {
         const made = await this.#mcpTask({ kind: 'run', session: name, hostId: box, statusMessage: `${name} is working on ${box}.` });
         if ('handle' in made) return made.handle;
       }
@@ -1090,7 +1095,14 @@ export class McpServer {
       // about the MCP task, and a client told -32602 gives up on it.
       throw new McpError(CODES.internal, describeFailure(e));
     }
-    if (res.status !== 200) return null;
+    // NOT SHOWN TO THIS PERSON: unknown, expired, somebody else's, or a
+    // credential that names nobody or was revoked, which the wire answers
+    // in one sentence. ANY OTHER FAILURE is the fleet's, not the MCP task's:
+    // a 502 from in front of the coordinator or a 500 inside it said "no
+    // such task", and a client told that gives up on an MCP task that is
+    // still there.
+    if (res.status === 404 || res.status === 401 || res.status === 403) return null;
+    if (res.status !== 200) throw new McpError(CODES.internal, `The fleet answered ${res.status} when asked about that MCP task, which says nothing about it. Ask again.`);
     /** @type {any} */
     let body;
     try {
@@ -1386,9 +1398,16 @@ export class McpServer {
       // them (docs/mcp.md, "MCP tasks"): it is told, in a turn of its own,
       // when the session comes back to its prompt, needs a person, ends or
       // fails, with fleet_await's words. The start's own sentence leads the
-      // result, so the session's name and box arrive with it. An idle start
-      // has nothing to come back from and is answered at once, as before.
-      const named = String(params.name || sessionFrom(reply)?.name || '');
+      // result. An idle start has nothing to come back from and is answered
+      // at once, as before.
+      //
+      // ONLY WHEN THE CALLER NAMED IT. A handle carries no words until it
+      // ends, so a start the fleet named answered with one kept the name and
+      // the box from the caller for as long as the work took, which is the
+      // whole of what it needs to read the session or stop it meanwhile.
+      // Named, the caller has both already: the name it chose, and the box
+      // in the handle's status.
+      const named = String(params.name || '');
       if (ctx.tasks && tool.verb === 'start' && (params.task || params.profile) && named && landed) {
         const made = await this.#mcpTask({ kind: 'run', session: named, hostId: String(landed), lead: String(reply?.text ?? '').trim(), statusMessage: `${named} is working on ${landed}.` });
         if ('handle' in made) return made.handle;
