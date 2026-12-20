@@ -17,6 +17,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { CoordinatorCore, MESSAGE_DROPPED_WHY, messageEventText, senderAddress } from '../src/fleet/coordinator/core.js';
+import { OrgMembers } from '../src/fleet/coordinator/org-members.js';
 import { generateKeyPair, sign } from '../src/fleet/crypto.js';
 import { PROTOCOL_VERSION, SEND_PROTOCOL, validateIntent } from '../src/fleet/protocol/intents.js';
 import { MCP_OWN_GRANT_VERBS, delegationSigningInput, grantShape, intentSigningInput, keyId, takenOnlySigned } from '../src/fleet/protocol/intent-signature.js';
@@ -184,6 +185,44 @@ test('a session that runs as a member takes a message from the person who starte
   assert.equal(hers.r.ok, true, hers.r.text);
   assert.deepEqual(hers.frames.map((f) => [f.host, f.params.name, f.actor]), [['ops', 'debbies', NINA.email]]);
   assert.equal((await send(KIM, 'debbies')).r.error?.code, 'unknown_session');
+});
+
+test('managing a member opens its sessions to be read and stopped, and not to be typed into: only who may start as it may send', async () => {
+  const { core, send, sent, said } = await fleet();
+  // Eli is the admin and so manages every member; Kim is Debbie's manager in
+  // the tree. Custody, the minter's list of who may start a session as
+  // Debbie, names Nina and nobody else. `loosies` runs as Debbie too, and
+  // was started by somebody who has since left.
+  const org = new OrgMembers({ now: () => Date.now() });
+  for (const [id, m] of /** @type {Array<[string, any]>} */ ([
+    ['eli', { name: 'Eli', kind: 'person', email: ELI.email, role: 'owner' }],
+    ['kim', { name: 'Kim', kind: 'person', email: KIM.email, role: 'team lead', reportsTo: 'eli' }],
+    ['nina', { name: 'Nina', kind: 'person', email: NINA.email, role: 'engineer', reportsTo: 'eli' }],
+    ['debbie', { name: 'Debbie', kind: 'agent', role: 'software engineer', reportsTo: 'kim' }],
+  ])) assert.equal(org.set(ELI, id, m).ok, true, id);
+  core.org = org;
+  core.memberCustody = new Map([['debbie', [NINA.email]]]);
+  said.ops = [{ name: 'loosies', status: 'running', createdBy: 'fleet:debbie@members.invalid', member: 'debbie', startedBy: 'fleet:gone@example.test' }];
+  await core.onHostMessage('ops', {
+    v: PROTOCOL_VERSION, kind: 'health', hostId: 'ops',
+    health: { hostId: 'ops', protocol: PROTOCOL_VERSION, labels: [], maxSessions: 5, running: 1, free: 4, resumable: [], loadavg: [0, 0, 0], loggedIn: true, claudeAccounts: 1, hub: { reachable: true }, sandboxed: true, sessions: said.ops },
+  });
+  /** @param {any} who */
+  const may = async (who) => (await core.dispatch({ verb: 'list', params: {}, actor: who.email, requester: who })).sessions.find((/** @type {any} */ s) => s.name === 'loosies')?.maySend;
+
+  // Kim sees it, as its manager, and could stop it. She may not start as
+  // Debbie, so she is not offered the field and a send is refused as a
+  // session that is not hers; the admin likewise, and told whose it is.
+  assert.equal(await may(KIM), false);
+  assert.equal((await send(KIM, 'loosies')).r.error?.code, 'unknown_session');
+  assert.equal(await may(ELI), false);
+  assert.equal((await send(ELI, 'loosies')).r.error?.code, 'not_yours');
+  assert.deepEqual(sent, []);
+  // Nina did not start this one, and may start as Debbie: hers to send to.
+  assert.equal(await may(NINA), true);
+  const hers = await send(NINA, 'loosies');
+  assert.equal(hers.r.ok, true, hers.r.text);
+  assert.deepEqual(sent.map((f) => [f.host, f.params.name, f.actor]), [['ops', 'loosies', NINA.email]]);
 });
 
 test('the break-glass token names nobody, so it cannot send: there is nobody whose words they would be', async () => {
