@@ -32,7 +32,7 @@ import { HookSocketServer, FleetAsks, FLEET_PATH } from '../src/core/hook-socket
 import { HttpAdapter } from '../src/adapters/http.js';
 import { ensureApiToken } from '../src/core/api-token.js';
 import { dispatch } from '../src/adapters/commands.js';
-import { buildCommand, SESSION_FLEET_TOOL, CONTAINER_FLEET_TOOL } from '../src/core/claude.js';
+import { buildCommand, SESSION_FLEET_TOOL, SESSION_FLEET_WIRE, CONTAINER_FLEET_TOOL } from '../src/core/claude.js';
 import { startStubHub, sessionRecord } from './helpers/stub-hub.js';
 
 const NINA = 'nina@example.test';
@@ -390,6 +390,10 @@ test('a session in a tree is launched with its tool mounted read-only and named,
   const mount = `'-v' '${SESSION_FLEET_TOOL}:${CONTAINER_FLEET_TOOL}:ro'`;
   const inTree = buildCommand(cfg, { name: 'kid-1', tree: TREE, prompt: 'tidy the tests' });
   assert.ok(inTree.includes(mount), inTree);
+  // And the plumbing it imports, beside it in the same directory and as
+  // read-only: without it the tool does not start (sandbox/mcp-wire.mjs).
+  assert.ok(inTree.includes(`'-v' '${SESSION_FLEET_WIRE}:/run/fleetwright/mcp-wire.mjs:ro'`), inTree);
+  assert.equal(path.dirname(CONTAINER_FLEET_TOOL), '/run/fleetwright');
   assert.match(inTree, /'--mcp-config=\{"mcpServers":\{"fleet":\{"type":"stdio","command":"node","args":\["\/run\/fleetwright\/session-fleet-mcp\.mjs"\]\}\}\}'/);
   // ITS TASK IS STILL ITS FIRST MESSAGE: one argument, last, not taken as a second config.
   assert.ok(inTree.endsWith(`'tidy the tests'`));

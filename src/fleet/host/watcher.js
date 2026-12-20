@@ -1041,6 +1041,9 @@ export class SessionWatcher {
       this.#fire(first ? false : quiet, {
         event: `session.message-${e.kind}`,
         name: e.name,
+        // WHICH MESSAGE (protocol 36), the id the reply to `send` carried,
+        // held to an id's shape (sidecar.js messageIdOf).
+        ...(typeof e.messageId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(e.messageId) ? { messageId: e.messageId } : {}),
         by: typeof e.by === 'string' ? e.by.slice(0, 260) : null,
         bytes: Number.isSafeInteger(e.bytes) ? e.bytes : null,
         ...(e.kind === 'queued' && Number.isSafeInteger(e.position) ? { position: e.position } : {}),

@@ -35,6 +35,7 @@ test('the release carries every file the code reaches for at runtime', () => {
     'install/fleetwright-net', // put on every pool machine's cloud-init drive (xo-pools.js)
     'sandbox/entrypoint.sh',
     'sandbox/session-fleet-mcp.mjs', // mounted into a session that may start sessions (claude.js)
+    'sandbox/mcp-wire.mjs',          // mounted beside it, which it imports, and imported by the MCP server
     'lib/fleetwright.mjs',
     'lib/fleetwright-sidecar.mjs',
     'lib/fleetwright-mcp.mjs',

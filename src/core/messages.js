@@ -116,6 +116,9 @@ const ANSWERS_KEPT = 128;
  * @property {number} [queuedMessages]  how many wait once this was answered
  * @property {boolean} [interrupted]  Esc was pressed, when an interrupt was asked
  * @property {WaitsFor} [why]  what a queued message waits for
+ * @property {string} [messageId]  which message this is (protocol 36): its id
+ *   here, the one its events carry, so a reply can be matched to what later
+ *   became of it. Opaque, and never its words
  */
 
 /**
@@ -321,7 +324,7 @@ export class Messages {
       const before = this.answers.get(id);
       if (before) return before;
       const at = (this.queues.get(name) ?? []).findIndex((w) => w.id === id);
-      if (at >= 0) return this.#queued(name, at + 1, 'working', false);
+      if (at >= 0) return { ...this.#queued(name, at + 1, 'working', false), messageId: id };
     }
 
     const engine = engineOf(seen);
@@ -355,6 +358,11 @@ export class Messages {
         this.delivering.delete(name);
       }
     }
+    // WHICH MESSAGE IT WAS (protocol 36), on every answer that is about one:
+    // the same id its queued, delivered and dropped events carry, so whoever
+    // sent it can tell which of them is this one. A refusal is about no
+    // message, and says none.
+    if (result.ok && result.sent) result = { ...result, messageId: msg.id };
     if (id) this.#remember(id, result);
     return result;
   }
@@ -1056,7 +1064,7 @@ export class Messages {
    * @param {'queued'|'delivered'|'dropped'} kind @param {string} name @param {Waiting} msg @param {Record<string, any>} more
    */
   #event(kind, name, msg, more) {
-    this.log_.push({ key: `${msg.id}:${kind}`, kind, name, by: msg.by, bytes: msg.bytes, at: this.now(), ...more });
+    this.log_.push({ key: `${msg.id}:${kind}`, kind, name, messageId: msg.id, by: msg.by, bytes: msg.bytes, at: this.now(), ...more });
     if (this.log_.length > EVENTS_KEPT) this.log_.splice(0, this.log_.length - EVENTS_KEPT);
   }
 }

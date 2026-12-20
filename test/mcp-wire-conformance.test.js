@@ -22,8 +22,12 @@ import { createInterface } from 'node:readline';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+
 import { Coordinator } from './helpers/node-coordinator.js';
 import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
+import { FleetAsks, HookSocketServer } from '../src/core/hook-socket.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const QUIET = { info() {}, warn() {}, error() {}, debug() {} };
@@ -104,6 +108,38 @@ async function fleet(t) {
 }
 
 /**
+ * A session's own socket, as the box opens one for a session in a tree,
+ * answered here as the fleet answers its asks: a start names the child it
+ * started, and the list says what state each child is in, which a test may
+ * change (src/core/hook-socket.js, FleetAsks).
+ *
+ * @param {import('node:test').TestContext} t
+ */
+async function sessionSocket(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'mcp-wire-'));
+  const fleetAsks = new FleetAsks({ record: () => ({ tree: 'k3J9-xQ2_mZ8vR4tL7wN1pYb', treeDepth: 0 }) });
+  const hooks = new HookSocketServer({ dir, onSessionStart: () => ({ ok: true }), fleetAsks });
+  const sock = await hooks.open('root-1');
+  const child = { name: 'kid-2', hostId: 'box-c', depth: 1, title: null, state: 'running' };
+  let open = true;
+  void (async () => {
+    while (open) {
+      for (const a of await fleetAsks.collect(200)) {
+        if (a.op === 'start') fleetAsks.answer(a.id, { ok: true, text: 'Started kid-2 on box-c.', started: { name: child.name, hostId: child.hostId } });
+        else if (a.op === 'list') fleetAsks.answer(a.id, { ok: true, text: `kid-2 on box-c, ${child.state}.`, sessions: [{ ...child }] });
+        else fleetAsks.answer(a.id, { ok: true, text: 'done' });
+      }
+    }
+  })();
+  t.after(() => {
+    open = false;
+    hooks.closeAll();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { sock, child };
+}
+
+/**
  * @typedef {object} Server
  * @property {string} name
  * @property {(t: import('node:test').TestContext) => Promise<{ server: ReturnType<typeof stdio>, done?: (ask: ReturnType<typeof stdio>['ask'], said: any) => Promise<void> }>} start
@@ -136,6 +172,27 @@ const SERVERS = [
     unknownTool: 'isError',
     slow: { name: 'fleet_await', arguments: { name: 'probe', seconds: 300 } },
     task: { name: 'fleet_send', arguments: { name: 'probe', text: 'hello' } },
+  },
+  {
+    name: 'a session’s tool for starting sessions (sandbox/session-fleet-mcp.mjs)',
+    start: async (t) => {
+      const { sock, child } = await sessionSocket(t);
+      const server = stdio(path.join(root, 'sandbox/session-fleet-mcp.mjs'), { AGENT_SESSION_HOOK_SOCKET: sock });
+      t.after(() => server.close());
+      return {
+        server,
+        // The child comes back to its prompt: the next poll says so.
+        done: async (ask, said) => {
+          child.state = 'ready';
+          const r = await ask('tasks/get', { taskId: said.taskId, _meta: meta(true) });
+          assert.equal(r.result.status, 'completed', JSON.stringify(r));
+          assert.match(r.result.result.content[0].text, /^kid-2 on box-c is back at its prompt after working\./);
+        },
+      };
+    },
+    unknownTool: -32602,
+    slow: { name: 'fleet_session_wait', arguments: { name: 'kid-2', seconds: 600 } },
+    task: { name: 'fleet_session_start', arguments: { task: 'write the docs' } },
   },
 ];
 

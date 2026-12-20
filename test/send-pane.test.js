@@ -380,6 +380,8 @@ test('a send crosses the box as a line that names the session and a field that i
   const first = await command({ command: line, ...beside });
   assert.equal(first.status, 200, JSON.stringify(first.body));
   assert.deepEqual([first.body.ok, first.body.sent, first.body.position, first.body.queuedMessages], [true, 'delivered', 0, 0], first.body.text);
+  // Which message it was (protocol 36): the id its events carry too.
+  assert.equal(first.body.messageId, 'send-door-0001');
   assert.deepEqual(s.submitted(), [WORDS]);
   // No interrupt was asked for by the words saying `--interrupt`.
   assert.deepEqual(s.seen('esc'), []);
@@ -407,7 +409,7 @@ test('a send crosses the box as a line that names the session and a field that i
   // WHAT THE BOX SAYS HAPPENED, for its watcher: who and how big, and the
   // session's row counts what waits. Not a word of the message anywhere.
   const state = /** @type {any} */ (await (await fetch(`http://127.0.0.1:${port}/api/state`, { headers: { authorization: `Bearer ${token}` } })).json());
-  assert.deepEqual(state.messageEvents.map((/** @type {any} */ e) => [e.key, e.kind, e.name, e.by, e.bytes, e.confirmed]), [['send-door-0001:delivered', 'delivered', 'door', SENDER, Buffer.byteLength(WORDS), 'screen']]);
+  assert.deepEqual(state.messageEvents.map((/** @type {any} */ e) => [e.key, e.kind, e.name, e.messageId, e.by, e.bytes, e.confirmed]), [['send-door-0001:delivered', 'delivered', 'door', 'send-door-0001', SENDER, Buffer.byteLength(WORDS), 'screen']]);
   const row = state.sessions.find((/** @type {any} */ r) => r.name === 'door');
   assert.deepEqual([row.queuedMessages, row.interruptible], [0, true]);
   assert.ok(!JSON.stringify(state).includes('xyzzy'), 'the words of a message are in what the hub publishes');

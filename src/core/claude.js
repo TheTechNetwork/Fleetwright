@@ -28,6 +28,14 @@ export const SESSION_FLEET_TOOL = resource('sandbox', 'session-fleet-mcp.mjs');
 /** Where it is inside the container. */
 export const CONTAINER_FLEET_TOOL = '/run/fleetwright/session-fleet-mcp.mjs';
 /**
+ * And the MCP protocol's plumbing it imports, mounted beside it the same way
+ * (sandbox/mcp-wire.mjs, docs/mcp.md "Two eras"): the one file the fleet's
+ * three MCP servers share. A second read-only mount rather than a bundle,
+ * so the sandbox keeps no build step.
+ */
+export const SESSION_FLEET_WIRE = resource('sandbox', 'mcp-wire.mjs');
+export const CONTAINER_FLEET_WIRE = '/run/fleetwright/mcp-wire.mjs';
+/**
  * How Claude Code is told to run it, as one argument. `=` AND NOT A SPACE,
  * because `--mcp-config` takes several values: written as two arguments it
  * would take the session's first message, the last positional, as a second
@@ -255,7 +263,7 @@ function sandboxArgv(cfg, name, hookSocket, owner = null, egress = null, runner 
   }
   // THE TOOL A SESSION IN A TREE ASKS THE FLEET WITH, read-only: the session
   // runs it and cannot change what this box hands the next one.
-  if (fleetTool) argv.push('-v', `${SESSION_FLEET_TOOL}:${CONTAINER_FLEET_TOOL}:ro`);
+  if (fleetTool) argv.push('-v', `${SESSION_FLEET_TOOL}:${CONTAINER_FLEET_TOOL}:ro`, '-v', `${SESSION_FLEET_WIRE}:${CONTAINER_FLEET_WIRE}:ro`);
 
   // One mechanism for resource limits instead of a separate cgroup layer.
   if (cfg.sandboxMemory) argv.push(`--memory=${cfg.sandboxMemory}`);

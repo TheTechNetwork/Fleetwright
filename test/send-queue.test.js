@@ -333,6 +333,31 @@ test('eight wait and a ninth is refused; they are typed in order, one each time 
   assert.ok(!s.keys.includes('Escape'), 'Esc was pressed for an interrupt that had already been answered as not done');
 });
 
+test('the reply to a send and every event about that message carry the same id, which differs from every other message’s (protocol 36)', async () => {
+  // What lets an MCP client be told when a message that had to wait is
+  // typed (docs/mcp.md, "MCP tasks"): the coordinator matches the event to
+  // the reply by this id, and before 36 neither carried it.
+  const { s, queue } = rig({ screen: fixture('claude-2.1.346-bash.txt') });
+  const first = await queue.send({ name: 'x', text: 'message one', by: SENDER, id: 'intent-1' });
+  const second = await queue.send({ name: 'x', text: 'message two', by: SENDER });
+  assert.deepEqual([first.sent, first.messageId], ['queued', 'intent-1']);
+  assert.equal(second.sent, 'queued');
+  assert.match(String(second.messageId), /^local-/);
+  assert.notEqual(second.messageId, first.messageId);
+  // A retry is told the same id it was told the first time.
+  assert.equal((await queue.send({ name: 'x', text: 'message one', by: SENDER, id: 'intent-1' })).messageId, 'intent-1');
+  s.phase = 'ready';
+  s.screen = screenOf();
+  await queue.drain('x');
+  const about = (/** @type {unknown} */ id) => queue.events().filter((e) => e.messageId === id).map((e) => e.kind);
+  assert.deepEqual(about('intent-1'), ['queued', 'delivered']);
+  assert.deepEqual(about(second.messageId), ['queued']);
+  // A refusal is about no message, and says none.
+  s.gone = true;
+  const refused = await queue.send({ name: 'x', text: 'hello', by: SENDER, id: 'intent-3' });
+  assert.deepEqual([refused.code, refused.messageId], ['not_running', undefined]);
+});
+
 test('an Esc that does not bring the prompt back is sent once: the message waits first in line and is typed with no second Esc', async () => {
   const { s, queue } = rig({ screen: screenOf({ footer: WORKS }) });
   await queue.send({ name: 'x', text: 'already waiting', by: SENDER });
