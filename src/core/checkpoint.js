@@ -371,11 +371,16 @@ const YIELDING = new Set(['interval', 'pause']);
  * Checkpoint one session now, and write the outcome on its record.
  * NEVER THROWS. A session started without a checkpoint branch is skipped.
  *
+ * `deadline`, when given, is the moment the pass must be over by whatever
+ * `budgetMs` says: a pass that waited for one under way does not start a
+ * whole budget of its own after it.
+ *
  * @param {{ cfg: import('../config.js').Config, registry: import('./registry.js').Registry, name: string,
- *   reason: string, fetchImpl?: typeof globalThis.fetch, now?: () => number, broker?: string, budgetMs?: number }} args
+ *   reason: string, fetchImpl?: typeof globalThis.fetch, now?: () => number, broker?: string, budgetMs?: number,
+ *   deadline?: number }} args
  * @returns {Promise<{ ok: boolean|null, text: string, skipped?: boolean, why?: string|null }>}
  */
-export async function checkpointSession({ cfg, registry, name, reason, fetchImpl = fetch, now = () => Date.now(), broker, budgetMs = PASS_MS }) {
+export async function checkpointSession({ cfg, registry, name, reason, fetchImpl = fetch, now = () => Date.now(), broker, budgetMs = PASS_MS, deadline = Infinity }) {
   const rec = registry.get(name);
   const branch = rec?.checkpointBranch;
   if (!rec || typeof branch !== 'string' || !branch) return { ok: true, skipped: true, text: '' };
@@ -390,7 +395,7 @@ export async function checkpointSession({ cfg, registry, name, reason, fetchImpl
   let done = () => {};
   passing.set(name, new Promise((resolve) => { done = () => resolve(undefined); }));
   try {
-    return await checkpointOnce({ cfg, registry, rec, name, branch, fetchImpl, now, broker, budgetMs });
+    return await checkpointOnce({ cfg, registry, rec, name, branch, fetchImpl, now, broker, budgetMs, deadline });
   } catch (e) {
     log.warn(`checkpoint: ${name}: a pass failed`, e);
     return { ok: false, why: 'could-not-read', text: 'The checkpoint could not be taken.' };
@@ -403,12 +408,12 @@ export async function checkpointSession({ cfg, registry, name, reason, fetchImpl
 /**
  * @param {{ cfg: import('../config.js').Config, registry: import('./registry.js').Registry,
  *   rec: import('./registry.js').SessionRecord, name: string, branch: string,
- *   fetchImpl: typeof globalThis.fetch, now: () => number, broker?: string, budgetMs: number }} args
+ *   fetchImpl: typeof globalThis.fetch, now: () => number, broker?: string, budgetMs: number, deadline: number }} args
  * @returns {Promise<{ ok: boolean|null, text: string, why?: string|null }>}
  */
-async function checkpointOnce({ cfg, registry, rec, name, branch, fetchImpl, now, broker, budgetMs }) {
+async function checkpointOnce({ cfg, registry, rec, name, branch, fetchImpl, now, broker, budgetMs, deadline }) {
   const at = now();
-  const until = Date.now() + budgetMs;
+  const until = Math.min(Date.now() + budgetMs, deadline);
   const r = rec;
   /**
    * @param {boolean|null} ok @param {string|null} why @param {string} text @param {string} [commit]
@@ -624,32 +629,58 @@ function holdsState(cfg, cwd, where) {
   return false;
 }
 
-/** One pass over the machine at a time: a slow GitHub must not stack passes. */
+/** One minute's pass over the machine at a time: a slow GitHub must not stack them. */
 let sweeping = false;
 
 /**
  * Checkpoint every running session whose interval has passed, one after
  * another. Called once a minute; a session is due `checkpointEvery` minutes
- * after it started or was last tried. With `all`, every running session that
- * has a checkpoint branch, whatever its interval: the last pass when a
- * runner's hub is told to stop.
+ * after it started or was last tried.
+ *
+ * With `all`, every running session that has a checkpoint branch, whatever
+ * its interval: the last pass when a runner's hub is told to stop. That one
+ * is never dropped for a minute's pass under way, because it is the last
+ * chance; each session's pass waits on the one already taking it
+ * (checkpointSession), so the two never overlap on a session. And the
+ * sessions are taken side by side, inside the one `budgetMs` between them, so
+ * every session gets the window and not only the first.
  *
  * @param {{ cfg: import('../config.js').Config, registry: import('./registry.js').Registry, reason?: string, all?: boolean,
  *   now?: () => number, fetchImpl?: typeof globalThis.fetch, budgetMs?: number }} args
  * @returns {Promise<number>} how many sessions were tried
  */
 export async function checkpointRunning({ cfg, registry, reason = 'interval', all = false, now = () => Date.now(), fetchImpl, budgetMs }) {
+  const running = () => registry.list().filter((rec) => rec.status === 'running' && rec.checkpointBranch && hasSession(rec.name));
+  const extra = fetchImpl ? { fetchImpl } : {};
+  if (all) {
+    const budget = budgetMs || PASS_MS;
+    const deadline = Date.now() + budget;
+    /** @type {ReturnType<typeof setTimeout>|undefined} */
+    let timer;
+    try {
+      const names = running().map((rec) => rec.name);
+      const passes = Promise.allSettled(names.map((name) => checkpointSession({ cfg, registry, name, reason, now, budgetMs: budget, deadline, ...extra })));
+      // A pass that does not end by the deadline (a GitHub that never answers)
+      // is left behind rather than waited for.
+      await Promise.race([passes, new Promise((resolve) => { timer = setTimeout(resolve, budget); })]);
+      return names.length;
+    } catch (e) {
+      log.warn('checkpoint: the last pass over the machine failed', e);
+      return 0;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   if (sweeping) return 0;
   sweeping = true;
   try {
     let tried = 0;
-    for (const rec of registry.list()) {
-      if (rec.status !== 'running' || !rec.checkpointBranch || !hasSession(rec.name)) continue;
+    for (const rec of running()) {
       const every = rec.checkpointEvery ?? CHECKPOINT_MINUTES.default;
       const since = Math.max(Number(rec.checkpointAt) || 0, Number(rec.createdAt) || 0);
-      if (!all && now() - since < every * 60_000) continue;
+      if (now() - since < every * 60_000) continue;
       tried++;
-      await checkpointSession({ cfg, registry, name: rec.name, reason, now, ...(fetchImpl ? { fetchImpl } : {}), ...(budgetMs ? { budgetMs } : {}) });
+      await checkpointSession({ cfg, registry, name: rec.name, reason, now, ...extra, ...(budgetMs ? { budgetMs } : {}) });
     }
     return tried;
   } catch (e) {
