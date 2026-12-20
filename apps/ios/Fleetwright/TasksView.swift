@@ -562,7 +562,9 @@ struct TaskView: View {
                         SessionView(fleet: Fleet(settings: settings), initial: session,
                                     resumeKept: hosts.first { $0.hostId == session.hostId }?.resumeKept,
                                     opensPorts: hosts.first { $0.hostId == session.hostId }?.opensSessionPorts == true,
-                                    machineEgress: hosts.first { $0.hostId == session.hostId }?.health?.egress)
+                                    machineEgress: hosts.first { $0.hostId == session.hostId }?.health?.egress,
+                                    machineSeen: hosts.first { $0.hostId == session.hostId }?.health?.egressSeen,
+                                    machineAllow: EgressAllow.machine(hosts.first { $0.hostId == session.hostId }))
                             .id(session.id)
                     } label: {
                         Text(taskSessionPlace(session: name, host: lock.hostId))

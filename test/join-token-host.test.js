@@ -149,6 +149,14 @@ function region() {
   return SH.slice(from + 1, to);
 }
 
+/** The installer's closing lines about a box that has not joined, as it prints them at its end. */
+function closing() {
+  const from = SH.indexOf('\n  if [ -n "$ENROL_URL" ] && [ "${ENROLLED:-0}" != 1 ]; then\n');
+  const to = SH.indexOf('\n  fi\n', from);
+  assert.ok(from > 0 && to > from, 'a landmark moved');
+  return SH.slice(from + 1, to + '\n  fi'.length);
+}
+
 /**
  * A coordinator that answers /api/enroll/join with `status`, or none at all.
  * @param {import('node:test').TestContext} t @param {number|null} status
@@ -197,6 +205,7 @@ chown() { :; }
 install() { mkdir -p "\${@: -1}"; }
 get_env() { sed -n "s/^$2=//p" "$1" | head -1; }
 set_env() { sed -i "s|^$2=.*|$2=$3|" "$1"; }
+sidecar_tree() { printf /opt/sidecar; }
 sidecar_cli() {
   FLEETWRIGHT_SIDECAR_ENV_FILE=/dev/null FLEETWRIGHT_ENROL_QUIET=1 \\
   FLEETWRIGHT_COORDINATOR_URL="$ENROL_URL" \\
@@ -207,6 +216,7 @@ sidecar_cli() {
 ${region()}
 join_with_token
 echo "ENROLLED=$ENROLLED"
+${closing()}
 `;
   const child = spawn('bash', ['-c', script], {
     env: {
@@ -249,6 +259,22 @@ test('with no answer the installer leaves the token for the service, 0600, and s
   assert.equal(statSync(waiting.file).mode & 0o777, 0o600);
   assert.match(readFileSync(path.join(waiting.dir, 'sidecar.env'), 'utf8'), /^FLEETWRIGHT_JOIN_FILE=.*\/state\/join\.json$/m);
   assert.equal(waiting.out.includes(TOKEN), false, `the install printed the token:\n${waiting.out}`);
+});
+
+test('the installer’s closing lines send nobody for a pin while the sidecar still holds a join token to ask with', async (t) => {
+  // "This box has not joined … With a six-digit pin from the app … Until then
+  // the sidecar is refused on every try" was printed after a token the fleet
+  // had not answered yet, about a box that joins by itself. A lasting
+  // machine's first boot said it (scripts/lasting-smoke.mjs), three seconds
+  // before its service was let in.
+  const waiting = await install(t, { status: null });
+  assert.match(waiting.out, /\n {2}This box has not joined http:\/\/127\.0\.0\.1:9 yet: the fleet did not answer its join token\.\n {2}The sidecar keeps the token and asks again until it does, with nobody there\.\n {2}`fleetwright-sidecar doctor` says when it has joined\.\n/);
+  assert.doesNotMatch(waiting.out, /six-digit pin|refused on every try/, 'a box that joins by itself was told to get a pin');
+  // A token the fleet refused is gone, and that box does need another way in.
+  const refused = await install(t, { status: 403 });
+  assert.match(refused.out, /This box has not joined http:\/\/127\.0\.0\.1:\d+ yet\. With a six-digit pin from the app:\n {6}sudo -u nobody \/opt\/sidecar\/bin\/fleetwright-sidecar enrol <pin>\n {2}Until then the sidecar is refused on every try\./);
+  // And a box that joined is told neither.
+  assert.doesNotMatch((await install(t, { status: 200 })).out, /has not joined/);
 });
 
 test('a refused or malformed token is said without being repeated', async (t) => {

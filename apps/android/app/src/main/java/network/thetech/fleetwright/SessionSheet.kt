@@ -97,6 +97,18 @@ fun SessionSheet(
      * has not said, and then the page draws no internet line (Egress.kt).
      */
     machineEgress: String? = null,
+    /**
+     * The sites the session's machine says its sessions reached (protocol
+     * 30, [EgressSites]), as the list last read it: the session's line counts
+     * its own. Null where the machine has not said, and then no line.
+     */
+    machineSeen: EgressSeen? = null,
+    /**
+     * What the session's machine says of allowing a site from a phone
+     * (protocol 31, [EgressAllow]): the sites page its line opens offers
+     * Allow from it. Null offers nothing.
+     */
+    machineAllow: EgressAllow.Machine? = null,
     onDismiss: () -> Unit,
     onChanged: () -> Unit,
     /** Its workspace. Here and not on the card, where it sat beside the same row of actions twice. */
@@ -120,6 +132,13 @@ fun SessionSheet(
     // ask a question it was handed the answer to is the fault the fleet
     // screen was rebuilt for.
     var session by remember { mutableStateOf(initial) }
+    // The machine's Sites reached, for this session alone (EgressSites.kt).
+    var sitesOpen by remember { mutableStateOf(false) }
+    if (sitesOpen) {
+        session.hostId?.let { machine ->
+            SitesPage(machine, machineEgress, machineSeen, onDismiss = { sitesOpen = false }, session = session.name, allow = machineAllow, fleet = fleet)
+        }
+    }
     var pane by remember { mutableStateOf<String?>(null) }
     var paneAt by remember { mutableStateOf<Long?>(null) }
     var watchEnded by remember { mutableStateOf(false) }
@@ -274,6 +293,20 @@ fun SessionSheet(
                 // Same words as iOS (Egress.kt).
                 EgressWords.sessionLine(session.egress, machineEgress)?.let {
                     Text(it, style = Design.Style.micro, color = Design.Palette.inkDim.now)
+                }
+                // THE SITES IT ASKED FOR, and how many a limit refused or
+                // would, opening the machine's list for this session alone.
+                // Only where the machine records and this person's entry is
+                // there to count from; never zero for not known (C-5).
+                if (session.hostId != null) {
+                    EgressSites.sessionLine(machineEgress, machineSeen, session.name)?.let {
+                        Text(
+                            it,
+                            style = Design.Style.micro,
+                            color = Design.Palette.inkDim.now,
+                            modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { sitesOpen = true },
+                        )
+                    }
                 }
             }
             // THE TASK THIS SESSION IS WORK ON, and the way to it: the brief it

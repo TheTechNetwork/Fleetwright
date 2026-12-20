@@ -56,7 +56,7 @@ import { log } from '../log.js';
  * @property {boolean|null} [archiveOk]    whether it landed
  * @property {string|null} [archiveText]   what happened, in a sentence
  * @property {string|null} [archiveCommit] the commit the branch points at after the last push that landed
- * @property {'allowlist'|'open'|'none'|null} [egress]  what it was last launched with on the internet (egress.js egressFact), written at every launch; null for a record from before it was
+ * @property {'allowlist'|'observe'|'open'|'none'|null} [egress]  what it was last launched with on the internet (egress.js egressFact), written at every launch; null for a record from before it was
  * @property {string|null} createdBy      e.g. "telegram:12345", "web", "cli"
  * @property {number} createdAt
  * @property {number} updatedAt

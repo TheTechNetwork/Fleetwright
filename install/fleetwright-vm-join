@@ -15,7 +15,12 @@
 #   1. Wipes the cloud-init drive. It holds the ticket, which every box
 #      holding the pool's token may read through Xen Orchestra until the
 #      drive is destroyed, by default five minutes after boot (5.211.0); this does not
-#      wait, and the sidecar spends the ticket only after this step.
+#      wait, and the sidecar spends the ticket only after this step. It says
+#      wiped only when the write took: a drive it cannot write, which Proxmox
+#      VE's always is, is said as not wiped, with whether the join was found
+#      on it (wipe_drive, below). What cloud-init itself keeps of the
+#      user-data, on the machine's own disk, is not touched
+#      (docs/hypervisors.md, "How a clone joins").
 #   2. Moves the file beside the sidecar's key, readable by the sidecar only,
 #      and names it in the sidecar's environment. The sidecar enrols itself
 #      with the ticket on its first start, asks for its owner's Claude login
@@ -36,7 +41,28 @@
 # the name it is bound to instead of a ticket, and the Xen Orchestra it holds.
 # It has no end: step 5 is skipped, and the address it holds goes in the
 # sidecar's environment, so its health says it is that pool's own machine.
+#
+# A LASTING MACHINE (protocol 32, docs/hypervisors.md "A lasting machine") is
+# booted with a join token and the name it was minted for (`token`,
+# `hostId`, `lasting`) instead of a ticket: a permanent box, the fleet's for
+# good. It joins the way `sudo fleetwright join --token` joins any box, by
+# running the installer with the token in its environment (src/core/join.js,
+# joinPlan), so it gets what an installed box gets and a machine image has
+# not: podman, the session image, sandboxed sessions, its vault key, and the
+# service user in the `kvm` group. It has no end and nothing powers it off.
+# It says joined only once the fleet has named it; a token nobody answered
+# yet, or one the fleet refused, is said as that.
+#
+#   fleetwright-vm-join --can lasting   exits 0. An older copy reads `--can`
+#   as a join file that is not there and exits 1, which is how the image's
+#   snippet knows not to run an old script into a join it cannot make
+#   (pve-pools.js pveVendorConfig, vm-image.js LASTING_RUNCMD).
 set -euo pipefail
+
+# WHAT THIS COPY CAN DO, asked before anything else and touching nothing.
+if [ "${1:-}" = --can ]; then
+  case "${2:-}" in lasting) exit 0 ;; *) exit 1 ;; esac
+fi
 
 JOIN="${1:?usage: fleetwright-vm-join JOIN_FILE}"
 STATE=/var/lib/fleetwright-sidecar
@@ -63,11 +89,152 @@ case "$MINUTES" in '' | *[!0-9]*) MINUTES=60 ;; esac
 case "$COORDINATOR" in https://*) ;; *) say "the join file names no https coordinator"; exit 1 ;; esac
 
 # --- 1. the drive ------------------------------------------------------------
-DRIVE="$(blkid -L cidata 2>/dev/null || blkid -L CIDATA 2>/dev/null || true)"
-if [ -n "$DRIVE" ] && [ -b "$DRIVE" ]; then
-  dd if=/dev/zero of="$DRIVE" bs=1M count=8 conv=fsync status=none 2>/dev/null || true
-  say "wiped the cloud-init drive"
+# WIPED IS SAID ONLY OF A WRITE THAT TOOK. This wrote zeros over the drive,
+# threw away whether that worked, and said "wiped the cloud-init drive" either
+# way. On Xen Orchestra the drive is a disk and the write takes. On Proxmox VE
+# it is a CD-ROM (`--ide2 <storage>:cloudinit`, install/fleetwright-pve-setup)
+# and it never does, so every machine made on a cluster said on its console,
+# which the box that made it keeps for its owner to read, that it had wiped a
+# drive nothing can write (CLAUDE.md, C-5).
+#
+# A drive that was not wiped is said as that, with why, and with what was
+# FOUND on it, never what is supposed to be there: the join file's own text
+# is looked for in the drive's first 64 MiB (a cloud-init drive is a few).
+# That differs by who made the machine, and this script is not told who did:
+#
+#   Xen Orchestra   every join is in the drive's cloud-config (xo-pools.js,
+#                   xo-holder.js), so one that could not be wiped still holds
+#                   it, until Xen Orchestra destroys the drive after boot
+#   Proxmox VE      a session's machine and a lasting one are handed their
+#                   join in the SMBIOS serial (pve-pools.js, smbiosWith), and
+#                   the drive holds the snippet every clone boots with and
+#                   nothing of anybody's. A cluster's own machine is handed
+#                   its pin in a snippet of its own, which is on the drive
+#                   until the setup takes it off
+#
+# NOT THE END OF THE JOIN. A ticket, a join token and a pin are each single
+# use and short lived, and one spent a second time is refused, said, and
+# undone (docs/security.md, SEC-CRED-5), which is what was ever relied on:
+# the wipe is the second lock. A machine that stopped here would be one
+# nobody is at, on a hypervisor where the write can never work.
+#
+# Whether the join file's text is on a drive: 0 it is, 1 it was looked for
+# and not found, anything else the drive could not be read.
+join_on() {
+  timeout 30 python3 -I -c 'import sys
+try:
+    want = open(sys.argv[1], "rb").read().strip()
+    have = open(sys.argv[2], "rb").read(64 << 20)
+except Exception:
+    sys.exit(2)
+sys.exit(0 if want and want in have else 1)' "$JOIN" "$1" 2>/dev/null
+}
+
+# $1 is what the join file holds, as the machine's owner knows it.
+wipe_drive() {
+  local drive why found=0
+  drive="$(blkid -L cidata 2>/dev/null || blkid -L CIDATA 2>/dev/null || true)"
+  { [ -n "$drive" ] && [ -b "$drive" ]; } || return 0
+  if [ "$(blockdev --getro "$drive" 2>/dev/null || true)" = 1 ]; then
+    why="the cloud-init drive $drive is read-only, so it was not wiped"
+  elif dd if=/dev/zero of="$drive" bs=1M count=8 conv=fsync status=none 2>/dev/null; then
+    say "wiped the cloud-init drive"
+    return 0
+  else
+    why="could not wipe the cloud-init drive $drive: the write failed"
+  fi
+  join_on "$drive" || found=$?
+  case "$found" in
+    0) say "$why, with $1 still on it, where root here and whoever can read this machine's disks on the hypervisor can read it until the drive is taken off the machine" ;;
+    1) say "$why; a search of it did not find the join this machine was given" ;;
+    *) say "$why, and it could not be read to see whether it still holds $1" ;;
+  esac
+}
+
+# "on" or "off" for a grant its owner answered, and nothing for one they did
+# not: only a real yes or no in the file is ever applied.
+grant_answer() {
+  python3 -I -c 'import json, sys
+g = json.load(open(sys.argv[1])).get("grants")
+v = g.get(sys.argv[2]) if isinstance(g, dict) else None
+print({True: "on", False: "off"}.get(v, "") if isinstance(v, bool) else "")' "${GRANTS_FROM:-$STATE/vm-join.json}" "$1"
+}
+
+# --- a lasting machine ----------------------------------------------------------
+# Joined as a permanent box, by the installer, and never powered off.
+TOKEN="$(field token)"
+if [ -n "$TOKEN" ]; then
+  NAME="$(field hostId)"
+  [[ "$TOKEN" =~ ^fwj_[0-9a-f]{12}_[0-9a-f]{48}$ ]] || { say "the join file's token is not a join token"; exit 1; }
+  [[ "$NAME" =~ ^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$ ]] || { say "the join file names no machine this can be"; exit 1; }
+  wipe_drive "the join token"
+  # WHAT IT MAY DO FROM CHAT, as its owner chose for the hypervisor's
+  # machines: handed to the installer, which applies an answer it is given.
+  GRANTS_FROM="$JOIN"
+  UPGRADES="$(grant_answer upgrades)"
+  REBOOT="$(grant_answer reboot)"
+  # THE TOKEN LEAVES THE FILE NOW: from here it is only in the installer's
+  # environment, which nobody else on the machine can read.
+  rm -f "$JOIN"
+  hostnamectl set-hostname "$NAME" 2>/dev/null || hostname "$NAME" 2>/dev/null || say "could not set the host name to $NAME"
+  # KVM, when the kernel has it and nothing loaded it yet: the installer gives
+  # the service user /dev/kvm only where it exists.
+  if [ ! -e /dev/kvm ]; then
+    modprobe kvm_intel 2>/dev/null || modprobe kvm_amd 2>/dev/null || say "no KVM module loaded; this machine says why under MicroVMs once it joins"
+  fi
+  # ROOT'S OWN COPY OF THE INSTALLER, as root's `fleetwright join` runs it
+  # (install.sh, "ROOT'S COMMAND IS ROOT'S CODE"): the sidecar's store, which
+  # the service user cannot change. A machine whose image has none runs the
+  # release apt laid out, which nothing has run as the service user yet: the
+  # services have never started on it.
+  INSTALLER=/usr/local/lib/fleetwright-sidecar/current/install/install.sh
+  [ -f "$INSTALLER" ] || INSTALLER=/opt/fleetwright/current/install/install.sh
+  # And the node the package ships, as `fleetwright join` names its own: the
+  # installer would otherwise go looking for one.
+  NODE_BIN=()
+  if [ -x /usr/lib/fleetwright/node/bin/node ]; then NODE_BIN=(FLEETWRIGHT_NODE_BIN=/usr/lib/fleetwright/node/bin/node); fi
+  say "joining $COORDINATOR as $NAME, a lasting machine: installing podman and the session image first, which takes some minutes"
+  rc=0
+  env FLEETWRIGHT_COORDINATOR_URL="$COORDINATOR" FLEETWRIGHT_HOST_ID="$NAME" FLEETWRIGHT_JOIN_TOKEN="$TOKEN" \
+    FLEETWRIGHT_ASK_NONE=1 FLEETWRIGHT_GRANT_UPGRADES="$UPGRADES" FLEETWRIGHT_GRANT_REBOOT="$REBOOT" \
+    "${NODE_BIN[@]}" bash "$INSTALLER" --wizard </dev/null || rc=$?
+  unset TOKEN
+  if [ "$rc" != 0 ]; then
+    say "the installer stopped ($rc), so $NAME may not have joined. Its log is above; remove it from the hypervisor's page and make it again"
+    exit 1
+  fi
+  # JOINED IS SAID ONLY WHEN THE FLEET NAMED IT. The installer ends 0 whether
+  # the fleet took the token, refused it or never answered: the last two are a
+  # warning in its log, and this said "joined" after each. Found by running it
+  # for real (scripts/lasting-smoke.mjs): the installer's own try got no
+  # answer, and the console read joined three seconds before the service was
+  # let in. On a machine whose network never reaches the fleet, that line
+  # would have been the last thing its console said.
+  #
+  # What the sidecar leaves beside its key says which it was
+  # (src/fleet/host/vm-join.js, joinWithToken): the name the fleet answered
+  # with, the same file the join report on the console reads (pve-pools.js,
+  # JOIN_REPORT); the token still in its file while nothing has answered,
+  # which the service goes on asking with; and neither, once the fleet
+  # refused it.
+  if [ -s "$STATE/host-id.json" ]; then
+    say "joined $COORDINATOR as $NAME, a lasting machine; it has no end, and runs sessions once its owner approves it under Machines"
+    exit 0
+  fi
+  if [ -f "$STATE/join.json" ]; then
+    say "$COORDINATOR has not answered, so $NAME has not joined yet. It is installed and has no end; its sidecar keeps asking with the join token, which the fleet takes for an hour from when the machine was made"
+    exit 0
+  fi
+  say "$COORDINATOR refused the join token, so $NAME did not join. The installer's log above says why; remove it from the hypervisor's page and make it again"
+  exit 1
 fi
+
+HELD="the ticket"
+if [ -n "$HOLDER" ]; then
+  HELD="the pin"
+  [ -z "$(field secret)" ] || HELD="the pin and the secret"
+fi
+wipe_drive "$HELD"
 
 # --- 2. the file, for the sidecar ---------------------------------------------
 SIDECAR_USER="$(sed -n 's/^User=[[:space:]]*//p' "$UNIT" 2>/dev/null | head -1)"
@@ -91,14 +258,6 @@ set_env FLEETWRIGHT_VM_JOIN "$STATE/vm-join.json"
 [ -z "$HOLDER" ] || set_env FLEETWRIGHT_HOLDER_FOR "$HOLDER"
 
 # --- 3. what it may do from chat ---------------------------------------------
-# "on" or "off" for a grant its owner answered, and nothing for one they did
-# not: only a real yes or no in the file is ever applied.
-grant_answer() {
-  python3 -I -c 'import json, sys
-g = json.load(open(sys.argv[1])).get("grants")
-v = g.get(sys.argv[2]) if isinstance(g, dict) else None
-print({True: "on", False: "off"}.get(v, "") if isinstance(v, bool) else "")' "$STATE/vm-join.json" "$1"
-}
 FLEETWRIGHT_CLI="$(command -v fleetwright || echo /usr/local/bin/fleetwright)"
 for grant in upgrades reboot; do
   to="$(grant_answer "$grant")"

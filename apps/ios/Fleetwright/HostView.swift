@@ -85,6 +85,8 @@ struct HostView: View {
     @State private var holder = false
     @State private var holds: String?
     @State private var holdsKind: String?
+    /// Where this machine was made, when it is a lasting machine (protocol 32).
+    @State private var lasting: Fleet.FleetHost.LastingPlace?
     /// WHETHER WHAT IT HOLDS IS A PROXMOX VE CLUSTER, as the fleet's list of
     /// hypervisors says (`kind`). Its own machine is made again by the
     /// cluster's setup run again over SSH, which needs no token on this phone,
@@ -351,6 +353,13 @@ struct HostView: View {
 
             houseRulesSection
 
+            // WHETHER IT CAN RUN MICROVMS, and for a lasting machine where it
+            // is and its Delete (LastingMachineSheet.swift).
+            LastingHostSection(settings: settings, hostId: hostId, lasting: lasting, platform: health?.platform) { said in
+                result = said
+                Task { await onChange() }
+            }
+
             dangerSection
 
             if !result.isBlank {
@@ -590,7 +599,11 @@ struct HostView: View {
     /// it cannot be heard from.
     @ViewBuilder private var egressSection: some View {
         if let health {
-            MachineEgressSection(egress: health.egress, why: health.egressWhy)
+            MachineEgressSection(egress: health.egress, why: health.egressWhy,
+                                 machine: hostId, seen: health.egressSeen, administers: mayAdminister,
+                                 allow: EgressAllow.Machine(speaks: health.`protocol`, allowed: health.egressAllowed, runs: mayActOnBox),
+                                 lan: health.egressLan, mayTurnLan: mayActOnBox,
+                                 settings: settings)
         }
     }
 
@@ -1185,7 +1198,8 @@ struct HostView: View {
             }
         } message: {
             Text("It is disconnected immediately, and its sessions keep running without it. "
-                 + "Getting it back means a new pairing code, typed on it.")
+                 + "Getting it back means a new pairing code, typed on it."
+                 + (lasting.map { " " + LastingWords.revokeKeepsVm($0.address) } ?? ""))
         }
     }
 
@@ -1297,6 +1311,7 @@ struct HostView: View {
         reason = mine.reason
         reasonCode = mine.reasonCode
         holder = mine.holder == true
+        lasting = mine.lasting
         if let now = mine.health?.channel { channel = now }
         channelPinned = mine.health?.channelPinned ?? channelPinned
         // KEPT IF THE SNAPSHOT DOES NOT CARRY IT, rather than cleared. A host

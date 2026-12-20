@@ -19,6 +19,62 @@ them, and in the first 4,000 of Next.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **A machine's sessions no longer reach its own network unless whoever
+  runs it says so.** Behind the egress limit, a site whose name leads to the
+  machine's LAN, its Tailscale or carrier-grade NAT addresses, or IPv6 local
+  addresses is now refused, even a site allowed by name: a session could ask
+  its person to allow a name that pointed at their router. **This can break
+  a box that reached a registry or a service on its LAN through a listed
+  name.** The refusal says "on this machine's own network", and so do the
+  notification and the site's row under *Sites reached*, rather than the
+  list; the hub's log says it once. To let sessions reach it again, whoever
+  runs the machine turns on *Sessions may reach this network* on its page in
+  the app, which asks first and is signed on their phone. Needs the machine,
+  the fleet and the app at protocol 33; a machine before it changes nothing.
+- **A machine that stays, made from the phone on your own hypervisor.** A
+  Proxmox VE cluster's or Xen Orchestra pool's page now has *Lasting
+  machines*: *Make a lasting machine* makes a VM with nested virtualization
+  on, which joins your fleet like a machine you set up yourself, with the
+  sandbox, and stays until you delete it there. It is offered only where it
+  can work, and otherwise the page says why, with the commands to turn
+  nested virtualization on at a Proxmox VE node. Each machine's page now says
+  whether it can run microVMs, measured on the machine itself, and the
+  installer gives its service user `/dev/kvm` where there is one. Signed on
+  your phone, for your own hypervisor only. Experimental on XCP-ng.
+
+- **`fleetwright <command> --help` says what the command does, and does
+  nothing else.** `fleetwright update ?` and `fleetwright update --help` were
+  read as `fleetwright update`, and on a box with a release waiting they
+  installed it. Now `--help`, `-h` or `?` after any command prints what it
+  takes, and a flag or a word the command does not take is refused with the
+  same, with nothing changed. A label taken off a machine from the app now
+  comes off: its `-gpu` was read as a flag, and the app was shown the list.
+- **`fleetwright update --restart` after an update says what it does with the
+  release already there.** It reads "main-1517 is already on disk, so nothing
+  was downloaded again; this restarts onto it from main-1507". A hub from before
+  #2127 downloaded and installed the same release a second time and said
+  "Installed" again.
+- **The installer no longer says to start the sidecar a moment before it
+  starts it.** Joining with the line printed "The sidecar is not running" and
+  the command to start it, then "fleetwright-sidecar running". On the run that
+  starts the services it says nothing there; a run that starts nothing still
+  names the command.
+- **A Mac whose only node is its own account's is offered Node from
+  nodejs.org, for root to run.** The line installed Homebrew's node as the
+  administrator, then warned that root was running a node that account could
+  replace, and the root half of every update from the app refused to run. Run
+  from a Terminal, it now asks "Install Node 26.15.0 from nodejs.org for root
+  to run?", and on yes installs Node's own package after checking its SHA-256
+  against this release and its Developer ID signature. A Mac installed with
+  the warning heals by running the line again with `-s -- --repair` after
+  `/bin/sh`, which the warning now says.
+- **`fleetwright doctor` on a machine the fleet's vaults serve fails only when
+  no session can run there.** Its line for a Claude account says how many
+  people's vaults give the machine a login and whose, and before anybody has,
+  it names the steps in the app and who has approved the machine so far. It no
+  longer asks for `FLEETWRIGHT_OPERATOR` there: that variable is only for
+  sessions started from the machine's own command line, and is now a note under
+  the line once such a session could run.
 - **An answer button answers only a notification your phone can check as your
   fleet's.** Anything holding our push credentials, the push relay first among
   them, could send a phone a notification with answer buttons on it, and a
@@ -83,6 +139,37 @@ when that version is cut.
   at their next launch, at the same address, so their running sessions'
   open connections drop once. A machine that cannot build the new proxy
   image refuses launches behind the allowlist until it can.
+- **Invitations now come from invites@fltwrt.com.** They came from
+  invites@fleet.thetech.network. A mail filter or contact that matched the
+  old sender needs the new one; an invitation already sent still works.
+- **A machine can watch where its sessions go before it limits them.**
+  `FLEETWRIGHT_SANDBOX_EGRESS=observe` puts sessions through the same
+  proxy as the allowlist, with the same lists, and lets through what a
+  list would refuse, writing down why. Behind either, a machine's page
+  now has *Sites reached*: which sites each person's sessions asked for,
+  which were blocked or would be, and why, with the line to add on the
+  machine to allow one. You see your own sessions' sites; whoever runs
+  the machine sees everybody's. A session's page says how many it
+  reached. The record is kept on the machine for 30 days and never stored
+  by the fleet (`docs/egress.md`, "What is recorded"; `docs/security.md`
+  G20). A changed list is now read by the running proxy, so adding an
+  engine no longer drops a person's open connections. A machine that
+  cannot build the new proxy image refuses launches under `observe`, and
+  under the allowlist limits as before and records nothing, which its page
+  says. Needs the phones and the machine at protocol 30.
+- **A blocked site can be allowed from the phone.** A site's page, under
+  *Sites reached*, now has *Allow for my sessions*, and for whoever runs the
+  machine *Allow for everyone on* it. Each asks once more, saying what it
+  opens, and goes signed by your phone for that one request: never under a
+  delegation, never unsigned, whatever the machine takes otherwise. Sessions
+  already running reach the site within a few seconds and keep every
+  connection they hold; *Stop allowing* takes it off and closes its
+  connections. The Sites page lists everything allowed from a phone on that
+  machine. A session refused a site tells its person once an hour, with the
+  site only in a notification sealed to their phone; the feed says only
+  that it happened (`docs/egress.md`, "Allowing a site from the phone";
+  `docs/security.md` G21). A machine from before says how to allow the site
+  on the machine instead. Needs the phones and the machine at protocol 31.
 
 ## 0.4.17 — 2026-12-14
 

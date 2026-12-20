@@ -2870,14 +2870,15 @@ export class Fleet {
     // box has checked it with their GitHub connection — and cleared. See
     // src/fleet/coordinator/runner-repos.js for what it admits and why a
     // member may set one.
-    // MACHINES KEPT READY on your own hypervisor: what you keep and how many
-    // are ready (GET), or keep some, or none (PUT `{ template, count, network }`).
-    // See src/fleet/coordinator/vm-standby.js.
+    // MACHINES KEPT READY on your own hypervisor: keep some, or none (PUT
+    // `{ template, count, network }`). What you keep and how many are ready is
+    // `vmStandby` on GET /api/hosts, which every phone already reads; a GET
+    // here answered the same thing and no client in any release asked it, so
+    // it went (spec-clients.test.js). See src/fleet/coordinator/vm-standby.js.
     if (url.pathname === '/api/vm-standby') {
       if (!client?.email) {
         return json({ ok: false, error: { code: 'not_signed_in' }, text: 'Sign in first \u2014 machines are kept ready for a person.' }, 403);
       }
-      if (request.method === 'GET') return json({ ok: true, vmStandby: this.core.vmStandbyFor(requesterFor(client)) });
       if (request.method === 'PUT') {
         const body = await readJson(request);
         const r = await this.core.setVmStandby(requesterFor(client), body);

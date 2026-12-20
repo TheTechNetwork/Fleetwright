@@ -63,6 +63,15 @@ sealed once it has joined; the clock on the machine, swept by any box.
   destroyed five minutes after boot. The ticket is single use, lives fifteen
   minutes, and a second spend is refused and takes the machine out
   (`hypervisors.md`, "How a clone joins").
+- **The cloud-init drive is a CD-ROM, and is not wiped.** Nothing in the
+  guest can write it, so a machine's join script says on its console *the
+  cloud-init drive* (`/dev/sr0`, usually) *is read-only, so it was not wiped;
+  a search of it did not find the join this machine was given*. That is the
+  ordinary line here and not a fault: the join is in `smbios1`. It used to say
+  *wiped the cloud-init drive*, which it had not. Only a cluster's own
+  machine has its pin on that drive, which its first boot says, until the
+  setup takes the drive off at its next restart (`hypervisors.md`, "How a
+  clone joins").
 
 ### What a live cluster taught
 
@@ -753,6 +762,44 @@ What it usually says, and what it means:
 | the fleet's name: no answer from the name server | DNS: the edge router's Unbound is down, or the lab's gateway answers nothing |
 | a name, and the fleet answers `000` | the name resolves and nothing gets there: a firewall, the router's threat rules, or no way out |
 | the fleet answers `200` and the sidecar says it was refused | the ticket: spent, or older than 15 minutes |
+
+### Nested virtualization, for a lasting machine
+
+A lasting machine (`docs/hypervisors.md`, "A lasting machine") is made only
+from an image the setup measured as able to nest. **The setup measures it**
+on the node it runs on, from KVM's own module
+(`/sys/module/kvm_intel/parameters/nested`, or `kvm_amd`), and says which:
+
+```
+nested virtualization is on at pve01: lasting machines made here can run microVMs
+nested virtualization is off at pve01, so a lasting machine made here could not run microVMs. To turn it on: …
+KVM is not loaded at pve01, so whether its machines can nest was not measured
+```
+
+and the line carries it (`nested`), so a box reports it beside the images
+and the cluster's page says why there is no *Make a lasting machine*. Not
+measured is `nested_unknown`, never off. To turn it on, in the node's Shell:
+
+```
+echo "options kvm_intel nested=1" > /etc/modprobe.d/fleetwright-nested.conf
+grep -r nested /etc/modprobe.d
+cat /sys/module/kvm_intel/parameters/nested
+```
+
+(`kvm_amd` on AMD), then restart the node and run the setup again. The
+second command shows any other file that turns it off; the last prints `Y`
+after the restart. Every VM on the node stops while it restarts, the
+cluster's own machine and edge router included.
+
+**The token gains `VM.Config.Disk`**, so a lasting machine's disk can be made
+larger than the image's. A cluster set up before this has a token without
+it, and the phone says the disk is the image's until the setup runs again.
+
+**The vendor snippet** every image boots with now starts a lasting machine's
+join only when the image's join script says it can (`--can lasting`), so an
+image built before this says it is too old on its console instead of half
+joining. A cluster whose snippet is older says nothing about nesting either,
+and Set it up again writes the new one.
 
 ## A box in an LXC container
 

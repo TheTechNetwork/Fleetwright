@@ -57,6 +57,15 @@ struct SessionView: View {
     /// of the session's internet line (EgressWords.sessionLine). Nil where
     /// the machine has not said, and then no line is drawn.
     var machineEgress: String? = nil
+    /// The sites the session's machine says its sessions reached (protocol
+    /// 30, EgressSites), as the list last read it: this session's line
+    /// counts its own. Nil where the machine has not said, and then no
+    /// line is drawn.
+    var machineSeen: Fleet.HostHealth.EgressSeen? = nil
+    /// What the session's machine says of allowing a site from a phone
+    /// (protocol 31, EgressAllow): the sites page this line opens offers
+    /// Allow from it. Nil offers nothing.
+    var machineAllow: EgressAllow.Machine? = nil
     /// Called when this page changes something the list should know about.
     var onChange: () async -> Void = {}
 
@@ -88,12 +97,14 @@ struct SessionView: View {
     static let slowInterval: Duration = .seconds(10)
 
     init(fleet: Fleet, initial: Fleet.Session, resumeKept: String? = nil, opensPorts: Bool = false, machineEgress: String? = nil,
-         onChange: @escaping () async -> Void = {}) {
+         machineSeen: Fleet.HostHealth.EgressSeen? = nil, machineAllow: EgressAllow.Machine? = nil, onChange: @escaping () async -> Void = {}) {
         self.fleet = fleet
         self.initial = initial
         self.resumeKept = resumeKept
         self.opensPorts = opensPorts
         self.machineEgress = machineEgress
+        self.machineSeen = machineSeen
+        self.machineAllow = machineAllow
         self.onChange = onChange
         _session = State(initialValue: initial)
     }
@@ -237,6 +248,21 @@ struct SessionView: View {
                     .foregroundStyle(Design.Palette.inkDim)
                     .fixedSize(horizontal: false, vertical: true)
                     .animation(Design.Motion.change, value: internet)
+            }
+            // THE SITES IT ASKED FOR, and how many a limit refused or would,
+            // opening the machine's list for this session alone. Only where
+            // the machine records and this person's entry is there to count
+            // from (EgressSites.sessionLine); never zero for not known (C-5).
+            if let sites = EgressSites.sessionLine(mode: machineEgress, seen: machineSeen, session: session.name), let machine = session.hostId {
+                NavigationLink {
+                    SitesView(machine: machine, mode: machineEgress, seen: machineSeen, session: session.name, allow: machineAllow, settings: fleet.settings)
+                } label: {
+                    Text(sites)
+                        .fleetType(.micro)
+                        .foregroundStyle(Design.Palette.inkDim)
+                        .frame(minHeight: 44, alignment: .leading)
+                }
+                .animation(Design.Motion.change, value: sites)
             }
             // THE TASK THIS SESSION IS WORK ON, and the way to it: the brief
             // it was given, whose it is, and what came back (docs/tasks.md).

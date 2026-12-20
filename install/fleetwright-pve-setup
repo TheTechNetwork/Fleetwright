@@ -104,13 +104,13 @@ pinned() {
   case "$1" in
     debian-13) OS="Debian 13" URL=https://cloud.debian.org/images/cloud/trixie/20261209-2687/debian-13-genericcloud-amd64-20261209-2687.qcow2 SUM=sha512:5edd7292735159fc16780bd3a4316e35a3efd1cfd0bf4f8696ebb59142c764d793a4b274bbae704c7cf63b8de8dc8bff03ac8ec2c4f6e1d5e7bd0d13607afb9b ;;
     ubuntu-24.04) OS="Ubuntu 24.04 LTS" URL=https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img SUM=sha256:04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94 ;;
-    ubuntu-26.04) OS="Ubuntu 26.04 LTS" URL=https://cloud-images.ubuntu.com/releases/resolute/release-20261129/ubuntu-26.04-server-cloudimg-amd64.img SUM=sha256:28e6cfe70a195c262710462f8047639f7948b48adcb4a3f1417fe1a53850ab6d ;;
+    ubuntu-26.04) OS="Ubuntu 26.04 LTS" URL=https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64.img SUM=sha256:3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0 ;;
     *) return 1 ;;
   esac
 }
 
 # EVERY PRIVILEGE, by where it applies (src/fleet/host/pve-pools.js, PVE_*_PRIVS).
-ROLE_PRIVS="VM.Allocate VM.Clone VM.Audit VM.PowerMgmt VM.Config.CPU VM.Config.Memory VM.Config.Network VM.Config.Options VM.Config.HWType VM.Config.Cloudinit Pool.Audit VM.GuestAgent.Audit VM.Console"
+ROLE_PRIVS="VM.Allocate VM.Clone VM.Audit VM.PowerMgmt VM.Config.CPU VM.Config.Memory VM.Config.Network VM.Config.Options VM.Config.HWType VM.Config.Cloudinit Pool.Audit VM.GuestAgent.Audit VM.Console VM.Config.Disk"
 STORAGE_PRIVS="Datastore.AllocateSpace Datastore.Audit"
 NET_PRIVS="SDN.Use SDN.Audit"
 ROOT_PRIVS="Sys.Audit"
@@ -574,7 +574,26 @@ write_files:
 runcmd:
   - [sh, -c, 'umask 077; mkdir -p /run/fleetwright && cat /sys/class/dmi/id/product_serial >/run/fleetwright/join.json']
   - [systemd-run, --unit=fleetwright-join-report, --no-block, --quiet, /usr/local/sbin/fleetwright-join-report]
-  - [sh, -c, 'j=/usr/local/sbin/fleetwright-vm-join; [ -x "$j" ] || j=/opt/fleetwright/current/install/fleetwright-vm-join; exec "$j" "$0"', /run/fleetwright/join.json]
+  - |
+    f=/run/fleetwright/join.json
+    if grep -q '"lasting":1' "$f" 2>/dev/null; then
+      if ! grep -q '"upgrades":false' "$f"; then
+        if [ -f /etc/apt/sources.list.d/fleetwright.list ]; then
+          if timeout 300 sh -c 'apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq -y --only-upgrade install fleetwright' >/var/log/fleetwright-first-boot.log 2>&1; then
+            echo "fleetwright: took the newest build of its suite before joining: $(dpkg-query -W -f='${Version}' fleetwright)"
+          else
+            echo "fleetwright: could not take the newest build before joining; joining on the image's $(dpkg-query -W -f='${Version}' fleetwright). /var/log/fleetwright-first-boot.log says why" >&2
+          fi
+        fi
+      fi
+      j=/usr/local/sbin/fleetwright-vm-join; [ -x "$j" ] || j=/opt/fleetwright/current/install/fleetwright-vm-join
+      if "$j" --can lasting; then exec "$j" "$f"; fi
+      echo "fleetwright-join: this image's Fleetwright is too old to join as a lasting machine; rebuild the image" >/dev/ttyS0
+      rm -f "$f"
+      exit 1
+    fi
+    j=/usr/local/sbin/fleetwright-vm-join; [ -x "$j" ] || j=/opt/fleetwright/current/install/fleetwright-vm-join
+    exec "$j" "$f"
 VENDOR
 cat <<'BUILD' | sed "s/@CHANNEL@/$CHANNEL/" >"$SNIPPET_DIR/fleetwright-pve-build.yaml"
 #cloud-config
@@ -1389,6 +1408,29 @@ if [ -f "$CUSTOM" ] && ! openssl verify -CAfile "$CA" "$CUSTOM" >/dev/null 2>&1;
     die "the web interface's certificate ($CUSTOM) is signed by a CA this node does not hold, so the fleet could not check it. Put the CA's certificate after it in that file, or use an ACME certificate, and run this again."
   fi
 fi
+# NESTED VIRTUALIZATION ON THIS NODE (protocol 32, docs/proxmox.md "Nested
+# virtualization"), as KVM's own module says it: "intel on", "amd off", or
+# nothing when neither module is loaded, which is not measured, never off.
+# A lasting machine is made only where this said on. ROOT stands in for /,
+# for a test; the node's own is /.
+nested_of() {
+  local root="${1:-}" m v
+  for m in intel amd; do
+    v="$(cat "$root/sys/module/kvm_$m/parameters/nested" 2>/dev/null || true)"
+    case "$v" in
+      Y | y | 1) printf '%s on\n' "$m"; return 0 ;;
+      N | n | 0) printf '%s off\n' "$m"; return 0 ;;
+    esac
+  done
+}
+NESTED="$(nested_of)"
+NESTED_VENDOR="${NESTED%% *}"
+NESTED_ON="${NESTED##* }"
+case "$NESTED_ON" in
+  on) say "nested virtualization is on at $NODE: lasting machines made here can run microVMs" ;;
+  off) say "nested virtualization is off at $NODE, so a lasting machine made here could not run microVMs. To turn it on: echo \"options kvm_$NESTED_VENDOR nested=1\" >/etc/modprobe.d/fleetwright-nested.conf, restart the node, and run this again" ;;
+  *) say "KVM is not loaded at $NODE, so whether its machines can nest was not measured" ;;
+esac
 # THE NAME A PUBLIC CERTIFICATE IS CHECKED AS, when the address is an IP. A
 # browser holds a certificate to the name it asked for, and this one was
 # issued to a name, not to the node's address: checked against the IP, every
@@ -1422,8 +1464,11 @@ fi
 # reads how it is with (edge-watch.js), kept by the app beside the token.
 WATCH_FILE=""
 if [ -n "${EDGE_WATCH_FILE:-}" ] && [ -s "$EDGE_WATCH_FILE" ] && edges | awk '$5 == 1 {found=1} END {exit !found}'; then WATCH_FILE="$EDGE_WATCH_FILE"; fi
-LINE="$(KIND=proxmox ADDRESS="$ADDRESS" NAME="$NAME" TOKEN="$USER_ID!$TOKEN_NAME=$SECRET" POOL="$POOL" TRUST="$TRUST" CA_FILE="$CA" VMID_FROM="${VMID_FROM:-}" VMID_TO="${VMID_TO:-}" WATCH_FILE="$WATCH_FILE" GU="$GRANT_UPGRADES" GR="$GRANT_REBOOT" perl -MJSON::PP -MMIME::Base64 -e '
+LINE="$(KIND=proxmox ADDRESS="$ADDRESS" NAME="$NAME" TOKEN="$USER_ID!$TOKEN_NAME=$SECRET" POOL="$POOL" TRUST="$TRUST" CA_FILE="$CA" VMID_FROM="${VMID_FROM:-}" VMID_TO="${VMID_TO:-}" WATCH_FILE="$WATCH_FILE" GU="$GRANT_UPGRADES" GR="$GRANT_REBOOT" NESTED_NODE="${NODE:-}" NESTED_ON="${NESTED_ON:-}" NESTED_VENDOR="${NESTED_VENDOR:-}" perl -MJSON::PP -MMIME::Base64 -e '
   my %r = (kind => $ENV{KIND}, address => $ENV{ADDRESS}, token => $ENV{TOKEN}, pool => $ENV{POOL});
+  # NESTED VIRTUALIZATION AS MEASURED ABOVE, on this node (pve-pools.js,
+  # measuredNestedOf). Not measured, the record says nothing.
+  $r{nested} = { node => $ENV{NESTED_NODE}, on => ($ENV{NESTED_ON} eq "on" ? JSON::PP::true : JSON::PP::false), vendor => $ENV{NESTED_VENDOR} } if $ENV{NESTED_ON} eq "on" || $ENV{NESTED_ON} eq "off";
   if (length $ENV{WATCH_FILE}) {
     local $/; open my $w, "<", $ENV{WATCH_FILE} or die; my $j = decode_json(<$w>);
     $r{edge} = { key => $j->{key}, secret => $j->{secret}, pin => $j->{pin} };

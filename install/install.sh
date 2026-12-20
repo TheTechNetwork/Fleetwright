@@ -67,6 +67,20 @@ set -euo pipefail
 HOMEBREW_INSTALL_COMMIT=6096e4c85b4908be92dafd6e9a49633622a0003e
 HOMEBREW_INSTALL_SHA256=1a3e980f037257256f665a6dd3a67091d6f760e62459ea73c1bbd2e454c6530b # install.sh at 6096e4c85b4908be92dafd6e9a49633622a0003e
 
+# NODE'S OWN macOS PACKAGE, BY VERSION, DIGEST AND SIGNER, for a Mac whose
+# only node is one the box's account could replace (offer_node_pkg, below):
+# the package from nodejs.org puts a node at /usr/local/bin/node that only
+# root can change. The version is the one install/deb/node.env and
+# install/prereq.sh carry, moved with them by the same Renovate manager; the
+# digest is the package's line in nodejs.org's SHASUMS256.txt for it, which no
+# datasource gives, so scripts/pin-node-pkg.mjs writes it, naming the version
+# it read, and test/pin-node-pkg.test.js is red until it has. The signer is
+# what pkgutil names as the package's first certificate.
+# renovate: datasource=node-version depName=node versioning=node
+NODE_VERSION=26.15.0
+NODE_PKG_SHA256=2fc13a2c6e32b393d0d088edfab3751c8fe965651c353108e2f788f984e563fb # node-v26.15.0.pkg
+NODE_PKG_SIGNER='Developer ID Installer: Node.js Foundation (HX7739G8FX)'
+
 # WHERE THE PAYLOAD IS — beside this script, unless told otherwise.
 #
 # FLEETWRIGHT_PAYLOAD EXISTS TO BREAK ONE DEPENDENCY, and it is the reason this
@@ -2544,6 +2558,74 @@ root_node() {
   return 1
 }
 
+# A NODE FROM nodejs.org FOR ROOT, OFFERED ON A MAC. A Mac installed from the
+# phone's line with no node got Homebrew's, which belongs to the administrator
+# who installed Homebrew, and that is usually the account the box runs as: the
+# run warned that root was executing a node that account could replace, and
+# the root half of every update from the app then refused to run. The fix was
+# a package from nodejs.org, named in the docs and nowhere on the screen. So
+# with somebody to ask, it is asked, the way Homebrew is (offer_homebrew):
+#
+#   ONLY WHERE IT ENDS THE PROBLEM. The package writes /usr/local/bin/node, so
+#   it is offered only where root alone could put a file there. On an Intel
+#   Mac whose Homebrew is the account's, /usr/local is theirs and a node in it
+#   would be theirs to replace too.
+#   PINNED AND CHECKED, three ways, before a byte of it is installed: the
+#   version and the package's SHA-256 this release carries (NODE_VERSION,
+#   NODE_PKG_SHA256), and pkgutil's word that Apple's Developer ID chain signs
+#   it, with NODE_PKG_SIGNER as its first certificate. Fetched by root, with
+#   Apple's curl and its own settings only, into a directory only root reaches.
+#   AND LOOKED AT AFTERWARDS. What counts is a node at /usr/local/bin/node that
+#   root may run (root_may_run) and that is new enough, not that `installer`
+#   said it had finished.
+#
+# Any failure warns and leaves this run as it was without the offer: on the
+# administrator's node, saying so. With nobody to ask it is never offered, and
+# the warning names the line that asks (node_fix_line).
+#
+# Returns 0 with the node installed, 1 otherwise.
+offer_node_pkg() {
+  local d got sig first major
+  [ "$PLATFORM" = macos ] && [ -n "$ASK_IN" ] && [ "$CHECK_ONLY" != 1 ] && [ "$(id -u)" = 0 ] || return 1
+  node_pkg_helps || return 1
+  printf '\n  %s\n' "$NODE_BIN is $RUN_USER's to replace, and this installer runs node as root."
+  confirm "Install Node $NODE_VERSION from nodejs.org for root to run?" Y || return 1
+  d="$(mktemp -d /tmp/fleetwright-node.XXXXXX)" || { warn "could not make a directory to fetch Node's package into; nothing was installed"; return 1; }
+  if ! /usr/bin/curl -q -fsSL --proto '=https' --tlsv1.2 "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION.pkg" -o "$d/node.pkg"; then
+    rm -rf "$d"; warn "could not fetch node-v$NODE_VERSION.pkg from nodejs.org; nothing was installed"; return 1
+  fi
+  got="$(/usr/bin/shasum -a 256 "$d/node.pkg" 2>/dev/null || true)"
+  got="${got%% *}"
+  if [ "$got" != "$NODE_PKG_SHA256" ]; then
+    rm -rf "$d"; warn "node-v$NODE_VERSION.pkg did not match the copy this release was checked against (expected $NODE_PKG_SHA256, got ${got:-nothing}); nothing was installed"; return 1
+  fi
+  sig="$(/usr/sbin/pkgutil --check-signature "$d/node.pkg" 2>&1)" || sig="unsigned: $sig"
+  first="$(printf '%s\n' "$sig" | /usr/bin/sed -n 's/^[[:space:]]*1\. //p' | /usr/bin/head -n 1)"
+  case "$sig" in *"Status: signed by a developer certificate issued by Apple for distribution"*) ;; *) first="" ;; esac
+  if [ "$first" != "$NODE_PKG_SIGNER" ]; then
+    rm -rf "$d"; warn "node-v$NODE_VERSION.pkg is not signed by $NODE_PKG_SIGNER through Apple's Developer ID chain (pkgutil: ${first:-no such signature}); nothing was installed"; return 1
+  fi
+  if ! /usr/sbin/installer -pkg "$d/node.pkg" -target / >/dev/null; then
+    rm -rf "$d"; warn "Apple's installer stopped on node-v$NODE_VERSION.pkg; see /var/log/install.log"; return 1
+  fi
+  rm -rf "$d"
+  if ! root_may_run /usr/local/bin/node || ! major="$(node_major /usr/local/bin/node)" || [ "$major" -lt "$NODE_FLOOR" ]; then
+    warn "Node's package finished, and /usr/local/bin/node is not a node $NODE_FLOOR+ that only root can change"
+    return 1
+  fi
+  ok "Node $(/usr/local/bin/node -v) from nodejs.org at /usr/local/bin/node, which only root can change"
+}
+
+# Whether the package would end it: a node at /usr/local/bin/node that only
+# root could change. Not on an Intel Mac whose /usr/local is the account's.
+node_pkg_helps() { ! run_user_can_alter /usr/local/bin/node notree; }
+
+# The line that offers it, for a warning or a refusal to name: the install
+# line again, run by a person in a Terminal, with --repair.
+node_fix_line() {
+  printf 'curl -fsSL %s/install | sudo /bin/sh -s -- --repair' "${FLEETWRIGHT_COORDINATOR_URL:-https://<your-fleet>}"
+}
+
 # NO NODE 24 THAT ROOT MAY RUN, SO THE INSTALLER INSTALLS ONE. The owner's
 # decision, and it overrides this file's old rule that "changing how this
 # machine gets software is not a thing an installer does on your behalf"
@@ -2691,15 +2773,31 @@ if [ -n "$NODE_BIN" ]; then
       NODE_BIN="$ROOT_NODE_FOUND"
     elif [ -n "${FLEETWRIGHT_PAYLOAD:-}" ]; then
       # THE ROUTE NOBODY IS WATCHING, which the service user can start: refused.
-      die "every node $NODE_FLOOR+ on this box is one $RUN_USER can replace ($NODE_BIN), and this installer
+      # prereq.sh is Linux's; a Mac's node comes from the line, asked in a
+      # Terminal. Both open with the same words, which healStopped (migrate.js)
+      # reads as this refusal.
+      [ "$PLATFORM" = macos ] || die "every node $NODE_FLOOR+ on this box is one $RUN_USER can replace ($NODE_BIN), and this installer
        runs node as root, so this heal stops here. Install a system node $NODE_FLOOR or newer
        (curl -fsSL ${FLEETWRIGHT_COORDINATOR_URL:-https://<your-fleet>}/prereq | sudo /bin/sh installs one) and the next update heals."
+      die "every node $NODE_FLOOR+ on this box is one $RUN_USER can replace ($NODE_BIN), and this installer
+       runs node as root, so this heal stops here. From an administrator's Terminal, this line
+       offers Node from nodejs.org where only root can change it, and the next update heals:
+           $(node_fix_line)"
+    elif offer_node_pkg; then
+      NODE_BIN=/usr/local/bin/node
     else
       # A PERSON RAN THIS, as root, on a box whose only node is the service
-      # user's. Said, so it is a decision rather than a surprise.
+      # user's. Said, so it is a decision rather than a surprise, and on a
+      # Mac where the package would end it, with the line that offers it.
       warn "$NODE_BIN is the only node $NODE_FLOOR+ here and $RUN_USER can replace it — this run executes it as root"
       warn "  a system node $NODE_FLOOR or newer ends that; the heal after an update refuses to run without one"
-      MISSING+=("a system node $NODE_FLOOR or newer: the only one here is $RUN_USER's, and root runs it")
+      if [ "$PLATFORM" = macos ] && node_pkg_helps; then
+        warn "  run from an administrator's Terminal, this line offers Node $NODE_VERSION from nodejs.org and heals the box:"
+        warn "      $(node_fix_line)"
+        MISSING+=("a system node $NODE_FLOOR or newer: the only one here is $RUN_USER's, and root runs it. From a Terminal: $(node_fix_line)")
+      else
+        MISSING+=("a system node $NODE_FLOOR or newer: the only one here is $RUN_USER's, and root runs it")
+      fi
     fi
   fi
   ok "node $(node_ask "$NODE_BIN" -v) at $NODE_BIN"
@@ -4561,6 +4659,35 @@ if [ -f "$SIDECAR_ENV" ]; then
 fi
 ok "config readable by $RUN_USER, the sidecar's by $SIDECAR_USER"
 
+# --- 5c. /dev/kvm for the service user ----------------------------------------
+# WHERE THE KERNEL HAS KVM, THE SERVICE USER MAY OPEN IT (docs/deployment.md,
+# "MicroVMs"): it joins the `kvm` group, on every install and every repair, so
+# a box that can run microVMs says so (src/core/kvm.js) and a machine made to
+# run them (a lasting machine, docs/hypervisors.md) is one that can. Said here
+# either way, and never on a box without /dev/kvm, where nothing would open.
+#
+# WHO THAT GIVES IT TO: the hub and an unsandboxed session, which already run
+# as this user, and which only a box's admins may start. A sandboxed session
+# runs as a subordinate uid, which is not in the group, and cannot open it.
+# Takes effect when the services next start, which an install and a repair
+# both do.
+kvm_group() { # kvm_group [DEVICE]; DEVICE is /dev/kvm on a box
+  local dev="${1:-/dev/kvm}"
+  [ -e "$dev" ] || return 0
+  if ! getent group kvm >/dev/null 2>&1; then
+    warn "$dev is here but there is no kvm group, so $RUN_USER cannot be given it and this box cannot run microVMs"
+    return 0
+  fi
+  if id -nG "$RUN_USER" 2>/dev/null | tr ' ' '\n' | grep -qx kvm; then
+    ok "$RUN_USER can open $dev, so this box can run microVMs where KVM lets it"
+  elif usermod -aG kvm "$RUN_USER" 2>/dev/null; then
+    ok "$RUN_USER can open $dev now (added to the kvm group), so this box can run microVMs where KVM lets it"
+  else
+    warn "could not add $RUN_USER to the kvm group, so this box cannot run microVMs. On it: sudo usermod -aG kvm $RUN_USER, then restart fleetwright"
+  fi
+}
+if [ "$PLATFORM" = linux ] && [ "$(id -u)" = 0 ]; then kvm_group; fi
+
 # --- 5b. runtime dependencies ------------------------------------------------
 # package.json's `dependencies` are what a checkout host runs with, and
 # node_modules is gitignored, so a fresh checkout has no way to get them but
@@ -4959,7 +5086,7 @@ fi
 sidecar_cli() {
   local sub="$1" arg="${2:-}" quoted=""
   [ -n "$arg" ] && printf -v quoted ' %q' "$arg"
-  as_sidecar "FLEETWRIGHT_ENROL_QUIET=1 \
+  as_sidecar "FLEETWRIGHT_ENROL_QUIET=1 FLEETWRIGHT_ENROL_STARTS='${SIDECAR_STARTS_NEXT:-0}' \
            FLEETWRIGHT_COORDINATOR_URL='$ENROL_URL' \
            FLEETWRIGHT_HOST_ID='$(get_env "$SIDECAR_ENV" FLEETWRIGHT_HOST_ID)' \
            FLEETWRIGHT_HOST_KEY='$(get_env "$SIDECAR_ENV" FLEETWRIGHT_HOST_KEY)' \
@@ -5028,8 +5155,10 @@ join_with_token() {
       printf '  `fleetwright-sidecar doctor` says when a session can start here.\n'
       ;;
     3)
-      # Kept, and asked again by the service once it starts.
+      # Kept, and asked again by the service once it starts. Remembered, so
+      # the closing lines say that and not that a pin is needed.
       ok "the fleet did not answer yet; this machine joins once it does, with nobody there"
+      JOIN_WAITS=1
       ;;
     *)
       warn "the fleet refused the join token, so it is spent. Make another in the app, under Add a machine, and run the line again."
@@ -5406,7 +5535,11 @@ if [ "$WIZARD" = yes ]; then
       # retries and would pick it up — but because a box that comes up refused
       # writes "that host is not enrolled" into the journal every few seconds,
       # and the first thing anyone does with that is assume it is broken.
+      # STARTED ON THE NEXT LINE, so enrolling does not say to start it by
+      # hand (enrol-next.js). Any other run that enrols leaves it to the person.
+      SIDECAR_STARTS_NEXT=1
       enrol_host
+      SIDECAR_STARTS_NEXT=0
 
       [ -n "$(get_env "$SIDECAR_ENV" FLEETWRIGHT_COORDINATOR_URL)" ] && { start_service fleetwright-sidecar || true; }
       STARTED=1
@@ -5871,10 +6004,24 @@ if [ "$WIZARD" = yes ]; then
   # Said when this box is still not enrolled — a local coordinator that was not
   # started, a blank pin, or a refusal — rather than leaving a box that
   # connects and is refused on every try.
+  #
+  # A JOIN TOKEN NOBODY ANSWERED YET IS NOT THAT BOX. The sidecar holds the
+  # token and asks again until the fleet answers (join_with_token), so it
+  # needs no pin and is not refused on every try: it joins by itself, which is
+  # the point of a token. This told it to get a pin anyway. Found by running a
+  # lasting machine's first boot for real (scripts/lasting-smoke.mjs): the
+  # installer's own try got no answer, these lines said the box was refused
+  # until somebody brought a pin, and the service joined three seconds later.
   if [ -n "$ENROL_URL" ] && [ "${ENROLLED:-0}" != 1 ]; then
-    printf '\n  This box has not joined %s yet. With a six-digit pin from the app:\n' "$ENROL_URL"
-    printf '      sudo -u %s %s/bin/fleetwright-sidecar enrol <pin>\n' "$SIDECAR_USER" "$(sidecar_tree)"
-    printf '  Until then the sidecar is refused on every try.\n'
+    if [ "${JOIN_WAITS:-0}" = 1 ]; then
+      printf '\n  This box has not joined %s yet: the fleet did not answer its join token.\n' "$ENROL_URL"
+      printf '  The sidecar keeps the token and asks again until it does, with nobody there.\n'
+      printf '  `fleetwright-sidecar doctor` says when it has joined.\n'
+    else
+      printf '\n  This box has not joined %s yet. With a six-digit pin from the app:\n' "$ENROL_URL"
+      printf '      sudo -u %s %s/bin/fleetwright-sidecar enrol <pin>\n' "$SIDECAR_USER" "$(sidecar_tree)"
+      printf '  Until then the sidecar is refused on every try.\n'
+    fi
   fi
 
   # As the service user: root's ~/.claude is not where the credentials live, so

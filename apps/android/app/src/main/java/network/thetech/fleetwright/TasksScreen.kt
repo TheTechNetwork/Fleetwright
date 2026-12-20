@@ -659,6 +659,8 @@ internal fun TaskPage(
             initial = session,
             resumeKept = hosts.firstOrNull { it.hostId == session.hostId }?.resumeKept,
             machineEgress = hosts.firstOrNull { it.hostId == session.hostId }?.egress,
+            machineSeen = hosts.firstOrNull { it.hostId == session.hostId }?.egressSeen,
+            machineAllow = EgressAllow.machine(hosts.firstOrNull { it.hostId == session.hostId }),
             onDismiss = { inspecting = null },
             onChanged = { asked++ },
             onFiles = { browsing = session },

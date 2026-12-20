@@ -303,6 +303,11 @@ export class SessionWatcher {
     /** @type {Map<string, number>} */
     this.signins = new Map();
     this.signinsSeen = false;
+    // Each session's last notice of a site refused, by when it was made
+    // (#blocked), and whether the hub's list has been read once yet.
+    /** @type {Map<string, number>} */
+    this.blockedAt = new Map();
+    this.blockedSeen = false;
     /** @type {any} */
     this.timer = null;
     this.started = false;
@@ -342,6 +347,7 @@ export class SessionWatcher {
     }
 
     this.#signins(quiet, state.engineSignins);
+    this.#blocked(quiet, state.egressBlocked);
 
     const sessions = Array.isArray(state.sessions) ? state.sessions : [];
     const live = new Set();
@@ -950,6 +956,40 @@ export class SessionWatcher {
       this.signins.set(key, e.at);
       if (first || before === e.at) continue;
       this.#fire(quiet, { event: 'engine.signin', member: e.member, engine: e.engine, state: e.state, at: e.at });
+    }
+  }
+
+  /**
+   * The sessions the hub says were refused a site their list does not hold
+   * (protocol 31, egress-seen.js), each said once when its notice is new:
+   * the session, the site, its kind and how many others. What is already
+   * there when this watcher first looks is not said: a restart is not news.
+   *
+   * THE SITE RIDES BESIDE THE EVENT, NEVER IN ITS TEXT. The coordinator puts
+   * the event in the feed in its own words and the site only in a push to
+   * the session's own person, sealed to their phone; the sidecar sends none
+   * to a coordinator from before that (sidecar.js emitEvent).
+   *
+   * @param {boolean} quiet @param {unknown} list  the hub's `egressBlocked`
+   */
+  #blocked(quiet, list) {
+    if (!Array.isArray(list)) return;
+    const first = !this.blockedSeen;
+    this.blockedSeen = true;
+    for (const b of list.slice(0, 200)) {
+      if (!b || typeof b.name !== 'string' || typeof b.site !== 'string' || (b.kind !== 'https' && b.kind !== 'http') || !Number.isFinite(b.at)) continue;
+      const before = this.blockedAt.get(b.name);
+      this.blockedAt.set(b.name, b.at);
+      if (first || before === b.at) continue;
+      // REFUSED FOR THIS MACHINE'S OWN NETWORK (protocol 33), not the list:
+      // said as that, and `siteWhy` beside the site for the coordinator.
+      const lan = b.why === 'lan';
+      this.#fire(quiet, {
+        event: 'session.egress-blocked', name: b.name, site: b.site, siteKind: b.kind,
+        ...(lan ? { siteWhy: 'lan' } : {}),
+        ...(Number.isSafeInteger(b.more) && b.more > 0 ? { more: b.more } : {}),
+        text: lan ? 'was refused a site on this machine’s own network, which its sessions may not reach' : 'was refused a site that is not on the list of sites it may reach',
+      });
     }
   }
 

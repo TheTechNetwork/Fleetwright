@@ -373,16 +373,37 @@ jobs:
           # `tee` the RAW xcodebuild output before the formatter, because the
           # count is checked below and xcbeautify's wording is a formatter's
           # choice while xcodebuild's "Executed N tests" is not.
+          #
+          # A HANG FAILS WITH A NAME. Each test has a minute
+          # (-test-timeouts-enabled), so a test that stops answering is
+          # reported as that test within a minute or two, not as the job's
+          # wall going by in silence. AND A FAILURE SAYS WHY: the raw tail of
+          # xcodebuild's output (xcbeautify keeps only what it recognises) and
+          # the result bundle's own summary are printed, and both are kept as
+          # an artifact (the step after this one).
+          status=0
           xcodebuild test \
             -project Fleetwright.xcodeproj \
             -scheme Fleetwright \
             -sdk iphonesimulator \
             -destination "id=$device" \
             -configuration Debug \
+            -resultBundlePath /tmp/unit-tests.xcresult \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 \
             CODE_SIGNING_ALLOWED=NO \
             $only \
             | tee /tmp/xcodebuild-test.log \
-            | xcbeautify
+            | xcbeautify || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::group::the last 200 lines xcodebuild printed"
+            tail -200 /tmp/xcodebuild-test.log
+            echo "::endgroup::"
+            echo "::group::the result bundle's summary"
+            xcrun xcresulttool get test-results summary --path /tmp/unit-tests.xcresult --compact || true
+            echo "::endgroup::"
+            exit "$status"
+          fi
 
           # AND SOMETHING RAN. `xcodebuild test` exits 0 on a bundle containing
           # no tests, so a test target that stopped being in the scheme's test
@@ -394,6 +415,17 @@ jobs:
             exit 1
           fi
           grep -E 'Executed [0-9]+ test' /tmp/xcodebuild-test.log | tail -3
+
+      - name: Keep what the unit tests said
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-unit-tests-${{ matrix.xcode }}
+          path: |
+            /tmp/unit-tests.xcresult
+            /tmp/xcodebuild-test.log
+          retention-days: 14
+          if-no-files-found: ignore
 
   # TestFlight. Skips itself rather than failing when the App Store Connect
   # credentials are not set up yet.

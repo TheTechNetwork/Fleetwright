@@ -739,6 +739,8 @@ private fun MachinePage(
     }
     // What the Proxmox VE machines it made showed as they booted (BootLogs.kt).
     var bootPage by remember { mutableStateOf(false) }
+    // Which sites this machine's sessions reached (EgressSites.kt).
+    var sitesPage by remember { mutableStateOf(false) }
     // Whether the one explanation on this page, under the grants, is open.
     // Closed by default: it is the mechanism, read once.
     var howGrantsWork by remember { mutableStateOf(false) }
@@ -867,6 +869,14 @@ private fun MachinePage(
     }
     if (poolPage) VmMachinePage(settings, hostId, onDismiss = { poolPage = false })
     if (bootPage) BootLogsPage(settings, hostId, onDismiss = { bootPage = false })
+    if (sitesPage) {
+        val h = host
+        SitesPage(
+            hostId, h?.egress, h?.egressSeen, onDismiss = { sitesPage = false }, administers = h?.administers != false,
+            // Allow (protocol 31), where the machine has said what is allowed.
+            allow = EgressAllow.machine(h), fleet = Fleet(settings),
+        )
+    }
     if (confirmingRevoke) {
         AlertDialog(
             onDismissRequest = { confirmingRevoke = false },
@@ -874,7 +884,8 @@ private fun MachinePage(
             text = {
                 Text(
                     "It is disconnected immediately, and its sessions keep running without it. " +
-                        "Getting it back means a new pairing code, typed on it.",
+                        "Getting it back means a new pairing code, typed on it." +
+                        (host?.lasting?.let { " " + LastingWords.revokeKeepsVm(it.address) } ?: ""),
                 )
             },
             confirmButton = {
@@ -1284,7 +1295,15 @@ private fun MachinePage(
             // machine has not said, never Open (C-5). On every machine with a
             // report, a Mac included. Nothing to change here yet, so no
             // control (C-2). Same words as iOS (Egress.kt).
-            MachineEgressSection(egress = h.egress, why = h.egressWhy)
+            MachineEgressSection(egress = h.egress, why = h.egressWhy, seen = h.egressSeen, onSites = { sitesPage = true })
+            // THE MACHINE'S OWN NETWORK (protocol 33), only where the machine
+            // says and its sessions go through a proxy (C-5); the switch only
+            // for whoever may turn it, which is who the machine takes it
+            // from (C-2). The machine's answer is the page's, as for any
+            // other change here. Same words as iOS (Egress.kt).
+            h.egressLan?.takeIf { EgressLan.shownOn(h.egress, it) }?.let { on ->
+                MachineLanRow(hostId, on, mayTurn = actsOnBox, busy = busy) { to -> run { it.egressLan(hostId, to) } }
+            }
 
             // WHAT RUNS HERE, ENGINE BY ENGINE (docs/engines.md): the image
             // decides what can run and the machine's own setting may turn
@@ -1381,6 +1400,13 @@ private fun MachinePage(
                 }
                 Hint("Edit it on the machine. New sessions pick it up.")
             }
+        }
+
+        // WHETHER IT CAN RUN MICROVMS, and for a lasting machine where it is
+        // and its Delete (LastingMachine.kt). Same as iOS.
+        LastingHostSection(settings, hostId, host?.lasting, host?.platform) { said ->
+            result = said
+            onChanged()
         }
 
         SectionHead("This machine")

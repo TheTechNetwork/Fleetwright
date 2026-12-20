@@ -44,12 +44,37 @@
     "nothing, because the reasoning inverts: there the known-bad version is the",
     "one already installed, and three days is three days of running it.",
     "",
+    "REBASE ONLY ON A CONFLICT. rebaseWhen was behind-base-branch, so every",
+    "merge to main rebased every open update PR and ran its CI again: the iOS",
+    "build, the macOS host's two jobs and the Swift analysis among them, on",
+    "the five Macs GitHub lets this account have at once (docs/ci.md, \"macOS",
+    "runners are the scarce kind\"). A PR that is merely behind main is still",
+    "tested against it, but against main as it was when its run started: a",
+    "pull_request run checks out the merge with main. So its green can be a",
+    "few merges old when it is merged, and main's own run after the merge is",
+    "what catches two changes that only break together. That is the price,",
+    "and a rebuild of every update PR on every merge was the larger one.",
+    "",
     "And one address. gitIgnoredAuthors is github-actions[bot], which is what",
     ".github/workflows/renovate-pin.yml commits as when it writes the half of a",
     "pin Renovate cannot (the customManagers below say which). Renovate leaves",
     "a branch alone once somebody else has committed to it, unless that somebody",
-    "is named here; named, it still rebases when main moves, the rebase drops",
-    "the bot's commit, and the workflow writes it again."
+    "is named here; named, it still rebases when the branch conflicts with main,",
+    "the rebase drops the bot's commit, and the workflow writes it again.",
+    "",
+    "AND WHAT IS ALREADY HERE IS TRIVY'S, NOT RENOVATE'S. Renovate proposes the",
+    "next version of what it can see; .github/workflows/trivy.yml says which of",
+    "the versions in the lockfiles and the images has a published vulnerability",
+    "today. The two do not talk to each other, and nothing here pretends they",
+    "do. Where they meet is osvVulnerabilityAlerts: Renovate reads OSV, which",
+    "carries the GitHub advisories Trivy reads for npm, and opens a fix for",
+    "a DIRECT npm or Maven dependency that has one, under the",
+    "vulnerabilityAlerts rule below, so with no soak. That covers the Android",
+    "app's Gradle dependencies, which Trivy cannot read at all (there is no",
+    "lockfile), and it does not wait for GitHub's own alerts to be switched on.",
+    "What it leaves is what Renovate cannot see and Trivy can: a dependency of",
+    "a dependency, a package in an image, a Containerfile, a secret. The",
+    "option is marked experimental upstream; it is one line to take out."
   ],
   "extends": [
     "config:recommended"
@@ -57,7 +82,7 @@
   "timezone": "America/Chicago",
   "prConcurrentLimit": 10,
   "prHourlyLimit": 4,
-  "rebaseWhen": "behind-base-branch",
+  "rebaseWhen": "conflicted",
   "gitIgnoredAuthors": [
     "41898282+github-actions[bot]@users.noreply.github.com"
   ],
@@ -309,6 +334,18 @@
       "prBodyNotes": [
         "**Read the diff of `skills/hinge/scripts/hinge` and `hinge_helper.m` between the two commits before merging.** ios.yml compiles the helper with the runner's Xcode and runs it inside the iPhone Duo simulator for the pictures. It had no network access when it was adopted; a release that adds any is a reason to stop."
       ]
+    },
+    {
+      "description": "Trivy's pull request needs its digest pinned (the custom manager below says why), so it says what does that, and what to look at first: this is the tool whose releases were compromised in March 2026.",
+      "matchDatasources": [
+        "github-releases"
+      ],
+      "matchDepNames": [
+        "aquasecurity/trivy"
+      ],
+      "prBodyNotes": [
+        "**The digest is pinned on this branch by the Renovate pin workflow**, which runs `node scripts/pin-trivy.mjs` and commits what it writes: the SHA-256 of the one archive CI downloads, from the release's own checksum file, on the line that names that archive. CI is red until that commit is here. The three-day soak has passed by the time this pull request exists, and the script checks it again from three dates (the release's, the archive's and the checksum file's) and refuses a digest GitHub's own does not agree with. Before merging, look at [the release](https://github.com/aquasecurity/trivy/releases/tag/v{{{newVersion}}}) and at [Trivy's advisories](https://github.com/aquasecurity/trivy/security/advisories): a malicious v0.69.4 was a real release for three hours (GHSA-69fq-xp46-6x23), and what this pins reads every file in the repository on every pull request."
+      ]
     }
   ],
   "vulnerabilityAlerts": {
@@ -325,6 +362,7 @@
       "at any time"
     ]
   },
+  "osvVulnerabilityAlerts": true,
   "rangeStrategy": "pin",
   "customDatasources": {
     "debian-cloud": {
@@ -471,12 +509,19 @@
         "",
         "versioning=node, so it follows LTS lines only. A Current release is not",
         "stable by Renovate's definition until its line reaches LTS, which is the",
-        "right bar for a runtime shipped to machines nobody is watching."
+        "right bar for a runtime shipped to machines nobody is watching.",
+        "",
+        "And install/install.sh, whose NODE_VERSION is the macOS package a Mac is",
+        "offered for root to run (offer_node_pkg). Its digest follows from the",
+        "version and no datasource gives it, so scripts/pin-node-pkg.mjs writes it",
+        "on this pull request (.github/workflows/renovate-pin.yml), and",
+        "test/pin-node-pkg.test.js is red until it has."
       ],
       "customType": "regex",
       "managerFilePatterns": [
         "/^install/deb/node\\.env$/",
-        "/^install/prereq\\.sh$/"
+        "/^install/prereq\\.sh$/",
+        "/^install/install\\.sh$/"
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+) versioning=(?<versioning>\\S+)\\s+NODE_VERSION=(?<currentValue>\\S+)"
@@ -671,6 +716,25 @@
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+HINGE_VERSION: (?<currentValue>\\S+)\\s+HINGE_COMMIT: (?<currentDigest>[0-9a-f]{40})"
       ]
+    },
+    {
+      "description": [
+        "The Trivy that .github/workflows/trivy.yml runs, TRIVY_VERSION in scripts/trivy.mjs: a binary downloaded from its GitHub release by version, and not through an action of Aqua's, whose tags were moved to malicious commits in March 2026.",
+        "",
+        "Renovate moves the version and nothing else. The script refuses the archive unless its SHA-256 is TRIVY_SHA256, and that follows from the version, so scripts/pin-trivy.mjs writes it, on a line that names the archive it is the digest of. Until it has run the two name different versions and test/trivy.test.js is red.",
+        "",
+        "Read with github-releases, which dates the release, so there is no pull request until it is three days old. That soak is the defence that would have worked: the malicious v0.69.4 was published by Trivy's own release automation and was gone in three hours. It is never skipped for this one, since vulnerabilityAlerts and OSV reach packages in a lockfile and not a version in a script. The tag is v0.77.0 and the script wants 0.77.0, which is what extractVersionTemplate is for.",
+        "",
+        "Not automerged, because no rule automerges a custom manager: it reads every file in the repository, so a person reads the release."
+      ],
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^scripts/trivy\\.mjs$/"
+      ],
+      "matchStrings": [
+        "// renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+export const TRIVY_VERSION = '(?<currentValue>[^']+)'"
+      ],
+      "extractVersionTemplate": "^v(?<version>.+)$"
     }
   ]
 }

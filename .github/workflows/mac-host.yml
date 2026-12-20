@@ -24,20 +24,52 @@ name: macOS host
 # AND A SECOND JOB, `phone-path`, for the way a Mac is actually installed: the
 # line the app shows, which fetches a release rather than a checkout, and
 # then an update from the app and the watchdog putting a bad one back. Its
-# own header says what it proves and what it cannot.
+# own header says what it proves and what it cannot. Node's own package,
+# offered and installed for root, is the first part of that job.
+#
+# TWO MACS, AND WHY NOT ONE OR THREE. A macOS runner is the scarce one: in the
+# week of 13 to 19 December 2026 GitHub gave up on 59 of this repository's 452
+# Mac jobs without ever finding a runner, and in the hours that happened, a
+# run of this workflow, which asked for up to three at once, lost at least
+# one more than twice as often as a run of ios.yml, which asks for one
+# (docs/ci.md, "macOS runners are the scarce kind"). So every Mac asked for
+# here is one that has to be.
+#
+#   - Node's package had a Mac to itself and took thirty seconds of it. It is
+#     now the first part of `phone-path`, on a Mac nothing has touched, and
+#     what it leaves is the /usr/local of root's that the rest of that job
+#     needs. That job's header says what each part is owed by the other.
+#   - `install` and `phone-path` stay apart, because each is a claim about a
+#     Mac that has never had Fleetwright on it and the second to run would not
+#     have one. Both install the same two LaunchDaemons on the same port.
+#     uninstall.sh leaves tmux, node and Claude Code where they are, on
+#     purpose, and the daemons' log files with them; so after it the
+#     installer would find tmux already there and never take pkg_install's
+#     Homebrew branch, and would find the log files launchd needs already
+#     made and owned, which is the very thing that kept both daemons from
+#     starting on the first macOS runner. And a failure in the first would
+#     leave the second a half installed box to explain, or no run at all.
 #
 # The coordinator is a name that does not resolve, so the sidecar dials, is
 # refused by DNS and retries — which is exactly the state a Mac is in before
 # somebody enrols it, and enough to show the daemon stays up under launchd
 # rather than crash-looping the way the stdio transport would.
 #
-# A CHANGE TO COMMENTS ALONE RUNS NO MAC. The paths below say when this
-# workflow runs; the `changes` job says whether the Macs do. When every line
-# that changed in those paths is a comment or blank, the three jobs after it
-# are skipped and its summary says so. A macOS runner is the scarce one: #1952
-# changed one `# renovate:` comment line in install.sh and waited hours for a
-# Mac to prove an installer that could not have behaved differently. Asked for
-# in so many words: "skip Mac tests for comment-only changes".
+# A CHANGE NO MAC WOULD RUN ASKS FOR NO MAC. The paths below say when this
+# workflow runs; the `changes` job says whether the Macs do, and the three
+# jobs after it are skipped, with the reason in its summary, when both of
+# these hold for everything that changed in those paths:
+#
+#   - A FILE NO MAC READS is left out. Half of install/ is Linux's alone:
+#     systemd units, the Debian package's scripts, the Proxmox setup.
+#     scripts/mac-reads.json has a row for every file under install/ saying
+#     whether a Mac reads it and why. #2190 changed install/fleetwright-vm-join,
+#     which a Linux machine runs at its first boot, and none of the three Macs
+#     it asked for was ever given to it.
+#   - IN WHAT IS LEFT, every line that changed is a comment or blank. #1952
+#     changed one `# renovate:` comment line in install.sh and waited hours
+#     for a Mac to prove an installer that could not have behaved differently.
+#     Asked for in so many words: "skip Mac tests for comment-only changes".
 on:
   push:
     branches: [main]
@@ -61,6 +93,7 @@ on:
       - 'src/adapters/commands.js'
       - 'src/adapters/http.js'
       - 'tools/build-host-package.mjs'
+      - 'test/install-node-pkg.test.js'
       - '.github/workflows/mac-host.yml'
   pull_request:
     paths:
@@ -83,6 +116,7 @@ on:
       - 'src/adapters/commands.js'
       - 'src/adapters/http.js'
       - 'tools/build-host-package.mjs'
+      - 'test/install-node-pkg.test.js'
       - '.github/workflows/mac-host.yml'
   workflow_dispatch:
 
@@ -94,10 +128,21 @@ permissions:
   contents: read
 
 jobs:
-  # WHETHER ANYTHING BUT COMMENTS CHANGED, asked on a cheap Linux runner so the
-  # Macs below are asked for only when they have something to prove. One
-  # output, `code`: "false" when every changed line in this workflow's paths
-  # is a comment or blank, "true" otherwise.
+  # WHETHER ANYTHING A MAC WOULD RUN CHANGED, asked on a cheap Linux runner so
+  # the Macs below are asked for only when they have something to prove. One
+  # output, `code`: "false" when everything that changed in this workflow's
+  # paths is a file no Mac reads, or a comment or blank line in one a Mac
+  # does; "true" otherwise.
+  #
+  # WHICH FILES NO MAC READS is scripts/mac-reads.mjs's to say, from the table
+  # beside it, and its header says how: a row for every file under install/,
+  # with the reason, and a file counts only when the table says so both in
+  # this checkout and at the commit this is compared with. So a file with no
+  # row is a Mac's, a file moved to "no Mac reads it" in the change that edits
+  # it is still a Mac's for that change, and nothing outside install/ can be
+  # in the table at all. Like the comment reader, neither file is among the
+  # paths: they run here, on Linux, and test/mac-host-changes.test.js holds
+  # the table to the directory in ci.yml.
   #
   # WHAT COUNTS AS A COMMENT is scripts/comment-only.mjs's to say, and its
   # header says it: a `#` line in shell or in this file, a `//` or `/* */`
@@ -116,15 +161,17 @@ jobs:
   #
   # EVERY DOUBT RUNS THE MACS, as every run did before this: a manual run, no
   # green run yet, a base not in this commit's history (a force push), the
-  # API or git not answering, a file added, deleted, moved, binary, of a
-  # language the script does not read or written in a way it does not model,
-  # or this job failing outright, whose output is then empty. Only an
-  # explicit "false" skips anything; see the `if:` of each job below.
+  # API or git not answering, a file under install/ with no row in the table
+  # or a table that cannot be read, a file a Mac reads that was added,
+  # deleted, moved, binary, of a language the comment reader does not read or
+  # written in a way it does not model, or this job failing outright, whose
+  # output is then empty. Only an explicit "false" skips anything; see the
+  # `if:` of each job below.
   #
   # test/mac-host-changes.test.js runs this step's script, as it is written
   # here, against a throwaway repository.
   changes:
-    name: whether anything but comments changed
+    name: whether anything a Mac would run changed
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     # Job-level permissions replace the workflow's, so `contents` is restated;
@@ -142,7 +189,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.0'
-      - name: Whether anything but comments changed
+      - name: Whether anything a Mac would run changed
         id: what
         env:
           EVENT: ${{ github.event_name }}
@@ -192,7 +239,7 @@ jobs:
               src/core/logs.js|src/core/env-file.js|src/core/which.js|src/core/box-memory.js|src/core/capacity.js) ;;
               src/core/platform.js|src/core/update.js|src/core/update-confirm.js|src/core/migrate.js) ;;
               src/core/release-apply.js|src/core/mac-sleep.js|src/adapters/commands.js|src/adapters/http.js) ;;
-              tools/build-host-package.mjs|.github/workflows/mac-host.yml) ;;
+              tools/build-host-package.mjs|test/install-node-pkg.test.js|.github/workflows/mac-host.yml) ;;
               *) continue ;;
             esac
             mine="$mine $f"
@@ -201,18 +248,53 @@ jobs:
           # paths started: run, rather than guess what the run was for.
           [ -n "$mine" ] || everything "nothing in this workflow's paths differs from $since."
           echo "changed since $since, in this workflow's paths:"
-          verdicts=$(node scripts/comment-only.mjs "$base" "$HEAD_SHA" $mine 2>&1) && status=0 || status=$?
+          # FILES NO MAC READS, FIRST: scripts/mac-reads.mjs says which of
+          # these a Mac may read, from the table as it is here and as it was
+          # at the base. Exit 0 is none of them, 1 is at least one, and
+          # anything else is no answer.
+          reads=$(node scripts/mac-reads.mjs "$base" $mine 2>&1) && status=0 || status=$?
+          echo "$reads" | sed 's/^/  /'
+          { echo "Since $since:"; echo; echo "$reads" | sed 's/^/- /'; echo; } >> "$GITHUB_STEP_SUMMARY"
+          macs=''
+          case "$status" in
+            0) ;;
+            1) macs=$(node scripts/mac-reads.mjs --macs "$base" $mine) && status=0 || status=$?
+               # Unquoted, so the lines become words, as `mine` is.
+               macs=$(echo $macs)
+               { [ "$status" = 1 ] && [ -n "$macs" ]; } || everything "scripts/mac-reads.mjs could not say which files a Mac reads (exit $status)." ;;
+            *) everything "scripts/mac-reads.mjs could not answer (exit $status)." ;;
+          esac
+          others=''
+          for f in $mine; do
+            case " $macs " in *" $f "*) ;; *) others="$others $f" ;; esac
+          done
+          others=$(echo $others | sed 's/ /, /g')
+          end="so a Mac would install and run the same code. To run them anyway, run this workflow by hand."
+          if [ -z "$macs" ]; then
+            echo code=false >> "$GITHUB_OUTPUT"
+            echo "::notice title=macOS tests skipped::no Mac reads $others"
+            say "macOS tests skipped: since $since, no Mac reads what changed ($others; scripts/mac-reads.json has the reason for each), $end"
+            exit 0
+          fi
+          # WHAT IS LEFT is what a Mac runs, and only its comments may have
+          # changed.
+          verdicts=$(node scripts/comment-only.mjs "$base" "$HEAD_SHA" $macs 2>&1) && status=0 || status=$?
           echo "$verdicts" | sed 's/^/  /'
-          { echo "Since $since:"; echo; echo "$verdicts" | sed 's/^/- /'; echo; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "$verdicts" | sed 's/^/- /'; echo; } >> "$GITHUB_STEP_SUMMARY"
           case "$status" in
             0) ;;
             1) everything "a line that is not a comment changed (above)." ;;
             *) everything "scripts/comment-only.mjs could not answer (exit $status)." ;;
           esac
           echo code=false >> "$GITHUB_OUTPUT"
-          list=$(echo $mine | sed 's/ /, /g')
-          echo "::notice title=macOS tests skipped::every changed line in $list is a comment or blank"
-          say "macOS tests skipped: since $since, every line that changed in $list is a comment or blank, so a Mac would install and run the same code. To run them anyway, run this workflow by hand."
+          list=$(echo $macs | sed 's/ /, /g')
+          if [ -z "$others" ]; then
+            echo "::notice title=macOS tests skipped::every changed line in $list is a comment or blank"
+            say "macOS tests skipped: since $since, every line that changed in $list is a comment or blank, $end"
+          else
+            echo "::notice title=macOS tests skipped::no Mac reads $others, and every changed line in $list is a comment or blank"
+            say "macOS tests skipped: since $since, no Mac reads $others (scripts/mac-reads.json has the reason for each), and every line that changed in $list is a comment or blank, $end"
+          fi
 
   install:
     name: install, run, upgrade, uninstall
@@ -221,7 +303,7 @@ jobs:
     needs: changes
     if: >-
       !cancelled() && needs.changes.outputs.code != 'false'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
@@ -229,6 +311,24 @@ jobs:
         with:
           node-version: '26.15.0'
       - run: npm ci --omit=dev --no-audit --no-fund
+
+      - name: What this Mac is
+        # Printed and never judged. Both Mac jobs were on `macos-26` until
+        # December 2026 and moved to `xcode-27`, the same macOS with a newer
+        # Xcode, because GitHub ran out of those less often; what the steps
+        # below lean on is the operating system, its bash, Homebrew, the
+        # owner of /usr/local and the cores and memory the hub counts, so
+        # here they are for whoever next compares two images.
+        run: |
+          sw_vers
+          echo "cores: $(sysctl -n hw.ncpu), memory: $(( $(sysctl -n hw.memsize) / 1024 / 1024 )) MB, $(uname -m)"
+          echo "bash: $(/bin/bash --version | head -1)"
+          echo "bash on PATH: $(command -v bash): $(bash --version | head -1)"
+          echo "Homebrew: $(command -v brew || echo none) $(brew --version 2>/dev/null | head -1)"
+          echo "tmux: $(command -v tmux || echo none), node outside setup-node: $(ls /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | tr '\n' ' ')"
+          echo "/usr/local: $(stat -f '%Su:%Sg %Lp' /usr/local 2>/dev/null || echo none), /usr/local/bin: $(stat -f '%Su:%Sg %Lp' /usr/local/bin 2>/dev/null || echo none), /usr/local/sbin: $(stat -f '%Su:%Sg %Lp' /usr/local/sbin 2>/dev/null || echo none)"
+          echo "in /usr/local/bin: $(ls /usr/local/bin 2>/dev/null | wc -l | tr -d ' ') entries"
+          xcode-select -p 2>/dev/null || true
 
       - name: The things the installer would fetch from the network
         # tmux comes from Homebrew, through the installer itself, because
@@ -238,7 +338,7 @@ jobs:
         run: |
           brew untap aws/tap >/dev/null 2>&1 || true
           # renovate: datasource=npm depName=@anthropic-ai/claude-code
-          npm install -g @anthropic-ai/claude-code@2.1.337
+          npm install -g @anthropic-ai/claude-code@2.1.351
           claude --version
           # WHERE A MAC'S INSTALLER LOOKS. Root's PATH there is Apple's alone,
           # so a claude only setup-node's PATH knows is not found as root; a
@@ -505,15 +605,46 @@ jobs:
           path: ${{ runner.temp }}/out/*
           if-no-files-found: error
 
+  # NODE'S OWN PACKAGE COMES FIRST, ON THE SAME MAC. It is offered, fetched,
+  # checked and installed for root on a Mac whose only node is the account's:
+  # the runner's /usr/local given to root and emptied of node, as an Apple
+  # silicon Mac's is, and offer_node_pkg from install.sh answered yes with
+  # nothing stubbed. This is the one place the pinned digest, the signer
+  # pkgutil names and Apple's installer meet the real package;
+  # test/install-node-pkg.test.js's other tests prove the decisions around it
+  # on Linux with stubs.
+  #
+  # IT HAD A MAC OF ITS OWN, for thirty seconds' work, and a third Mac asked
+  # for is a third chance of the run being dropped for none (the workflow's
+  # header has the numbers). What each part is owed by the other:
+  #
+  #   - THE PACKAGE WANTS A MAC NOTHING HAS TOUCHED, and gets one: it runs
+  #     before anything of Fleetwright's is on the box, as it did alone.
+  #   - THE PHONE'S PATH WANTS A /usr/local OF ROOT'S WITH ROOT'S NODE IN IT,
+  #     and what the package leaves is that, made by the installer's own offer
+  #     as on a real Mac. Its first step still puts setup-node's node at
+  #     /usr/local/bin/node, over the package's, so that it runs on the same
+  #     binary whether the package arrived or not. A release has nothing to
+  #     npm (install.sh, "bundled"), so the npm the package also leaves is not
+  #     run by anything here; it would be by the checkout install, which is
+  #     one reason the package is not in the `install` job.
+  #   - A PACKAGE THAT FAILS DOES NOT TAKE THE PHONE'S PATH WITH IT. Its step
+  #     goes on (`continue-on-error`), every step after it runs and reports as
+  #     before, and the last step fails the job for it by name. So the job is
+  #     red for either part, and the log says which.
+  #
+  # ONE THING IS GIVEN UP: the package no longer runs when the releases
+  # before this job could not be built, since the job does not. That run is
+  # red already, and the package runs with the next one.
   phone-path:
-    name: the phone's install line, an update from the app, and the watchdog
+    name: Node's package for root, then the phone's install line, an update from the app, and the watchdog
     # `!cancelled()` lets this run when `changes` failed, so the releases have
     # to be required by name: without them there is nothing to install.
     needs: [phone-path-releases, changes]
     if: >-
       !cancelled() && needs.phone-path-releases.result == 'success'
       && needs.changes.outputs.code != 'false'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     env:
       MANIFEST_PORT: '8799'
@@ -522,6 +653,24 @@ jobs:
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: '26.15.0'
+
+      - name: "Node's package: a /usr/local of root's with no node in it, as on an Apple silicon Mac"
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /usr/local/bin
+          sudo chown root:wheel /usr/local /usr/local/bin
+          sudo chmod 0755 /usr/local /usr/local/bin
+          sudo rm -f /usr/local/bin/node
+      - name: "Node's package: offered, answered yes, and installed with nothing stubbed"
+        id: node_pkg
+        # The phone's path below runs whatever this says; the last step of
+        # the job is what makes a failure here the job's.
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          sudo env PATH="$PATH" FLEETWRIGHT_REAL_NODE_PKG=1 "$(command -v node)" --test --test-name-pattern='on a real Mac' test/install-node-pkg.test.js
+          ls -l /usr/local/bin/node
+          /usr/local/bin/node -v
 
       - name: A Mac as the phone's line meets it
         # THE CLAUDE CLI is preinstalled for the reason the job above gives.
@@ -534,7 +683,10 @@ jobs:
         # puts a node where root owns every directory on the way, as the
         # official Node installer does, and gives /usr/local/sbin to root, as
         # it is on an Apple Silicon Mac. Without them the heal refuses and says
-        # why, which is right, and not what this job is here to watch.
+        # why, which is right, and not what this job is here to watch. The
+        # package's steps above have just left a /usr/local like that for
+        # real; this makes it again, with setup-node's node, so that these
+        # steps have the same Mac whether the package arrived or not.
         run: |
           set -euo pipefail
           brew untap aws/tap >/dev/null 2>&1 || true
@@ -629,7 +781,7 @@ jobs:
           curl -sf -H "authorization: Bearer $TOKEN" http://127.0.0.1:8790/api/state > "$RUNNER_TEMP/state.json"
           node -e '
             const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-            const want = { os: "darwin", service: "launchd", selfRestart: true, autoRevert: true, sandbox: "unavailable", systemUpgrades: "unavailable", reboot: "unavailable" };
+            const want = { os: "darwin", service: "launchd", selfRestart: true, autoRevert: true, sandbox: "unavailable", systemUpgrades: "unavailable", reboot: "unavailable", kvm: "unavailable", kvmWhy: "platform" };
             const bad = [];
             if (JSON.stringify(s.platform) !== JSON.stringify(want)) bad.push(`platform is ${JSON.stringify(s.platform)}`);
             if (s.sandboxedWhy !== "platform") bad.push(`sandboxedWhy is ${s.sandboxedWhy}`);
@@ -821,3 +973,12 @@ jobs:
             | sed -E 's/((TOKEN|SECRET|PASSWORD|KEY)[A-Z0-9_]*=).+/\1(not shown)/' || true
           echo "last byte of /etc/fleetwright.env: $(sudo tail -c 1 /etc/fleetwright.env 2>/dev/null | od -An -c | tr -d ' ')" || true
           cat "$RUNNER_TEMP/serve.log" 2>/dev/null | tail -20 || true
+
+      - name: "Node's package: the part of this job that failed, when it did"
+        # Its own step went on so that the phone's path could run. This is
+        # where that failure becomes the job's, whatever the steps between
+        # them did.
+        if: ${{ !cancelled() && steps.node_pkg.outcome == 'failure' }}
+        run: |
+          echo "::error title=Node's package::Node's package from nodejs.org was not offered, checked and installed for root: the step \"Node's package: offered, answered yes, and installed with nothing stubbed\" above failed, and its log says where. The phone's path ran all the same, and its steps say what they found."
+          exit 1

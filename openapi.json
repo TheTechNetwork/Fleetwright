@@ -473,6 +473,296 @@
                 ],
                 "description": "Beside an `open` nobody chose, why: `docker`, the machine runs its containers with docker and the limit needs podman; `args`, its `FLEETWRIGHT_SANDBOX_ARGS` give sessions network access of their own and its operator allowed that; `machines`, reserved. `null` beside anything else, and where the machine has not said."
               },
+              "egressSeen": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "Protocol 30: the sites this machine's sessions asked its proxy for, under `allowlist` or `observe`. A person is shown their own entry, and only from a machine that may act for them; whoever administers the machine is shown every entry with `who`; anybody else is shown no entry. Never in the operator's view, never stored, never in an event. `null` is cannot tell, never nothing reached: a machine older than 30, or one that could not say.",
+                "properties": {
+                  "recording": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ],
+                    "description": "Whether this machine's proxies record what they are asked for. `false` from a machine that could not build the proxy that records."
+                  },
+                  "readAt": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "description": "When the machine last read its proxies, epoch ms."
+                  },
+                  "people": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "owner",
+                        "sites"
+                      ],
+                      "properties": {
+                        "owner": {
+                          "type": "string",
+                          "pattern": "^(person\\.[0-9a-f]{16}|box)$",
+                          "description": "Whose sessions: `person.` and the first sixteen hex digits of the SHA-256 of their address, as the machine names what it keeps for them, or `box` for sessions started on the machine itself. Never the address."
+                        },
+                        "who": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Added by the coordinator, for whoever administers the machine: the address this fleet has for `owner`, or null."
+                        },
+                        "you": {
+                          "type": "boolean",
+                          "description": "Added by the coordinator: whether this entry is the asker's own."
+                        },
+                        "since": {
+                          "type": [
+                            "number",
+                            "null"
+                          ],
+                          "description": "Since when the machine has kept this person's record, epoch ms."
+                        },
+                        "overflow": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "description": "Sites reached and not kept, because the record keeps 512 a person."
+                        },
+                        "more": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "description": "Sites kept on the machine and not in this report."
+                        },
+                        "sites": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "host",
+                              "port",
+                              "kind"
+                            ],
+                            "properties": {
+                              "host": {
+                                "type": "string",
+                                "description": "The site: a lower-case hostname, or an address when a session asked for one by address. Never a URL: the proxy keeps the name and port and nothing of the path."
+                              },
+                              "port": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 65535
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "connect",
+                                  "http"
+                                ],
+                                "description": "A tunnel (`CONNECT`), or one plain HTTP request."
+                              },
+                              "first": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ],
+                                "description": "When it was first asked for in this record, epoch ms."
+                              },
+                              "last": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ],
+                                "description": "When it was last asked for, epoch ms."
+                              },
+                              "n": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "description": "How many times it was let through."
+                              },
+                              "refused": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "description": "How many times it was refused."
+                              },
+                              "lastRefused": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ],
+                                "description": "When it was last refused, epoch ms; null if never."
+                              },
+                              "why": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "enum": [
+                                  "unlisted",
+                                  "port",
+                                  "ip-literal",
+                                  "loopback",
+                                  "link-local",
+                                  "unspecified",
+                                  "multicast",
+                                  "podman",
+                                  "egress-subnet",
+                                  "removed",
+                                  "lan",
+                                  null
+                                ],
+                                "description": "Why it was last refused, in the proxy's words; `removed` for a tunnel closed because its site came off the list; `lan` (protocol 33) for a name that led to the machine's own network, which its sessions may not reach unless its admin turns that on, and a tunnel to one closed when it is turned off. Null for none, or a word this fleet does not word."
+                              },
+                              "would": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "enum": [
+                                  "unlisted",
+                                  "port",
+                                  "ip-literal",
+                                  null
+                                ],
+                                "description": "Under `observe`, why a list as it is now would refuse it; null where it would let it through."
+                              },
+                              "allowedBy": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "enum": [
+                                  "required",
+                                  "default",
+                                  "env",
+                                  "engine",
+                                  "machine",
+                                  "me",
+                                  null
+                                ],
+                                "description": "Why the lists as they are now let it through: Claude's own sites, the working set, the machine's configuration, or the person's engines (`machine` and `me` are reserved). Null where they do not."
+                              },
+                              "sessions": {
+                                "type": "array",
+                                "maxItems": 4,
+                                "items": {
+                                  "type": "string"
+                                },
+                                "description": "Some of the sessions that asked for it, at most four."
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "egressLan": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Protocol 33: whether this machine's sessions may reach the machine's own network through their proxy (\"Sessions may reach this network\", `egresslan`): its private ranges, carrier-grade NAT and Tailscale addresses, and IPv6 unique local addresses. `false` is how a machine starts: a name that leads there is refused, as `lan`. Only whoever administers the machine may change it, signed on their phone. `null` is cannot tell, never refused: a machine that could not read its record, or one still running a proxy from before this rule. Absent from a machine older than 33, which never refused that network and cannot be asked to."
+              },
+              "egressAllowed": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "Protocol 31: the sites allowed from a phone on this machine (`egressallow`), for everybody's sessions (`machine`) and for each person's own (`people`), over HTTPS and plain HTTP. Whoever administers the machine is shown every entry with `who`; a person the machine may act for is shown the machine's list and their own entry; anybody else `machine: null` and no entry. Never in the operator's view, never stored, never in an event. `null` is cannot tell, never nothing allowed: a machine older than 31, or one that could not read its record, which is also a machine that cannot be asked to allow a site.",
+                "properties": {
+                  "machine": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "description": "Allowed for every person's sessions on the machine. `null`: not shown to this person, or cannot tell.",
+                    "properties": {
+                      "https": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                          "type": "string",
+                          "description": "A lower-case hostname, matched whole: never an address."
+                        },
+                        "description": "Over HTTPS: a tunnel to port 443."
+                      },
+                      "http": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                          "type": "string",
+                          "description": "A lower-case hostname, matched whole: never an address."
+                        },
+                        "description": "Over plain HTTP, to port 80."
+                      }
+                    }
+                  },
+                  "people": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "owner",
+                        "https",
+                        "http"
+                      ],
+                      "properties": {
+                        "owner": {
+                          "type": "string",
+                          "pattern": "^(person\\.[0-9a-f]{16}|box)$",
+                          "description": "Whose sessions, as in `egressSeen`. Never the address."
+                        },
+                        "who": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Added by the coordinator, for whoever administers the machine: the address this fleet has for `owner`, or null."
+                        },
+                        "you": {
+                          "type": "boolean",
+                          "description": "Added by the coordinator: whether this entry is the asker's own."
+                        },
+                        "https": {
+                          "type": "array",
+                          "maxItems": 32,
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Allowed for their sessions over HTTPS."
+                        },
+                        "http": {
+                          "type": "array",
+                          "maxItems": 32,
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Allowed for their sessions over plain HTTP."
+                        },
+                        "more": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Allowed for them and not in this report, which is kept under 64 KiB."
+                        }
+                      }
+                    }
+                  }
+                }
+              },
               "engineSignins": {
                 "type": "array",
                 "description": "Which members are signed in to which engine on this machine, as it was told by `enginesignin` (protocol 22). Shown only for members the asker may act for (ones they manage or may start a session as, their own included; every one for an admin), and only from a machine that may act for the asker. From protocol 25 also the asker's own sign-ins, made with no member named: an entry with `owner` instead of `member`, shown to that one person alone, the admin included, and only from a machine that may act for them, so every such entry a person is shown is their own. ABSENT IS CANNOT TELL, never nobody: a machine older than protocol 22, or one that could not read its own record. An empty list is an answer. A sign-in pasted into the vault is not here: no machine was told it works.",
@@ -555,6 +845,25 @@
                       "available",
                       "unavailable"
                     ]
+                  },
+                  "kvm": {
+                    "type": "string",
+                    "enum": [
+                      "available",
+                      "unavailable"
+                    ],
+                    "description": "Protocol 32: whether the machine can run microVMs, as the box measured from inside: its hub opened /dev/kvm as its own user and KVM made a virtual machine. Absent is cannot tell."
+                  },
+                  "kvmWhy": {
+                    "type": "string",
+                    "enum": [
+                      "platform",
+                      "no_cpu",
+                      "no_module",
+                      "no_access",
+                      "no_vm"
+                    ],
+                    "description": "Beside `kvm: unavailable`, why: `platform` (a Mac), `no_cpu` (the processor shows no virtualization, which is what a hypervisor that does not pass it through looks like), `no_module` (no /dev/kvm), `no_access` (the service user cannot open it), `no_vm` (KVM refused to make a virtual machine)."
                   }
                 },
                 "additionalProperties": false
@@ -1448,6 +1757,43 @@
                           "own": {
                             "type": "boolean",
                             "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False on a hypervisor. A `sandbox` place that is not this is never listed. Absent from an older coordinator, which means false."
+                          },
+                          "nested": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "yes",
+                              "no",
+                              null
+                            ],
+                            "description": "Protocol 32: whether machines made from it can have nested virtualization, as the box measured it. Only `yes` makes a lasting machine."
+                          },
+                          "nestedWhy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "node_off",
+                              "not_checked",
+                              "no_hvm",
+                              null
+                            ]
+                          },
+                          "nestedNode": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "disk": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "description": "Protocol 32: its disk, in GiB, the smallest a lasting machine made from it may have."
                           }
                         }
                       }
@@ -1966,6 +2312,55 @@
                           "own": {
                             "type": "boolean",
                             "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False on a hypervisor. A `sandbox` place that is not this is never listed. Absent from an older coordinator, which means false."
+                          },
+                          "lasting": {
+                            "type": [
+                              "array",
+                              "null"
+                            ],
+                            "description": "Protocol 32: the lasting machines on it, as a box that speaks 32 saw them, each with its name, state, size (memory and disk in bytes), network and whether it has joined (`joined`: yes, no, or revoked when it was taken out of the fleet another way). Null when no box that speaks 32 said, which draws no section; an empty list is none.",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": true
+                            }
+                          },
+                          "lastingBy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Protocol 32: the box a phone signs a `lasting` request for: one that speaks 32 and reached the hypervisor on its last look, its own machine first. Null when none can be asked."
+                          },
+                          "lastingWhy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "outdated",
+                              "unreachable",
+                              "nested_off",
+                              "nested_unknown",
+                              "no_hvm",
+                              "no_image",
+                              null
+                            ],
+                            "description": "Protocol 32: why no lasting machine can be made here, or null when one can. A phone offers Make a lasting machine only when this is null and `lastingBy` is set."
+                          },
+                          "nested": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Protocol 32: whether the image a machine would be made from can have nested virtualization (`state` yes, no or null), why not, and on which node, as the box measured it.",
+                            "additionalProperties": true
+                          },
+                          "diskResize": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "description": "Protocol 32: whether its token may make a disk larger than the image\u2019s. Null is not said."
                           }
                         }
                       }
@@ -2912,6 +3307,9 @@
                       "forget",
                       "forgetperson",
                       "forgetfleet",
+                      "egressallow",
+                      "lasting",
+                      "egresslan",
                       "health",
                       "labels",
                       "link",
@@ -5095,24 +5493,6 @@
       }
     },
     "/api/vm-standby": {
-      "get": {
-        "tags": [
-          "identity"
-        ],
-        "summary": "Machines you keep ready on your hypervisor",
-        "description": "What you keep ready and how many are: `vmStandby` is `{ template, count, network, ready, starting }`, or null when you keep none. See docs/hypervisors.md, \u201cMachines kept ready\u201d.",
-        "responses": {
-          "200": {
-            "description": "`vmStandby`"
-          },
-          "401": {
-            "description": "no credential"
-          },
-          "403": {
-            "description": "not signed in as a person"
-          }
-        }
-      },
       "put": {
         "tags": [
           "identity"

@@ -1271,3 +1271,42 @@ test('a machine from a hypervisor hands its owner’s login to its hub once, the
   assert.equal(forgot, 1);
   assert.equal(sidecar.vmLogin, null);
 });
+
+// WHICH SITES A BOX'S SESSIONS REACHED (protocol 30, egressSeen): what
+// fleetwright reports, held to its shape, cut to what health carries with the
+// ones a list does not allow kept first, and sent only to a coordinator that
+// has shown it filters it. One from before would hand every member every
+// person's hostnames, as it did the engine sign-ins (coordinatorSpeaks).
+test('the sites a box’s sessions reached go only to a coordinator on 30, shaped and cut, the ones no list allows kept first', async (t) => {
+  const at = Math.floor(Date.now() / 1000) * 1000;
+  const sites = Array.from({ length: 200 }, (_, i) => ({
+    host: `s${i}.example.com`, port: 443, kind: 'connect', first: at, last: at - i, n: 1, refused: 0, lastRefused: null, why: null,
+    would: i % 4 === 0 ? 'unlisted' : null, allowedBy: i % 4 === 0 ? null : 'engine', sessions: ['api', 'not a name!'],
+  }));
+  const egressSeen = { recording: true, readAt: at, people: [{ owner: 'person.0123456789abcdef', since: at, overflow: 0, more: 0, sites }, { owner: 'alice@example.com', sites }] };
+  const { sidecar } = await setup(t, { facts: { egress: 'observe', egressSeen } });
+  // A coordinator on 29 has shown nothing newer: its config frames say 29,
+  // and its intents are spoken at 29.
+  sidecar.coordinatorSpeaks = 29;
+  const older = await sidecar.handle(intent({ verb: 'health', v: 29 }));
+  assert.equal('egressSeen' in older.health, false, 'a coordinator on 29 is sent none');
+  sidecar.coordinatorSpeaks = 30;
+  const r = await sidecar.handle(intent({ verb: 'health' }));
+  const seen = r.health.egressSeen;
+  assert.equal(seen.people.length, 1, 'an owner that is an address is not one a box writes');
+  const [p] = seen.people;
+  assert.equal(p.sites.length, 128);
+  assert.equal(p.more, 72, 'what is cut is counted');
+  assert.ok(p.sites.slice(0, 50).every((/** @type {any} */ s) => s.allowedBy === null), 'the 50 no list allows come first');
+  assert.deepEqual(p.sites[0].sessions, ['api']);
+  assert.ok(JSON.stringify(seen).length <= 96 * 1024);
+});
+
+test('a hub that says egressSeen is null is null in health, and one that says nothing leaves it out', async (t) => {
+  const said = await setup(t, { facts: { egress: 'allowlist', egressSeen: null } });
+  said.sidecar.coordinatorSpeaks = 30;
+  assert.equal((await said.sidecar.handle(intent({ verb: 'health' }))).health.egressSeen, null);
+  const quiet = await setup(t, { facts: { egress: 'allowlist' } });
+  quiet.sidecar.coordinatorSpeaks = 30;
+  assert.equal('egressSeen' in (await quiet.sidecar.handle(intent({ verb: 'health' }))).health, false);
+});

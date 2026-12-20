@@ -552,7 +552,7 @@ something:
 | `FLEETWRIGHT_INSTALL_URL` | Their `/install` hands a root shell a script that installs **our** code. Unset is a 404 that says so; this is why it is a variable rather than a constant |
 | `FLEETWRIGHT_DOCS_URL` | Their `/docs` redirects to our product page |
 | `FLEETWRIGHT_GITHUB_*` | The App flow reaches GitHub and is refused there, because their origin is not on our App's redirect list. Confidently broken, where absent would be honest — register your own App, it is free |
-| `FLEETWRIGHT_INVITE_FROM`, `[[send_email]]` | Invitations fail at send time; Cloudflare Email Sending needs a domain they control |
+| `FLEETWRIGHT_INVITE_FROM`, `[[send_email]]` | Invitations sent as `invites@fltwrt.com`, which their account cannot send from, so each fails at send time; Cloudflare Email Sending needs a domain they control |
 | `FLEETWRIGHT_APP_IOS` / `_ANDROID` | Invitations point at **our** store listings |
 | `FLEETWRIGHT_PUSH` | Set, with no credentials — the coordinator now says so at startup rather than falling silent, but it cannot send |
 
@@ -650,7 +650,7 @@ Three more are read only in tenant mode:
 |---|---|---|
 | `FLEETWRIGHT_OPERATORS` | secret, whole addresses | who may sign in on `ops.<domain>` to list the fleets and name a recovery admin for one. Unset is nobody. Not synced by CI: `npx wrangler secret put FLEETWRIGHT_OPERATORS` |
 | `FLEETWRIGHT_AUTH_HOST` | `[vars]` | the one host every fleet's GitHub, Cloudflare and browser sign-ins come back through, `auth.<domain>`. Unset, each fleet uses its own callbacks. Ours is `auth.fltwrt.com`, set once the providers listed it, and it moves the legacy fleet's GitHub and Cloudflare sign-ins too, whichever address they start on; only that fleet's browser buttons stay on its own address. The coordinator answers the address itself while the relay's Worker is off. It must be `auth.<domain>`: any other name is refused with a log line and a deploy warning, and every fleet signs in at its own address. Rolled back by deleting the line and deploying |
-| `FLEETWRIGHT_INVITE_FROM` | `[vars]`, as before | still one address for the deployment; each invitation names its own fleet and address |
+| `FLEETWRIGHT_INVITE_FROM` | `[vars]`, as before | still one address for the deployment, ours `invites@fltwrt.com`; each invitation names its own fleet and address |
 
 **And one binding, `DIRECTORY_RATE_LIMIT`, spent only in tenant mode.** One
 directory object answers every lookup of a fleet by its address, so asking

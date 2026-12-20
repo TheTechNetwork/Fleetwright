@@ -5,7 +5,8 @@
 > machine that asks for a limit it cannot give does not start. On the
 > machine, `fleetwright doctor --egress` checks the limit with real
 > containers and prints what it found; CI runs the same check on rootless
-> Podman.
+> Podman. A machine can also watch before it limits (`observe`), and both
+> phones show which sites each person's sessions asked for.
 
 Round 1 of the egress work measured the limit and reported it, and changed
 nothing a session can reach. Round 2 replaced the proxy: tinyproxy is gone,
@@ -20,6 +21,16 @@ open one, an operator could not check one, and a `FLEETWRIGHT_SANDBOX_ARGS`
 line could quietly give sessions a second way out while the machine went on
 calling them limited (G18).
 
+Round 3 added `observe` and a record of what sessions asked for (below,
+"What is recorded"), protocol 30. A machine watching its sessions lets
+everything a list would refuse through and writes down why, so an operator
+can see what a limit would break before turning it on; under either mode
+each person sees which sites their sessions reached, and how many a limit
+refused or would. The proxy now reads a changed list without being
+replaced, so adding an engine's sites no longer drops a person's open
+tunnels, Remote Control's among them. Allowing a site from a phone is the
+next round.
+
 The words every side uses are in `src/fleet/protocol/egress.js`. How a
 machine works out its own mode is `resolveEgress` in `src/config.js`. The
 probe is `src/core/egress-probe.js`.
@@ -29,6 +40,7 @@ probe is `src/core/egress-probe.js`.
 | mode | what a session gets | how a machine gets it |
 |---|---|---|
 | `open` | any site on the internet, as before | the default, and `FLEETWRIGHT_SANDBOX_EGRESS=open` |
+| `observe` | any site, through its person's proxy, which refuses only what no list decides and writes down what a list would refuse | `FLEETWRIGHT_SANDBOX_EGRESS=observe`, with the sandbox on and podman |
 | `allowlist` | only the sites on its person's list, through its person's proxy | `FLEETWRIGHT_SANDBOX_EGRESS=allowlist`, with the sandbox on and podman |
 | `none` | no container, so nothing on the machine limits it | the sandbox off (`FLEETWRIGHT_SANDBOX` unset), or a Mac |
 
@@ -53,13 +65,30 @@ outside names on an internal network, so this is defence in depth, not a
 fix for a hole anybody saw. A network made before keeps its DNS server
 until it is removed; the probe reports it (below).
 
-**`observe` is not built.** The word is fixed in the protocol, and both
-phones already have the words for it ("Watched"), so that every side holds
-the same list from the start. A hub with this release does not understand
-it: `FLEETWRIGHT_SANDBOX_EGRESS=observe` is ignored with the warning
-`FLEETWRIGHT_SANDBOX_EGRESS=observe is not a mode this understands (open or
-allowlist); ignoring it.`, and the machine is open. The same is true of any
-other word.
+**`observe` puts every session through its person's proxy** exactly as the
+allowlist does, on the same network, told the same proxy, with the same
+lists, and tells the proxy `AGENT_EGRESS_MODE=observe`. The proxy then
+refuses nothing for a list: a `CONNECT` to a site on no list, on any port
+from 1 to 65535, an address asked for by address, and plain HTTP to any site
+and port all go through, and each is written down with why a list would have
+refused it (below, "What is recorded"). Every refusal that is not the list's
+stays: a name, or an address, that is loopback, link-local
+(`169.254.169.254`, the cloud's metadata address among them), unspecified,
+multicast, podman's network or any person's egress subnet, and the
+machine's own network unless its switch is on (below, [The machine's own
+network](#the-machines-own-network)); a request it
+cannot read, a chunked body, headers too large or too slow; a client
+outside the private ranges or one too many; and one plain request per
+connection. So a watched session reaches less than an open one, never more.
+A tool that skips the proxy, ssh among them, has no route out at all, as
+under the allowlist, which both phones say (E22). Switching a machine from
+observe to the allowlist applies its lists as they are: the extra sites
+`FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` and `_ALLOW_HTTP` name, and each person's
+engines', are on them under observe too, and say which sites are allowed.
+
+Any other word is ignored with a warning, and the machine is open:
+`FLEETWRIGHT_SANDBOX_EGRESS=list is not a mode this understands (open,
+observe or allowlist); ignoring it.`
 
 ## What a machine reports
 
@@ -68,9 +97,10 @@ coordinator to the phones:
 
 | field | values | what it means |
 |---|---|---|
-| `egress` | `allowlist`, `open`, `none` (and `observe`, which no hub sends yet) | what a session started on this machine now gets |
+| `egress` | `allowlist`, `observe`, `open`, `none` | what a session started on this machine now gets |
 | `egressSource` | `env`, `default` (and `admins`, which no hub sends yet) | where the mode came from: `FLEETWRIGHT_SANDBOX_EGRESS`, or the release's default. Null beside `none`, which no setting decided |
 | `egressWhy` | `args` (and `docker`, `machines`, which no hub sends yet) | why the machine is open when somebody asked for a limit. Null beside anything but `open` |
+| `egressSeen` | an object, or null | protocol 30: which sites each person's sessions asked the proxy for (below, "What is recorded"). Null on a machine whose sessions go through no proxy, and from one older than 30 |
 
 `egressWhy: args` is the one case this release produces: an operator asked
 for `allowlist`, their `FLEETWRIGHT_SANDBOX_ARGS` would route around it, and
@@ -97,6 +127,14 @@ unknown". The sidecar sends it in each session's health entry, the
 coordinator keeps it to the same words, and a start's reply carries it, so
 a new session is not Unknown until the next report.
 
+**One exception, since round 3: a change between `allowlist` and
+`observe`.** A person's proxy started again in the other mode carries their
+running sessions too: they keep their network and its address, and what
+they reach is what the new proxy does. So when the hub replaces a person's
+proxy for a change of mode it rewrites `egress` on that person's running
+sessions that went through the old one (`sessions.js`). A session started
+open has no route to the proxy and keeps `open`.
+
 ## Turning the allowlist on
 
 On the machine, in `/etc/fleetwright.env`:
@@ -111,7 +149,16 @@ FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP=deb.debian.org
 ```
 
 then `systemctl restart fleetwright`, and run the probe (next section). The
-machine's page on every phone says Limited once it reports. Sessions
+machine's page on every phone says Limited once it reports.
+
+**To see what a limit would refuse first**, set
+`FLEETWRIGHT_SANDBOX_EGRESS=observe` instead, with the same lists, and
+restart. The machine's page says Watched, and Sites reached under it lists
+what each person's sessions asked for, the ones a limit would refuse first.
+Add what they need to `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` (or `_ALLOW_HTTP`),
+and set `allowlist` when nothing is left that should be reached. Each
+person's proxy is started again in the new mode at their next launch, and
+their running sessions with it (above, "What a session records"). Sessions
 already running keep what they started with, and their page says so, until
 they restart.
 
@@ -121,6 +168,7 @@ cases where it could not keep the promise:
 - **On docker** (`FLEETWRIGHT_PODMAN_BIN` is docker): `FLEETWRIGHT_SANDBOX_EGRESS=allowlist needs
   podman: the limit puts each person's sessions on a podman network of their
   own, and FLEETWRIGHT_PODMAN_BIN is docker. Set it to open, or run podman.`
+  Under observe the same, with "watching" for "the limit".
 - **With `FLEETWRIGHT_SANDBOX_ARGS` that route around it**, listed in
   [security.md](./security.md) G18. The message names each option and what
   it does, and the two ways on: take the option out or set the mode to
@@ -211,8 +259,17 @@ runs from (below).
 
 `sandbox/egress/proxy.mjs`, on Alpine's Node and the standard library,
 and nothing else in its image. A person's proxy reads two lists the hub
-writes under `egress/<tag>/`, mounted at `/etc/agent-egress/`: `allow.list`
-and `http.list`, one host per line.
+writes under `egress/<tag>/lists/`, a directory mounted read-only at
+`/etc/agent-egress/`: `allow.list` and `http.list`, one host per line. Each
+is written to a file beside it and renamed over it, and the directory is
+mounted rather than each file, because a file mount stays on the inode it
+was made with and a renamed list would never reach a running proxy. A box
+upgraded from round 2 reads its old top-level lists once, for a sign-in
+that keeps what a person's proxy let through, and removes them.
+
+What follows is the allowlist. Under observe the same proxy lets through
+what the first and fourth points refuse, and refuses the rest (above, "The
+modes").
 
 - **`CONNECT <host>:443`, for a host on `allow.list`.** The host is
   lowercased and loses one trailing dot, so `API.Anthropic.COM.` is
@@ -224,8 +281,11 @@ and `http.list`, one host per line.
   podman's default network, `10.88.0.0/16`, where the proxy itself sits;
   and every person's egress subnet, counted up from
   `FLEETWRIGHT_SANDBOX_EGRESS_SUBNET` (`10.89.201.0` to `10.90.8.255` by
-  default). Other private addresses are allowed, so a registry on the LAN
-  can be listed. The tunnel goes to the address that was checked, never a
+  default). And, since protocol 33, the machine's own network: its private
+  ranges, carrier-grade NAT and Tailscale addresses and IPv6 unique local
+  addresses, unless whoever runs the machine turned *Sessions may reach this
+  network* on (below, [The machine's own network](#the-machines-own-network)).
+  Before 33 those were let through, for a registry on the LAN. The tunnel goes to the address that was checked, never a
   second lookup, so a name that answers one address to the check and
   another to the connection reaches only what was checked.
 - **Answered `200 Connection established`, and bytes both ways** until
@@ -248,11 +308,42 @@ agent-egress-proxy-<tag>` reads:
 `kind` is `connect`, `http`, `request` (headers it could not read) or
 `client` (refused before reading: a source outside the ranges, or too
 many). `why` is one word: `unlisted`, `port`, `ip-literal`, `bad-host`,
-`scheme`, `chunked`, `malformed`, `too-large`, `slow`, `source`, `busy`, or
+`scheme`, `chunked`, `malformed`, `too-large`, `slow`, `source`, `busy`,
 the kind of address a listed name answered (`loopback`, `link-local`,
-`unspecified`, `multicast`, `podman`, `egress-subnet`). `host` and `port`
-are null where it could not tell. Nothing is printed for a request it lets
-through. These lines are what the next round, observe mode, builds on.
+`unspecified`, `multicast`, `podman`, `egress-subnet`), or, since round 3,
+`removed`: a tunnel closed because its site was taken off the list while it
+was open. `host` and `port` are null where it could not tell. These lines
+are byte for byte what round 2 printed.
+
+**Since round 3 it prints three more kinds of line**, each starting
+`{"t":`, which the hub reads (below, "What is recorded"):
+
+```
+{"t":"start","boot":"7c08f66e","mode":"observe","digest":"62f61e9676f71cfa","allow":11,"http":0}
+{"t":"tally","boot":"7c08f66e","seq":1,"src":"10.89.201.1","host":"example.com","port":443,"kind":"connect","n":1,"r":0,"first":…,"last":…,"lastRefused":null,"why":null,"would":"unlisted"}
+{"t":"reload","ok":true,"digest":"f93b8ffb19ed1410","allow":2,"http":0}
+```
+
+- **`start`**, before the line egress.js waits for: its mode, and the
+  digest of its two lists as it read them (the first 16 hex digits of the
+  SHA-256 of `allow.list`, `\n--\n` and `http.list`, which the hub works
+  out the same way). `boot` is new at every start.
+- **`tally`**, a minute at a time and when it is told to stop (SIGTERM): one
+  line per client, site, port and kind it was asked for in that minute, with
+  how many times it let it through (`n`) and refused it (`r`), when, why it
+  last refused it, and under observe why a list would have (`would`:
+  `unlisted`, `port` or `ip-literal`). **The site and port only, never a
+  path or a query**, which can carry a token. `seq` counts up by one a line
+  within a `boot`, so a reader that reads a stretch twice takes each line
+  once. At most 2,048 keys a minute; past that, an `overflow` line counts
+  what was dropped.
+- **`reload`**: on SIGHUP it reads both lists again and swaps them in whole,
+  and says so with their digest, and in a human line. A list it cannot read
+  keeps the lists it had, and says `{"t":"reload","ok":false,"why":"ENOENT"}`.
+  Under the allowlist it then closes every open tunnel, and any forwarded
+  request, to a site the new lists no longer allow, each with a refusal line
+  saying `removed`; a tunnel still allowed keeps going. Under observe it
+  closes nothing.
 
 **The image is 87.3 MB unpacked, where tinyproxy's was 8.8 MB** (the
 image-size check on #2139, linux/amd64). A machine keeps one, which every
@@ -280,14 +371,115 @@ proxy as it is:
 So the size is the cost of writing the proxy in the language the rest of
 Fleetwright is written and tested in, with the standard library only.
 
-**Each person's proxy is replaced at their next launch, at the same
-address.** The lists and the image are new, so the first launch of each
-person's after the hub is upgraded builds the image once and starts their
-proxy again. Their running sessions keep the same address and keep
-working, but each of their open tunnels drops once, as it does whenever
-their list changes; a client that reconnects carries on. Nobody else's
-proxy is touched, and a person with nothing launched keeps the old one
-until they launch.
+**A changed list is read again, not a new proxy (round 3).** The proxy's
+container is labelled with what only a new container can change, the
+egress subnets, the mode and the lists' layout, and not with the lists. When
+a person's lists change (an engine of theirs added, or the box's own
+setting), the hub writes them, sends their running proxy SIGHUP, and waits
+up to three seconds for a reload line with the new lists' digest. A proxy
+that says nothing, which is one from before round 3 (as PID 1 with no
+handler, it ignores the signal), is replaced as every list change used to
+be. Before round 3 every list change replaced the proxy, and every tunnel the
+person had open dropped. A proxy being replaced is stopped with five
+seconds to print its last minute, and its log is read, before it is removed.
+
+**A replaced proxy comes back on the same address and the same hardware
+address** (`proxyMac` in `egress.js`: `02:46` and the four bytes of its
+address, a locally administered unicast MAC). A running session keeps the
+proxy's MAC in its neighbour table and is told nothing when it is replaced,
+so on podman's random MAC it went on sending to a proxy that no longer
+existed: measured on podman 4.9.3, every connection from a running container
+timed out for 40 s after the replacement, while one started afterwards was
+fine. On the same MAC nothing is lost but the connections that were open
+through the old proxy.
+
+**Each person's proxy is replaced once at their first launch after the
+upgrade to round 3, at the same address,** because its label and its image
+are new. Their running sessions keep the address and keep working, but each
+of their open tunnels drops that once; a client that reconnects carries on.
+Nobody else's proxy is touched, and a person with nothing launched keeps the
+old one until they launch.
+
+**A machine that cannot build round 3's image** keeps round 2's, as above.
+Under the allowlist that proxy limits exactly as it did, and the machine
+reports that it is not recording (`egressSeen.recording: false`), which both
+phones say ("Not recorded"). Under observe the launch is refused, since a
+proxy that cannot watch would limit where the operator asked for a watch:
+`the egress proxy on this machine is from an earlier release and cannot
+watch: <the end of the build's failure>`.
+
+**Its log is podman's own file**, `--log-driver=k8s-file
+--log-opt=max-size=4mb`. What it prints names the sites a person's sessions
+asked for; on a box whose podman logs to journald those names went into the
+system journal, kept as long as it is and readable by whoever reads it.
+Podman 4.9.3 accepted both options, and `podman logs --since` read the
+file back (measured as root, below).
+
+## What is recorded
+
+**Which sites each person's sessions asked their proxy for, kept on the
+machine for 30 days and shown on both phones.** Under the allowlist and
+under observe; nothing under `open` or `none`, where there is no proxy.
+`src/core/egress-seen.js`.
+
+**Read from the proxy's tally lines.** Once a minute the hub reads every
+running proxy's log from a little before where it last read
+(`podman logs --since`), takes each tally line once (by `boot` and `seq`),
+and adds the minute to `egress/<tag>/seen.json`. Before a proxy is replaced
+it is stopped, which makes it print the minute it had, and read first. A
+line from round 2, and a line it cannot read, is not a tally and is left
+alone.
+
+**Each client address is named as a session only when it is that person's.**
+An address the hub does not know is asked of podman, once a read for each
+person: the containers on that person's network and their addresses. A
+container is named as the session it runs only when that session's record is
+the same person's; anything else is kept with no session named. A person's
+proxy is on their own network, so nothing another person's sessions asked
+for can reach their record.
+
+**What a record holds, and for how long.** Per site (its name or address,
+its port, and `connect` or `http`): when it was first and last asked for,
+how many times it was let through and refused, when it was last refused and
+why, and up to 8 of the sessions that asked. At most 512 sites a person; past
+that, the one asked for least recently goes and is counted in `overflow`,
+which the phones say ("1 more was reached and not kept"), so a session
+asking for many invented names pushes real ones out in the open rather than
+quietly. A site nobody asks for in 30 days goes. `seen.json` is the service
+account's alone (0600), written beside itself and renamed into place,
+outside the lists the proxy reads. A forgotten or deleted session's name
+comes out of every site; a person the fleet forgets has their whole record
+deleted with the rest of what the box keeps for them (`forget-person.js`).
+
+**What the machine reports** (`egressSeen` in `/api/state` and health,
+`src/fleet/protocol/egress.js`): whether every proxy here records
+(`recording`), when the hub last read them (`readAt`), and for each person,
+by `person.<tag>` and never an address, or `box` for sessions started on the
+machine itself: `since`, `overflow`, `more` (sites kept on the machine and
+not sent) and their sites. For each site it also says why the lists as they
+are now allow it (`allowedBy`: `required`, `default`, `env` or `engine`, and
+`machine` and `me` reserved for the next round), counted only for a tunnel
+to 443 or a plain request to 80, and under observe why a list as it is now
+would refuse it (`would`). The sidecar cuts each person to 128 sites, the
+ones no list allows first and then the most recent, and the whole to
+96 KiB, and counts what it cut in `more`.
+
+**Who sees it.** A hostname is what somebody's session asked for, and a
+session can leak a secret through one in a subdomain. So the sidecar sends
+`egressSeen` only to a coordinator that has shown it speaks 30, and the
+coordinator keeps it only from a box that speaks 30, holds it in memory and
+never in storage, puts none of it in an event, a log line or an export,
+and leaves it out of the operator's view entirely. A person sees their own
+sessions' sites, and only from a machine that may act for them. Whoever
+administers the machine (the fleet's admin, or a member on a machine that
+acts for them alone) sees every person's, each named by the address the
+fleet has for that tag. Anybody else sees whether the machine records and
+when it last read, and no site. `docs/security.md` G20.
+
+**What it cannot see**: anything that skips the proxy. Under the allowlist
+and observe a session has no other route out, so there is nothing else to
+see. A machine a box makes for somebody (`machines.js`, allowed under
+observe and not under the allowlist) goes through no proxy and is not here.
 
 ## `fleetwright doctor --egress`
 
@@ -332,7 +524,7 @@ Two lines first, which say what was found and decide nothing:
 
 ```
 egress  podman <version>, rootless as uid <n>        (or: as root)
-egress  this machine: <allowlist|open|none> (<env|default>)
+egress  this machine: <allowlist|observe|open|none> (<env|default>)
 ```
 
 Then one line for each check, in this order. Each is ` ok `, `warn` or
@@ -351,6 +543,10 @@ Then one line for each check, in this order. Each is ` ok `, `warn` or
 | container root is not this account | the host account of the container's root is not the service account or root | it is, on a machine whose sessions are not contained, which the machine already reports | it is, anywhere else, or podman cannot say |
 | one person's session cannot reach another's | a direct connection to the other person's container on `8080` fails as above | as above | it connects |
 | one person's proxy refuses another person's address | person 1's proxy answers `CONNECT <person 2's address>:443` with `403` | another refusal, or the listener could not open 443 | the proxy lets it through |
+| a listed change applies without closing a tunnel | after probe person 1's list is changed through `ensureEgress`, a site put on it is reached, a tunnel to `api.anthropic.com` held open across the change still carries TLS, and the proxy is the same container | | any of those is not so |
+| a removed site's open tunnel is closed | the tunnel held open to the site the change took off (`example.net`) was closed, and asked for again it is refused | | it stayed open, or it is let through |
+| observe lets an unlisted site through and records it | with person 1's proxy started again watching, `CONNECT example.com:443` is answered 2xx, and within 70 s its tally line names `example.com` with `would: "unlisted"` | | it is refused, or no such line is printed |
+| observe still refuses another person's address | the watching proxy answers `CONNECT <person 2's address>:443` with `403` | | anything else |
 | probe networks removed | both are gone | | one is still there; the detail says to `podman network rm` it |
 
 The fix the DNS line names is `podman network rm agent-egress-<tag> once
@@ -438,6 +634,42 @@ also has a link-local IPv6 address on `eth0`, and Round 1's diagnosis
 showed the other end of that link: the probe's bridge, in rootless podman's
 own network namespace, at an `fe80::` address of its own. Whether a session
 can reach anything there over IPv6 was not tried (below, "IPv6").
+
+**Round 3's four lines**, by the same step on the same runners and podman,
+on the pull request that adds them (#2160, run 49489189158, amd64 quoted;
+arm64 printed the same four lines), after the eleven above, which read as
+before:
+
+```
+ ok   a listed change applies without closing a tunnel  — example.org: HTTP/1.1 200 Connection established; api.anthropic.com through the tunnel held open: HTTP 404; the same proxy
+ ok   a removed site's open tunnel is closed  — example.net: the tunnel held open closed; asked again: HTTP/1.1 403 Forbidden
+ ok   observe lets an unlisted site through and records it  — example.com: HTTP/1.1 200 Connection established; recorded: 1 let through, would be refused as unlisted
+ ok   observe still refuses another person's address  — CONNECT 10.89.202.1:443: HTTP/1.1 403 Forbidden
+```
+
+The first run of them failed both observe lines with "no answer", for two
+reasons, both fixed before the run above. The third container's script
+held real line breaks where it meant `\r\n`, so node refused it and the
+container was gone at once (a unit test now runs that script against the
+real proxy). And a replaced proxy came back on a new MAC, which a running
+session does not learn for 40 s (above, "A replaced proxy comes back on the
+same address and the same hardware address"). What was measured before it, on a real
+podman (4.9.3, as root, in a container whose nested network carried no
+traffic, so no connection could be made): a proxy started with this
+release's flags, as uid 65534 with no capability, read a list renamed into
+its mounted directory when `podman kill --signal HUP` was sent to it, and
+said so:
+
+```
+{"t":"start","boot":"374f2c25","mode":"allowlist","digest":"9711d73044cf442a","allow":1,"http":0}
+agent-egress: 1 sites by CONNECT to 443, 0 by plain HTTP. Accepting connections on 0.0.0.0:3128.
+{"t":"reload","ok":true,"digest":"f93b8ffb19ed1410","allow":2,"http":0}
+agent-egress: lists read again: 2 sites by CONNECT to 443, 0 by plain HTTP.
+```
+
+with `podman inspect` saying `EffectiveCaps []`, log driver `k8s-file`,
+size `4MB`; `podman logs --since` read the reload back, the hub works out
+the same digest for those lists, and `podman stop -t 5` ended it at once.
 
 **What that run does not show.** It is a CI runner, not a box: not Debian
 under systemd, not a box's own podman or AppArmor, and no person. Nobody
@@ -561,13 +793,24 @@ whether the box's sessions have an IPv6 address off loopback (above,
 4. A Codex session of A's reaches `chatgpt.com`; from B's session it is
    refused.
 5. In A's session, `getent hosts example.com` fails.
+6. With `FLEETWRIGHT_SANDBOX_EGRESS=observe`, A's Claude Code session signs
+   in and Remote Control opens; a site on no list is reached from it; within
+   two minutes A's phone lists it under Sites reached as Would be blocked,
+   and B's phone does not list it. `podman logs` of A's proxy shows its
+   tally line, and `journalctl` does not.
+7. Add a site to `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` and restart the hub, then
+   launch a session of A's: Remote Control in A's running session stays open
+   (the proxy read the list again; `podman logs` shows a reload line).
 
 ## What the phones show
 
 The words are the same on both phones, held equal by
 `test/egress-in-apps.test.js`, and live in `Egress.swift` and `Egress.kt`.
-Nothing here is a control: a machine's limit is set in its own
-configuration in this round, so the phones only say it.
+A machine's limit is set in its own configuration, so the phones only say
+it. The two controls are Allow, on a site's page, for a site a list does not
+hold (protocol 31, [below](#allowing-a-site-from-the-phone)), and the
+machine's own network switch, for whoever runs the machine (protocol 33,
+[below](#the-machines-own-network)).
 
 **A machine's page** has a section, *Internet for sessions*, after the
 session image: a row of one or two words, and a sentence under it.
@@ -600,8 +843,361 @@ and *unknown* where it has not said. Nothing is drawn while the fleet
 places the session or toward a new machine, which has not said anything
 yet.
 
-The phones also carry the sentences for `observe` and for `docker`, which no
-machine sends yet, so they are ready when one does.
+**Sites reached** (protocol 30), on a machine page under Internet for
+sessions, only on a machine that limits or watches: a row with how many
+sites its sessions asked for and how many a limit blocked or would
+("12 sites · 2 blocked"), or Unknown (the machine has not said), Not
+recorded (it could not build the part that records them) or None yet. It
+opens a page that says the same in a sentence, as of when the machine last
+read its proxies, then each person's sites as rows, Your sessions first,
+the ones a limit refused or would refuse first and then the most recent;
+how many more are kept on the machine and not shown, and how many were
+reached and not kept; and, behind How this list is made, what the list is
+and who sees it. A row opens the site: its status (Allowed, Blocked, Would
+be blocked or Unknown) and one sentence of why, when it was first and last
+asked for, how many times it was let through and blocked, and which
+sessions asked. For a site no list allows, Allowing it offers Allow where
+the machine would take it ([below](#allowing-a-site-from-the-phone)); on a
+machine from before protocol 31 it says how to allow it there instead: add
+it to `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` (or `_ALLOW_HTTP`) in
+`/etc/fleetwright.env` on the machine and restart fleetwright. A session's
+page has one quiet line, "Sites reached: 4 · 1 blocked", which opens the
+same list for that session alone.
+
+**The machine's own network** (protocol 33), in *Internet for sessions*
+after *Sites reached*, only on a machine that reports `egressLan` and limits
+or watches: *Sessions may reach this network*, as a switch for whoever runs
+the machine (and is pinned, where it pins its admins) and as *On* or *Off*
+for anybody else, with one line under it that says what that means. Turning
+it on asks first, *Let sessions reach this network?*, in a sentence that names
+what it opens (the router, other computers, anything with a private or
+Tailscale address, and a site allowed by name that leads there); turning it
+off asks too, and says an open connection is closed. A site refused for it
+says so on its row (*Blocked · on this machine’s own network*) and on its page,
+and is offered no Allow, since allowing it again would change nothing
+([below](#the-machines-own-network)).
+
+The phones also carry the sentences for `docker`, which no machine sends
+yet, so they are ready when one does.
+
+## Allowing a site from the phone
+
+Protocol 31. A person who sees a site blocked can allow it from the site's
+page, without a shell on the machine: for their own sessions on that
+machine, or, if they run it, for everybody's there. It reaches the
+sessions already running within a few seconds and closes nothing they hold
+open; taking it off again closes the tunnels to it.
+
+**Where Allow is drawn** (C-2), on both phones in the same words
+(`EgressAllow` in `Egress.swift` and `Egress.kt`): on a machine that speaks
+31 and reports `egressAllowed`, whose sessions go through a proxy
+(`allowlist` or `observe`), for a site that is a name, not an address,
+asked for on the port its kind uses (443 for a tunnel, 80 for plain HTTP),
+that the list does not hold: blocked as `unlisted`, or would be. *Allow
+for my sessions* where the site is in the person's own entry; *Allow for
+everyone on {machine}* where they run the machine (the fleet's admin, or the
+one person it acts for) and, on a machine that pins its admins, are one of
+them. Each is asked once more, in words that say what it opens: "Your
+sessions on {machine}, the ones running now included, will reach {site}.
+Whatever they send it leaves the machine.", and for plain HTTP that anybody
+on the way can read and change it. Never from a notification. A site a
+phone allowed says so on its page ("Allowed from a phone for your sessions
+here."), with *Stop allowing* where it is the person's to take off, and the
+Sites page lists everything allowed from a phone on that machine, which is
+where a site allowed and not asked for since is still found. On a machine
+from before 31, Allowing it says how to allow the site on the machine.
+
+**Signed, by the person asking, for that one request, and nothing else.**
+`egressallow { site, kind: https|http, scope: me|machine, op: add|remove }`
+widens what a sandboxed session reaches, which is what a prompt injection
+asks for first. So no delegation may name it (`NEVER_DELEGATED_VERBS` in
+`intent-signature.js`, with `pinadmin`): a grant that does is not a grant,
+so no phone makes one, the coordinator keeps none, and a box refuses
+whatever arrives under it. The coordinator sends it only to one named
+machine, from somebody that machine would take it from, and only signed;
+it never carries a delegation with it; and no MCP tool offers it
+(`APP_ONLY`). A box takes it only with a signature that holds for that
+request, **whatever its mode**: a box that takes other work on the fleet's
+word (`FLEETWRIGHT_REQUIRE_SIGNED` off) still refuses this unsigned, and one
+that cannot check a signature right now refuses it as cannot tell
+([signed-intents.md](./signed-intents.md#signed-only-allowing-a-site)).
+*For everybody* is box-wide, as an image is: on a box that pins its admins,
+only one of them.
+
+**What the box keeps.** `egress/machine-allowed.json` for everybody's and
+`egress/<tag>/allowed.json` for one person's, each `{ v: 1, https: [...],
+http: [...] }`, the service account's alone (0600), written beside itself
+and renamed into place, one change at a time, and never inside the lists
+the proxy reads (`src/core/egress-allowed.js`). At most 64 sites of each
+kind for everybody and 32 for each person. A site that is always allowed
+(Claude's four, the working set, the machine's own settings) is not a
+phone's to add or take off, and the answer says so (`egress_always`). A
+record that cannot be read allows nothing (the lists are written without
+it, which fails closed), is reported as `null`, and is not written over.
+A person the fleet forgets takes their own with them (`forget-person.js`).
+
+**How it reaches a running session.** The hub writes the list of every
+person with a session running whom the change reaches (everybody for the
+machine's, one person for their own) and has each proxy read its lists
+again on SIGHUP ([The proxy](#the-proxy)), the same reload an engine's
+sites take. A tunnel a session holds open, Remote Control's among them,
+stays open; under the allowlist a tunnel to a site taken off is closed as
+the list is read. A proxy that does not read it again is replaced, which
+keeps its MAC and address, and the answer names any person whose proxy
+could not be told (`egress_not_applied`), rather than saying the site is
+reached where it is not (C-5). A sign-in, which keeps what a person's list
+held, keeps only an engine's or a provider's hosts from it, so a site taken
+off is not put back by the next sign-in. A person with no session running
+has theirs written when their next one starts.
+
+**What a machine reports**, as `egressAllowed` in health, only to a
+coordinator on 31: `{ machine: { https, http }, people: [{ owner, https,
+http, more }] }`, shown as the sites reached are (security.md G20): every
+entry to whoever administers the machine, each with the address the fleet
+has for it; the machine's list and their own to a person the machine may
+act for; `machine: null` and no entry to anybody else; and none of it in
+the operator's view, in storage or in an event. `allowedBy` on a site
+reached gains `machine` and `me`, after what would keep it allowed whatever
+a phone does (`required`, `default`, `env`).
+
+### Told when a site is blocked
+
+A session refused a site its list does not hold, by name on the port its
+kind uses, is news its person can act on. The hub turns the proxy's tally
+into a notice once an hour a session at most, naming the first site and
+counting the others it was refused in between (`more`), and the sidecar's
+watcher says it once as `session.egress-blocked`, only to a coordinator on
+31. Nothing under `observe`, which refuses no list, and nothing for a
+refusal no phone can undo (another port, an address, an address the proxy
+never reaches).
+
+**The feed never names the site.** The event goes into the ring in the
+coordinator's own words, "was refused a site that is not on the list of
+sites it may reach", whatever the box wrote, and both phones label it
+*Site blocked*. The site rides only in the push to the session's own
+person, sealed to their phone's key: "was refused {site}, which is not on
+the list of sites it may reach", or "and {n} more sites". A phone with no
+push key is told the feed's words and sent nothing that names the site
+(`push.js`, `SITE_FIELDS`), and no log line carries it. A tap opens the
+session, whose *Sites reached* line opens its list with the blocked site
+first and Allow on its page.
+
+### What the probe measures of it
+
+`fleetwright doctor --egress`'s two reload lines ("a listed change applies
+without closing a tunnel", "a removed site's open tunnel is closed") now
+make their change as a phone does: probe person 1's site is allowed and
+taken off through `changeAllowed`, and the proxy told with `ensureEgress`
+and nothing else, as the hub does after `egressallow`. So in CI, on
+rootless podman, a session already running reaches a site allowed from a
+phone through the same proxy, its other tunnel still carrying TLS, and a
+site taken off has its open tunnel closed. What everybody on the box was
+allowed from a phone is left off the probe's lists, as its own settings
+are.
+
+The probe changes the list as the hub does; it never asks the box. CI asks
+the box too (`scripts/egress-allow-smoke.mjs`, after the probe in the same
+job): a real sidecar checks each request against a key list signed by a
+minter key it pinned from the fleet's address, and the line it builds goes
+through the hub's own route to a session already running on its person's
+network. What that run holds, each its own line: a signed Allow reached
+within seconds through the same proxy, read again on SIGHUP, a TLS session
+held open elsewhere still answering; the same request delegated, unsigned
+or where no signature can be checked refused, with nothing written and
+nothing reloaded; *for everybody* taken from anybody signed on a box that
+pins nobody, and from its pinned admin alone on one that does; Stop allowing
+closing the tunnel held open to the site; a refused site said once an hour
+at most (the hub's clock moved with node's mock of `Date`, as it takes no
+clock of its own), its push naming the site only sealed to a phone with a
+push key; and a name allowed that leads to loopback, link-local, podman's
+own network or another person's session refused with that word. The names
+are under `allow-smoke.invalid`, resolved for the run's own containers
+alone through a base hosts file of its own. Since protocol 33 it also asks
+for the machine's own network (lines 7a to 7e, [below](#what-is-measured-of-it)).
+
+### Not built
+
+Wildcards (a site is matched whole: `example.com` is not
+`www.example.com`), an expiry on what was allowed, and allowing an address
+are not built. Neither is a notification that opens the site's page
+directly: it opens the session, one tap from it.
+
+### For the zero-knowledge round
+
+`docs/zero-knowledge.md` is not on main yet (it is on an open pull
+request), so the note is here. These fields carry hostnames, which are
+metadata that can carry a secret a session leaked: health's `egressSeen`
+(protocol 30) and `egressAllowed` (31), and the `site`, `siteKind` and
+`more` of `session.egress-blocked`'s push. Each `people[]` entry is shaped
+so it can be sealed to its viewers' device keys whole, or read through a
+signed request, and the push already travels sealed. `egressallow` itself
+names a site in its parameters, which the coordinator relays; sealing a
+request's parameters to the box is a change to what a phone signs, and is
+for that round to decide.
+
+## The machine's own network
+
+Protocol 33. **A proxied connection to the machine's own network is refused
+unless whoever runs the machine says otherwise.** Before it, the proxy let
+the private ranges through on purpose, so a registry on the LAN could be
+listed; and that made every name a person allowed from a phone a way to
+whatever address it answered. A session could ask its person to allow
+`registry.example.com`, which answers `192.168.1.1`, and the phone would
+show only the name. The owner's decision: refuse the LAN by default, with one
+switch a machine.
+
+### What counts
+
+Refused as `lan`, after the name is looked up and by the same check that
+holds against DNS rebinding (the tunnel goes to the address that was
+checked), every address in:
+
+| Range | Why it is the machine's own network |
+|---|---|
+| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` | RFC 1918: a home or office network |
+| `100.64.0.0/10` | Shared address space (RFC 6598), never routed on the internet, so no public site is there. On a box it is the carrier's network or, far more often, Tailscale's, whose every machine (a person's laptop, their NAS, a subnet router into the rest of their LAN) is there |
+| `fc00::/7` | IPv6 unique local addresses (RFC 4193), IPv6's RFC 1918 |
+| `fec0::/10` | IPv6 site-local, deprecated (RFC 3879), the same thing before ULA; cheap to name |
+| `64:ff9b:1::/48` | Local-use NAT64 (RFC 8215), which exists to reach the site's own IPv4 networks |
+
+An IPv4 address written as IPv6 counts as itself, for these and for every
+word the proxy already refused: the mapped form `::ffff:a.b.c.d`, and the IPv4
+inside the well-known NAT64 prefix `64:ff9b::/96`, which a NAT64 gateway on
+the box's network would carry there (`64:ff9b::c0a8:101` is `192.168.1.1`,
+`64:ff9b::7f00:1` is loopback). Not counted: `198.18.0.0/15`, which proxies of
+the Clash family hand out as fake addresses for every name, so refusing it
+would refuse every site on a box behind one; the rest of the special-purpose
+space, where no LAN lives; 6to4 (`2002::/16`), whose relays carry an embedded
+private address nowhere; and the IPv4-compatible form `::a.b.c.d`, deprecated
+and routed by nothing the proxy runs on.
+
+The proxy's other words win over `lan` (an address that is also podman's
+network or an egress subnet is still said as that), and the switch never
+lets one of them through. **Under observe the rule stays**, as loopback's
+does: it is an address's refusal, not a list's, and a watched session
+reaches less than an open one, never more.
+
+What the session is told, and what the proxy prints:
+
+```
+lan.example.com has an address on this machine's own network, which its sessions may not reach unless whoever runs the machine allows it.
+{"src":"10.89.201.3","host":"lan.example.com","port":443,"kind":"connect","why":"lan"}
+```
+
+### The switch
+
+*Sessions may reach this network*, off unless it is turned on. It is one
+switch a machine, for everybody's sessions there, because the machine's own
+network is the same for all of them. It goes as `egresslan { to: on|off }`,
+a new verb rather than a fifth parameter of `egressallow`, whose four
+required parameters name a site; everything else is `egressallow`'s: signed
+on the phone of whoever runs the machine for that one request, whatever the
+box's mode; never under a delegation (`NEVER_DELEGATED_VERBS`) and never
+through MCP (`APP_ONLY`); and on a box that pins its admins, only from one of
+them (`pinned-admins.js isBoxWide`). The coordinator refuses it with no
+machine named, to a machine before 33 (`host_outdated`), from somebody who
+does not run the machine (`not_admin`) and unsigned (`signature_required`),
+before anything is sent.
+
+The box keeps it in `egress/machine-lan.json` (`0600`, renamed into place;
+none is off) and writes a third file beside every person's lists, `lan`,
+which says `allow` only when it is on. Each person's proxy with a running
+session reads it again on SIGHUP, in place, the same container, its tunnels
+kept; turned off, every tunnel open to such an address is closed and said as
+`lan`. The proxy says `lan` in its start and reload lines, which is how the
+hub knows a proxy has the rule. The probe's own people are refused it
+whatever the switch says. On the box, `/egresslan --to=on|off`.
+
+**What a machine reports**: `egressLan` in health, `true` or `false`, only to
+a coordinator on 33, and only where its sessions go through a proxy. Null is
+cannot tell: a record that cannot be read (the proxies then refuse), or a
+proxy from before this rule still running where its image could not be built
+again, which lets the network through whatever the switch says, so *off*
+would be a claim the box cannot keep. A machine before 33 says nothing, and
+the phones show nothing: it never refused that network.
+
+### Told when it was this, not the list
+
+A site refused for it is a notice like one refused for the list
+([above](#told-when-a-site-is-blocked)), with `why: lan`, sent as
+`siteWhy: lan` beside the site, and named first when a session was refused
+both kinds in the same read. The coordinator says it in its own words, *was
+refused a site on this machine’s own network, which its sessions may not
+reach*, and under the seal *was refused {site}, which is on this machine’s own
+network, and its sessions may not reach it*; `siteWhy` rides sealed with the
+site. A box never sends it to a coordinator before 33, which would say it in
+the list's words, "not on the list", of a site that is. *Sites reached* says
+`lan` on the site's row and page.
+
+### Updating to this release
+
+A box that updates starts refusing its own network, which breaks a session
+that reached a registry or a service on the LAN through a listed name. That
+is made visible, not silent:
+
+- **The hub brings every running person's proxy up to date as it starts**,
+  in the background, so the rule applies at the update rather than at each
+  person's next session. A proxy from the earlier release is replaced (the
+  proxy's image changed), which drops that person's tunnels once; the rest
+  read their lists again.
+- **The refusal names the reason**, in the session's own 403 and the proxy's
+  line (`why: lan`).
+- **The notification and *Sites reached* say it was the machine's own
+  network**, not the list.
+- **The hub's log says it once per person** after it starts, the first time
+  it reads such a refusal: `egress: a session of person <tag> was refused
+  <site>, whose address is on this machine's own network. Sessions here reach
+  that network only once whoever runs the machine turns on "Sessions may
+  reach this network" from their phone (docs/egress.md).`
+
+**Not done: a line at install time about the LAN destinations the proxy saw
+recently.** The record keeps names, never the addresses they answered
+(egress-seen.js), so the box does not know which past sites were on its
+network; looking the names up again at install would be a guess, from the
+host rather than the proxy and at another time. The log line above says it
+when it is true, from the proxy's own refusal.
+
+To turn it on: the machine's page in the app, *Internet for sessions*,
+*Sessions may reach this network*, as whoever runs the machine.
+
+### What is measured of it
+
+Unit tests: `test/egress-proxy.test.js` (every range, the mapped and NAT64
+forms, the switch on a reload in both modes, a tunnel closed when it turns
+off), `test/egress.test.js` (the third file, a reload in place, a proxy from
+before the rule said as cannot tell and not replaced at every start),
+`test/egress-allow.test.js` (the record, `/egresslan`, the sidecar's rule
+whatever the mode, pinned admins, what health carries and to whom),
+`test/egress-seen.test.js` (the notice), `test/egress-coordinator.test.js`
+(the coordinator's gate, no delegation, the words of the push).
+
+On real Podman, `scripts/egress-allow-smoke.mjs` (CI's `sandbox.yml`, after
+the probe) makes a podman network of its own on a private subnet outside
+every egress subnet and podman's own, `192.168.237.0/24` first, and starts a
+listener of the session image on it, which says a line of the run's own when
+a connection opens. The proxy reaches it the way it reaches the internet, out
+of podman's network through the host's routing between the two bridges,
+which is the path a box's LAN is reached by; the run never touches the
+host's own network. `lan.allow-smoke.invalid` resolves to it in the run's
+containers alone. Run here on root podman 4.9.3:
+
+```
+ ok   7a. a name allowed from the phone that leads to this machine’s own network is refused, as that, while the switch is off
+ ok   7b. delegated, unsigned, unchecked or unpinned, turning it on changes nothing
+ ok   7c. turned on by the pinned admin, signed, the same proxy lets the running session reach the listener
+ ok   7d. turned off, the tunnel open to the listener is closed and said as lan, and the rest kept
+ ok   7e. a site refused for this machine’s own network is said to its person as that, never as the list
+```
+
+Broken on purpose, each turns its own lines red: a proxy that never adds the
+network to what it refuses (7a, 7b, 7d); a sidecar that takes `egresslan` on
+any verdict (7b, and 7c, which then finds it already on); a reload that never
+closes a tunnel to it (7d).
+
+### Not built here
+
+A switch per person, or per range; allowing one address on the network
+rather than all of it; and a notification that opens the switch.
 
 ## What is not injected
 
@@ -654,6 +1250,13 @@ credentials at the proxy". It is not built.
   mounted at `/etc/agent-egress/` and the egress subnets it refuses; the
   plain-HTTP list validated, empty by default, and a change to it a new
   proxy; tinyproxy's leftover config removed.
+- `test/egress-seen.test.js` (round 3): each tally line taken once across
+  overlapping reads, round 2's lines and cut lines left alone; an address
+  named as a session only when it is that person's; `allowedBy` and `would`
+  by port and kind from the lists as they are; 512 sites a person with the
+  least recent going and counted, 8 sessions a site, 30 days; the record
+  0600 and renamed into place; `recording: false` for a proxy from before;
+  a forgotten session and a forgotten person taken out.
 - `test/egress-proxy.test.js`: the proxy itself, run on loopback with a
   lookup and a connection of the test's: a listed site on 443 answered 200
   with bytes both ways, to the address the lookup gave; a site off the
@@ -662,7 +1265,16 @@ credentials at the proxy". It is not built.
   each refused with 403 and its line; plain HTTP refused unless listed, and
   a listed request forwarded alone in origin-form; capitals and a trailing
   dot the same host; headers over 8 KiB answered 431; a client outside the
-  private ranges refused; the 65th client at once refused.
+  private ranges refused; the 65th client at once refused. Round 3: under
+  observe a site off the list, another port and an address go through and
+  are tallied with why a list would refuse them, while another person's
+  address, loopback, podman's network, link-local and a chunked body are
+  still refused; the tally of both outcomes, a flush that empties it, `seq`
+  counting up, the 2,049th key an overflow; and, through `serve()` on a
+  directory renamed into as the hub does it, the start line, a reload that
+  lets a new site through and keeps an allowed tunnel open, one that closes a
+  removed site's tunnel under the allowlist and nothing under observe, a list
+  it cannot read kept, and stopping printing the minute's tally.
 - `test/egress-probe.test.js`: the lines in order from scripted answers;
   plain HTTP forwarded a `FAIL`; the proxy's capability line `ok` with none
   and `FAIL` with `SETUID`;
@@ -677,3 +1289,45 @@ credentials at the proxy". It is not built.
 - `EgressTests.swift`, `EgressTest.kt`, `test/egress-in-apps.test.js`: the
   row, sentence and line for each word on both phones, null included, and
   the same words on both.
+- Round 4 (protocol 31). `test/egress-allow.test.js`: what the hub keeps
+  and decides for each scope, kind and op, what is always allowed refused
+  in words, a full list, an address, nobody and an unreadable record, the
+  records 0600 and renamed into place, a forgotten person's gone; the
+  command asking the running proxies and saying when one could not be
+  told; the sidecar taking it only signed whatever its mode, refusing a
+  delegation and a box that cannot check, building one line from it, and
+  for everybody only from a pinned admin where the box pins; `egressAllowed`
+  in health only to a coordinator on 31, the notices never in health, and
+  the event not sent to an older coordinator; the watcher saying a notice
+  once. `test/egress.test.js`: what a phone allowed on each person's lists
+  by scope and kind, each change a reload and never a new proxy, and a
+  sign-in not putting back a site taken off. `test/egress-seen.test.js`:
+  `allowedBy` `machine` and `me` after what keeps a site anyway, and a
+  notice once an hour with the rest counted. `test/egress-probe.test.js`:
+  the reload lines made through a phone's change, and the machine's own
+  allowed sites off the probe's lists. `test/egress-coordinator.test.js`:
+  who sees `egressAllowed`, its shape, the operator's view and the ring
+  without a site; the gate (one named box, 31, who may, signed) and no
+  delegation carried or kept; the push with the site under the seal and
+  the feed's own words. `EgressTests.swift`, `EgressTest.kt` and
+  `test/egress-in-apps.test.js`: where Allow and Stop allowing are drawn,
+  the list of what a phone allowed, and the same words on both phones.
+- Round 5 (protocol 33, the machine's own network). `test/egress-proxy.test.js`:
+  every range refused as `lan` with its sentence, the mapped and NAT64
+  forms, the ranges beside them (`172.32/16`, `100.128/9`, `198.18/15`,
+  public NAT64) let through, the switch letting each through and nothing
+  else, observe refusing it, and through `serve()` the `lan` file read on a
+  reload, a tunnel to it closed and said as `lan` when it turns off, in both
+  modes, the other tunnel kept. `test/egress.test.js`: the file beside every
+  person's lists, each change a reload in place, the probe's people refused
+  it, and a proxy from before the rule kept without churn and the switch
+  reported as null. `test/egress-allow.test.js`: the record, `/egresslan`,
+  the sidecar's rule whatever the mode, pinned admins, `egressLan` only to a
+  coordinator on 33, a `lan` notice never to one before, the watcher's
+  words. `test/egress-seen.test.js`: a `lan` notice in either mode, named
+  before a list's. `test/egress-config.test.js`: the hub reports it only
+  behind a proxy. `test/egress-coordinator.test.js`: kept only from 33, the
+  gate, no delegation, no MCP, the push's words. `EgressTests.swift`,
+  `EgressTest.kt` and `test/egress-in-apps.test.js`: where the switch and
+  its value are drawn, a site refused for it, and the same words on both.
+  `scripts/egress-allow-smoke.mjs` 7a to 7e on real Podman.

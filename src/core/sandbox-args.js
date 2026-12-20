@@ -369,11 +369,15 @@ export function egressBypassArgs(args) {
  * @param {string} mode  the limit asked for, as FLEETWRIGHT_SANDBOX_EGRESS says it
  */
 export function egressBypassMessage(found, mode) {
+  // OBSERVE IS REFUSED THE SAME WAY (config.js resolveEgress): a session with
+  // a way around its proxy is neither watched nor kept from the addresses the
+  // proxy never connects to, and the machine would say it was.
+  const watching = mode === 'observe';
   return [
-    `FLEETWRIGHT_SANDBOX_EGRESS=${mode} limits where sessions may reach, and FLEETWRIGHT_SANDBOX_ARGS contains ${found.length === 1 ? 'an option that gives' : 'options that give'} them a way around it:`,
+    `FLEETWRIGHT_SANDBOX_EGRESS=${mode} ${watching ? 'sends sessions through a proxy that watches where they go' : 'limits where sessions may reach'}, and FLEETWRIGHT_SANDBOX_ARGS contains ${found.length === 1 ? 'an option that gives' : 'options that give'} them a way around it:`,
     ...found.map((f) => `  ${f.arg}\n    ${f.why}`),
     '',
-    'Refusing to start rather than report sessions here as limited while they are not.',
+    `Refusing to start rather than report sessions here as ${watching ? 'watched' : 'limited'} while they are not.`,
     '',
     'Take the option out, or set FLEETWRIGHT_SANDBOX_EGRESS=open. If it is deliberate, say so explicitly:',
     '  FLEETWRIGHT_SANDBOX_ALLOW_UNSAFE_ARGS=1',

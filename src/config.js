@@ -117,12 +117,13 @@ export function resolveUserns(requested, podmanBin, { uid = typeof process.getui
 
 /**
  * The limits on where a session may reach that this release builds, as
- * FLEETWRIGHT_SANDBOX_EGRESS takes them: `open`, anywhere; `allowlist`, only
- * the sites on its person's proxy's list (core/egress.js). `observe` comes
- * with the proxy that can watch without refusing, and not before it: a word
- * this hub cannot do is one it does not claim to understand.
+ * FLEETWRIGHT_SANDBOX_EGRESS takes them: `open`, anywhere; `observe`, through
+ * its person's proxy, which refuses nothing for a list and writes down what a
+ * list would refuse (round 3); `allowlist`, only the sites on its person's
+ * proxy's list (core/egress.js). A word this hub cannot do is one it does not
+ * claim to understand, and is ignored and said so.
  */
-export const EGRESS_MODES = Object.freeze(/** @type {const} */ (['open', 'allowlist']));
+export const EGRESS_MODES = Object.freeze(/** @type {const} */ (['open', 'observe', 'allowlist']));
 
 /**
  * What this box's sessions may reach, where that came from, and why it is
@@ -142,7 +143,9 @@ export const EGRESS_MODES = Object.freeze(/** @type {const} */ (['open', 'allowl
  *  4. The release's default, which is `open` for now.
  *  5. DOCKER CANNOT LIMIT: the limit is a podman network per person. Asked
  *     for, the hub refuses to start rather than run open while the operator
- *     believes otherwise. (Once the default limits, docker reached by default
+ *     believes otherwise. OBSERVE IS THE SAME NETWORK AND PROXY, watching,
+ *     so it is refused on docker too, and every step below treats it as the
+ *     allowlist. (Once the default limits, docker reached by default
  *     is open and says why, `docker`; while it is `open` there is nothing to
  *     say.)
  *  6. FLEETWRIGHT_SANDBOX_ARGS THAT ROUTE AROUND IT (sandbox-args.js
@@ -158,16 +161,16 @@ export const EGRESS_MODES = Object.freeze(/** @type {const} */ (['open', 'allowl
  *
  * @param {{ requested?: string, podmanBin?: string, extraArgs?: string[], allowUnsafe?: boolean, sandbox?: boolean, admins?: string|null, os?: 'linux'|'darwin' }} given
  *   `os` is the operating system's word, exposed so a Mac is testable off one
- * @returns {{ mode: 'open'|'allowlist', source: 'env'|'admins'|'default', why: 'docker'|'args'|null, note: string, error: string }}
+ * @returns {{ mode: 'open'|'observe'|'allowlist', source: 'env'|'admins'|'default', why: 'docker'|'args'|null, note: string, error: string }}
  */
 export function resolveEgress({ requested = '', podmanBin = 'podman', extraArgs = [], allowUnsafe = false, sandbox = false, admins = null, os = hostOs() } = {}) {
-  /** @param {string} m @returns {m is 'open'|'allowlist'} */
+  /** @param {string} m @returns {m is 'open'|'observe'|'allowlist'} */
   const isMode = (m) => /** @type {readonly string[]} */ (EGRESS_MODES).includes(m);
   const asked = String(requested ?? '').trim();
   const note = asked && !isMode(asked)
     ? `FLEETWRIGHT_SANDBOX_EGRESS=${asked} is not a mode this understands (${EGRESS_MODES.slice(0, -1).join(', ')} or ${EGRESS_MODES.at(-1)}); ignoring it.`
     : '';
-  /** @type {'open'|'allowlist'} */
+  /** @type {'open'|'observe'|'allowlist'} */
   let mode = 'open';
   /** @type {'env'|'admins'|'default'} */
   let source = 'default';
@@ -181,7 +184,7 @@ export function resolveEgress({ requested = '', podmanBin = 'podman', extraArgs 
   if (path.basename(podmanBin) === 'docker' && mode !== 'open') {
     return {
       mode, source, why: null, note,
-      error: `FLEETWRIGHT_SANDBOX_EGRESS=${mode} needs podman: the limit puts each person's sessions on a podman network of their own, and FLEETWRIGHT_PODMAN_BIN is docker. Set it to open, or run podman.`,
+      error: `FLEETWRIGHT_SANDBOX_EGRESS=${mode} needs podman: ${mode === 'observe' ? 'watching' : 'the limit'} puts each person's sessions on a podman network of their own, and FLEETWRIGHT_PODMAN_BIN is docker. Set it to open, or run podman.`,
     };
   }
 

@@ -20,9 +20,15 @@ on:
   # is no reason to publish an image nothing in which changed. The egress
   # probe, the hub code it measures and the code that code calls to build a
   # session's line are watched the same way: a change to the limit on where
-  # sessions reach is seen on a real Podman before it merges.
+  # sessions reach is seen on a real Podman before it merges. And the code a
+  # site allowed from a phone crosses on the box (egress-allow-smoke.mjs):
+  # its protocol, the sidecar's rule and its signature check, the pins, the
+  # watcher and the push. Not the hub's command registry, session manager
+  # or HTTP route, which it also runs: each changes too often for a change
+  # to one of them to be worth this job, and src/core/egress*.js, where
+  # what they do of it is decided, is watched.
   pull_request:
-    paths: ['sandbox/**', '!sandbox/machine/**', 'scripts/opencode-safe-check.mjs', 'scripts/reverse-api-smoke.mjs', 'src/core/egress*.js', 'src/config.js', 'src/core/sandbox-args.js', 'src/core/sandbox-userns.js', 'src/core/podman.js', 'src/core/accounts.js', 'src/core/sandbox-variant.js', 'scripts/egress-smoke.mjs', '.github/workflows/sandbox.yml']
+    paths: ['sandbox/**', '!sandbox/machine/**', 'scripts/opencode-safe-check.mjs', 'scripts/reverse-api-smoke.mjs', 'src/core/egress*.js', 'src/config.js', 'src/core/sandbox-args.js', 'src/core/sandbox-userns.js', 'src/core/podman.js', 'src/core/accounts.js', 'src/core/sandbox-variant.js', 'scripts/egress-smoke.mjs', 'scripts/egress-allow-smoke.mjs', 'src/fleet/protocol/egress.js', 'src/fleet/protocol/intent-signature.js', 'src/fleet/host/sidecar.js', 'src/fleet/host/intent-keys.js', 'src/fleet/host/pinned-admins.js', 'src/fleet/host/watcher.js', 'src/fleet/push.js', '.github/workflows/sandbox.yml']
   workflow_dispatch:
 
 concurrency:
@@ -504,7 +510,12 @@ jobs:
       # one Claude needs reached, plain HTTP refused, no route and no names
       # outside, no network capability in a session and none at all in the
       # proxy, container root not this account (read from the host), and
-      # neither person able to reach the other. Every line is printed;
+      # neither person able to reach the other. And round 3's four: a list
+      # changed and read again by the running proxy without dropping a tunnel
+      # still allowed, a tunnel to a site taken off it closed, and the proxy
+      # started again watching (observe), letting an unlisted site through
+      # and recording it, and still refusing the other person's address.
+      # Every line is printed;
       # these are the lines docs/security.md quotes for G9 and G16, measured
       # here and not on a box. The proxy image is built from this checkout,
       # as a box builds it. Node for the script, at the version CI runs.
@@ -514,6 +525,36 @@ jobs:
       - name: "Egress: the probe a box runs, on rootless Podman"
         timeout-minutes: 15
         run: node scripts/egress-smoke.mjs --image localhost/fleetwright-session:engines-smoke
+
+      # A SITE ALLOWED FROM A PHONE, ASKED OF THE BOX (protocol 31,
+      # scripts/egress-allow-smoke.mjs). The probe above changes a list the
+      # way the hub does; this asks the sidecar, with requests signed by
+      # phone keys made for the run and checked against a key list the
+      # minter's key signed, and follows each to the bytes: through the
+      # hub's own route, its record, the person's proxy told on SIGHUP, and
+      # a session already running on their network. A signed Allow reached
+      # within seconds through the same proxy, a tunnel open elsewhere kept;
+      # delegated, unsigned or unchecked refused with nothing changed; for
+      # everybody, Ada alone once she is pinned; Stop allowing cutting the
+      # tunnel open to it; a refused site said once an hour (under node's
+      # mock of Date), and named only sealed to a phone with a push key; and
+      # names allowed that lead to loopback, link-local, podman's network or
+      # another person's session still refused. And this machine's own
+      # network (protocol 33): a listener of the run's own on a private
+      # podman network, a name for it allowed from a phone and refused as
+      # `lan` while the switch is off, the switch refused delegated, unsigned,
+      # unchecked or unpinned, reached through the same proxy once the pinned
+      # admin turns it on signed, its tunnel cut when she turns it off, and
+      # its person told it was that and not the list. tmux, because the hub counts
+      # a session running by its pane, as on a box; and the packages the
+      # sidecar runs on, as a box installs them (the probe above needs none).
+      - name: "Egress: a site allowed from a phone, signed, on rootless Podman"
+        timeout-minutes: 15
+        run: |
+          set -eu
+          command -v tmux >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y tmux; }
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          node scripts/egress-allow-smoke.mjs --image localhost/fleetwright-session:engines-smoke
 
       # WHAT A BOX RUNS TO SIGN AN ENGINE IN, AS IT RUNS IT: the image's own
       # entrypoint, a volume at /engine-home, `fleetwright-engine --signin`.

@@ -237,6 +237,14 @@ android {
     }
   }
 
+  // The merged resources and manifest on the unit-test classpath, which is
+  // what Robolectric reads to start the app's own activity and theme.
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+    }
+  }
+
   buildFeatures {
     compose = true
     // For GOOGLE_WEB_CLIENT_ID above. Off by default since AGP 8.
@@ -282,6 +290,26 @@ dependencies {
   // A real implementation on the TEST classpath shadows the stub, so the table
   // is actually parsed. The app itself keeps using the platform's.
   testImplementation("org.json:json:20240303")
+
+  // THE SCREENS THEMSELVES, ON THE JVM: Robolectric runs the real Android
+  // framework under `testDebugUnitTest`, and Compose's test rule drives what
+  // a person sees, as TalkBack sees it (the semantics tree), at a font scale
+  // and in a theme. There is no emulator here or in the `debug` job, and the
+  // R4 pages (allowing a site from the phone) had only string tests until
+  // these. EgressAllowScreenTest says what each one proves.
+  //
+  // Robolectric's native graphics (the test's @GraphicsMode) is what makes a
+  // measurement mean anything: text is laid out with real fonts, so a name
+  // that does not fit is a name that does not fit. The Android it runs is
+  // fetched from Maven Central on first use, like any other dependency.
+  testImplementation("org.robolectric:robolectric:4.18.1")
+  testImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
+  testImplementation("androidx.compose.ui:ui-test-junit4")
+  // ActivityScenario, for launching MainActivity as a tapped notification does.
+  testImplementation("androidx.test:core:1.7.0")
+  // The empty activity the Compose rule hosts a screen in, in the DEBUG
+  // manifest only: a release build has no such activity.
+  debugImplementation("androidx.compose.ui:ui-test-manifest")
   implementation("androidx.core:core-ktx:1.19.1")
   implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
   implementation("androidx.activity:activity-compose:1.13.0")

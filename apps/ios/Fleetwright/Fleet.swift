@@ -1858,6 +1858,43 @@ struct Fleet {
         try await intent("pinadmin", params: ["email": email, "op": add ? "add" : "remove"], host: host)
     }
 
+    /// Allow a site for this person's sessions on one machine, or for
+    /// everybody's there, or stop allowing it (`egressallow`, protocol 31).
+    ///
+    /// SIGNED HERE FOR THAT MACHINE, AND ONLY SIGNED: a box takes it from
+    /// nothing else, and no delegation this phone makes may carry it
+    /// (intent-signature.js NEVER_DELEGATED_VERBS). Named for the host, so
+    /// `intent` signs it for that box.
+    func egressAllow(host: String, site: String, kind: String, scope: String, add: Bool) async throws -> Reply {
+        try await intent("egressallow", params: ["site": site, "kind": kind, "scope": scope, "op": add ? "add" : "remove"], host: host)
+    }
+
+    /// Let one machine's sessions reach its own network, or keep them off
+    /// it (`egresslan`, protocol 33): the switch only whoever runs the
+    /// machine may turn. Signed here for that machine, and only signed, as
+    /// `egressallow` is: no delegation carries it.
+    func egressLan(host: String, on: Bool) async throws -> Reply {
+        try await intent("egresslan", params: ["to": on ? "on" : "off"], host: host)
+    }
+
+    /// Make a lasting machine on your own hypervisor (`lasting`, protocol 32),
+    /// asked of the one machine the fleet named for it (`lastingBy`).
+    ///
+    /// SIGNED HERE FOR THAT MACHINE, AND ONLY SIGNED: a box takes it from
+    /// nothing else, and no delegation may carry it. The join token it
+    /// joins with is the fleet's to add (`token`), never signed.
+    func makeLasting(host: String, name: String, template: String, cpus: Int, memory: Int, disk: Int?, network: String?) async throws -> Reply {
+        var params = ["op": "make", "name": name, "template": template, "cpus": String(cpus), "memory": String(memory)]
+        if let disk { params["disk"] = String(disk) }
+        if let network { params["network"] = network }
+        return try await intent("lasting", params: params, host: host, numeric: ["cpus", "memory", "disk"])
+    }
+
+    /// Remove one, with its disk, the same way.
+    func removeLasting(host: String, name: String) async throws -> Reply {
+        try await intent("lasting", params: ["op": "remove", "name": name], host: host)
+    }
+
     /// What can be connected on this box, and what already is.
     ///
     /// One round trip: the catalogue and the current state arrive together, so
@@ -3177,6 +3214,13 @@ struct Fleet {
         /// own"). Nil from a coordinator older than those; a `sandbox` image
         /// without a `true` here is not read at all (`vmImages`).
         var own: Bool? = nil
+        /// WHETHER A LASTING MACHINE CAN BE MADE FROM IT (protocol 32): its
+        /// machines can have nested virtualization (`yes`), cannot (`no`,
+        /// and `nestedWhy`), or nobody could tell (nil). And its disk, in GB.
+        var nested: String? = nil
+        var nestedWhy: String? = nil
+        var nestedNode: String? = nil
+        var disk: Int? = nil
         var id: String { template }
         /// On Proxmox VE, where a machine is behind the cluster's firewall and
         /// a lab is a network on the cluster, not on an edge router.
@@ -3274,7 +3318,44 @@ struct Fleet {
         /// ITS EDGE ROUTER (docs/proxmox.md, "The edge router"). Nil is no
         /// box said, never "none".
         var edge: Edge? = nil
+        /// ITS LASTING MACHINES (protocol 32, docs/hypervisors.md "A lasting
+        /// machine"). Nil is no box that could say did, never none, and
+        /// then only `lastingWhy` is drawn; empty is none.
+        var lasting: [LastingMachine]? = nil
+        /// The machine to sign a `lasting` request for, nil when none can be asked.
+        var lastingBy: String? = nil
+        /// Why none can be made here, or nil when one can (LastingWords.why).
+        var lastingWhy: String? = nil
+        /// Whether its image's machines can nest, and where it was measured.
+        var nested: Nested? = nil
+        /// Whether its token may make a disk larger than the image's; nil is not said.
+        var diskResize: Bool? = nil
         var id: String { "\(kind) \(address)" }
+
+        struct LastingMachine: Codable, Hashable, Identifiable {
+            let name: String
+            var state: String? = nil
+            var cpus: Int? = nil
+            /// Bytes, as the hypervisor counts them.
+            var memory: Double? = nil
+            var disk: Double? = nil
+            var network: String? = nil
+            /// `edge`, `fence` or `chosen`.
+            var behind: String? = nil
+            var node: String? = nil
+            var vmid: Int? = nil
+            var madeAt: Double? = nil
+            /// `yes`, `no` (not yet, or never), or `revoked`.
+            var joined: String? = nil
+            var id: String { name }
+        }
+
+        struct Nested: Codable, Hashable {
+            var state: String? = nil
+            var why: String? = nil
+            var node: String? = nil
+            var vendor: String? = nil
+        }
 
         /// `false` from a box that looked and saw none, or the router.
         enum Edge: Codable, Hashable {
@@ -4418,6 +4499,232 @@ struct Fleet {
         var egressSource: String? = nil
         var egressWhy: String? = nil
 
+        /// Which sites this machine's sessions asked its proxy for
+        /// (protocol 30, docs/egress.md, EgressSites.swift), as this person
+        /// may see them: their own sessions', or everybody's for whoever
+        /// administers the machine.
+        ///
+        /// NIL IS UNKNOWN, NEVER "NONE REACHED" (C-5): a machine older than
+        /// 30, or one that has not said. Decoded leniently: an entry this
+        /// phone cannot read is dropped and a word it does not know is kept
+        /// as said, which EgressSites reads as Unknown, so one odd site
+        /// never blanks the machine's page. A `var` with a default for the
+        /// reason `permissions` is one, and carried by every rebuild below.
+        var egressSeen: EgressSeen? = nil
+
+        struct EgressSeen: Codable, Hashable {
+            /// Whether the machine's proxies record what they are asked
+            /// for. False from a machine that could not build the proxy that
+            /// records; nil where it did not say.
+            var recording: Bool? = nil
+            /// When the machine last read its proxies, in ms.
+            var readAt: Double? = nil
+            var people: [Person] = []
+
+            struct Person: Codable, Hashable, Identifiable {
+                /// `person.<tag>`, or `box` for sessions started on the
+                /// machine itself.
+                var owner: String? = nil
+                /// For whoever administers the machine: the address the
+                /// fleet has for `owner`.
+                var who: String? = nil
+                /// Whether this is the asker's own.
+                var you: Bool? = nil
+                var since: Double? = nil
+                /// Sites reached and not kept, because the record was full.
+                var overflow: Int? = nil
+                /// Sites kept on the machine and not sent.
+                var more: Int? = nil
+                var sites: [Site] = []
+
+                var id: String { owner ?? "" }
+
+                private enum CodingKeys: String, CodingKey { case owner, who, you, since, overflow, more, sites }
+
+                init(owner: String? = nil, who: String? = nil, you: Bool? = nil, since: Double? = nil, overflow: Int? = nil, more: Int? = nil, sites: [Site] = []) {
+                    self.owner = owner; self.who = who; self.you = you; self.since = since
+                    self.overflow = overflow; self.more = more; self.sites = sites
+                }
+
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    owner = try? c.decodeIfPresent(String.self, forKey: .owner)
+                    who = try? c.decodeIfPresent(String.self, forKey: .who)
+                    you = try? c.decodeIfPresent(Bool.self, forKey: .you)
+                    since = try? c.decodeIfPresent(Double.self, forKey: .since)
+                    overflow = try? c.decodeIfPresent(Int.self, forKey: .overflow)
+                    more = try? c.decodeIfPresent(Int.self, forKey: .more)
+                    sites = ((try? c.decodeIfPresent([Lenient<Site>].self, forKey: .sites)) ?? []).compactMap(\.value)
+                }
+            }
+
+            struct Site: Codable, Hashable, Identifiable {
+                let host: String
+                let port: Int
+                /// `connect` or `http`.
+                let kind: String
+                var first: Double? = nil
+                var last: Double? = nil
+                /// How many times it was let through.
+                var n: Int? = nil
+                var refused: Int? = nil
+                var lastRefused: Double? = nil
+                /// SEEN_WHY, SEEN_WOULD and ALLOWED_BY words, kept as said.
+                var why: String? = nil
+                var would: String? = nil
+                var allowedBy: String? = nil
+                var sessions: [String] = []
+
+                var id: String { "\(host)|\(port)|\(kind)" }
+
+                private enum CodingKeys: String, CodingKey { case host, port, kind, first, last, n, refused, lastRefused, why, would, allowedBy, sessions }
+
+                init(host: String, port: Int, kind: String, first: Double? = nil, last: Double? = nil, n: Int? = nil, refused: Int? = nil, lastRefused: Double? = nil, why: String? = nil, would: String? = nil, allowedBy: String? = nil, sessions: [String] = []) {
+                    self.host = host; self.port = port; self.kind = kind; self.first = first; self.last = last
+                    self.n = n; self.refused = refused; self.lastRefused = lastRefused
+                    self.why = why; self.would = would; self.allowedBy = allowedBy; self.sessions = sessions
+                }
+
+                /// The site, port and kind or nothing: without them no other
+                /// field means anything, so Lenient drops the entry.
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    host = try c.decode(String.self, forKey: .host)
+                    port = try c.decode(Int.self, forKey: .port)
+                    kind = try c.decode(String.self, forKey: .kind)
+                    first = try? c.decodeIfPresent(Double.self, forKey: .first)
+                    last = try? c.decodeIfPresent(Double.self, forKey: .last)
+                    n = try? c.decodeIfPresent(Int.self, forKey: .n)
+                    refused = try? c.decodeIfPresent(Int.self, forKey: .refused)
+                    lastRefused = try? c.decodeIfPresent(Double.self, forKey: .lastRefused)
+                    why = try? c.decodeIfPresent(String.self, forKey: .why)
+                    would = try? c.decodeIfPresent(String.self, forKey: .would)
+                    allowedBy = try? c.decodeIfPresent(String.self, forKey: .allowedBy)
+                    sessions = (try? c.decodeIfPresent([String].self, forKey: .sessions)) ?? []
+                }
+            }
+
+            private enum CodingKeys: String, CodingKey { case recording, readAt, people }
+
+            init(recording: Bool? = nil, readAt: Double? = nil, people: [Person] = []) {
+                self.recording = recording; self.readAt = readAt; self.people = people
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                recording = try? c.decodeIfPresent(Bool.self, forKey: .recording)
+                readAt = try? c.decodeIfPresent(Double.self, forKey: .readAt)
+                people = ((try? c.decodeIfPresent([Lenient<Person>].self, forKey: .people)) ?? []).compactMap(\.value)
+            }
+
+            /// One element of a list, or nil where it cannot be read, so the
+            /// rest of the list still is.
+            private struct Lenient<T: Decodable>: Decodable {
+                let value: T?
+                init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+            }
+        }
+
+        /// Whether this machine's sessions may reach its own network
+        /// (protocol 33, docs/egress.md "The machine's own network",
+        /// EgressLan in Egress.swift): the one switch its admin turns.
+        ///
+        /// NIL IS NOTHING TO SHOW (C-5): a machine older than 33, which
+        /// never kept its sessions off that network, one whose sessions go
+        /// through no proxy, and one that cannot say. Only true or false
+        /// draws a row. The fleet holds it to a boolean or null
+        /// (egress.js lanShape), so nothing else reaches a phone.
+        var egressLan: Bool? = nil
+
+        /// What a phone allowed on this machine (protocol 31, docs/egress.md
+        /// "Allowing a site from the phone", EgressAllow in Egress.swift):
+        /// the sites allowed for everybody's sessions here and, as this
+        /// person may see them, their own or everybody's.
+        ///
+        /// NIL IS UNKNOWN (C-5), and a machine that has not said is one this
+        /// phone offers no Allow on: older than 31, or one that cannot read
+        /// its record. Decoded leniently, and never throws, so an odd entry
+        /// costs that entry and never the machine's page.
+        var egressAllowed: EgressAllowed? = nil
+
+        struct EgressAllowed: Codable, Hashable {
+            /// Allowed for every person's sessions here; nil where the fleet
+            /// does not show it to this person, or cannot tell.
+            var machine: Lists? = nil
+            var people: [Person] = []
+
+            /// Sites over HTTPS (a tunnel to port 443) and over plain HTTP.
+            struct Lists: Codable, Hashable {
+                var https: [String] = []
+                var http: [String] = []
+
+                private enum CodingKeys: String, CodingKey { case https, http }
+
+                init(https: [String] = [], http: [String] = []) { self.https = https; self.http = http }
+
+                init(from decoder: Decoder) throws {
+                    let c = try? decoder.container(keyedBy: CodingKeys.self)
+                    https = ((try? c?.decodeIfPresent([Lenient<String>].self, forKey: .https)) ?? nil)?.compactMap(\.value) ?? []
+                    http = ((try? c?.decodeIfPresent([Lenient<String>].self, forKey: .http)) ?? nil)?.compactMap(\.value) ?? []
+                }
+
+                /// The list for a site's kind as the record says it (`connect` or `http`).
+                func list(_ kind: String) -> [String] { kind == "http" ? http : https }
+            }
+
+            struct Person: Codable, Hashable, Identifiable {
+                /// `person.<tag>`, as in egressSeen.
+                var owner: String? = nil
+                /// For whoever administers the machine: the address the fleet has for `owner`.
+                var who: String? = nil
+                /// Whether this is the asker's own.
+                var you: Bool? = nil
+                var https: [String] = []
+                var http: [String] = []
+                /// Allowed for them and not sent.
+                var more: Int? = nil
+
+                var id: String { owner ?? "" }
+
+                private enum CodingKeys: String, CodingKey { case owner, who, you, https, http, more }
+
+                init(owner: String? = nil, who: String? = nil, you: Bool? = nil, https: [String] = [], http: [String] = [], more: Int? = nil) {
+                    self.owner = owner; self.who = who; self.you = you; self.https = https; self.http = http; self.more = more
+                }
+
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    owner = try? c.decodeIfPresent(String.self, forKey: .owner)
+                    who = try? c.decodeIfPresent(String.self, forKey: .who)
+                    you = try? c.decodeIfPresent(Bool.self, forKey: .you)
+                    https = ((try? c.decodeIfPresent([Lenient<String>].self, forKey: .https)) ?? nil)?.compactMap(\.value) ?? []
+                    http = ((try? c.decodeIfPresent([Lenient<String>].self, forKey: .http)) ?? nil)?.compactMap(\.value) ?? []
+                    more = try? c.decodeIfPresent(Int.self, forKey: .more)
+                }
+
+                func list(_ kind: String) -> [String] { kind == "http" ? http : https }
+            }
+
+            private enum CodingKeys: String, CodingKey { case machine, people }
+
+            init(machine: Lists? = nil, people: [Person] = []) { self.machine = machine; self.people = people }
+
+            init(from decoder: Decoder) throws {
+                let c = try? decoder.container(keyedBy: CodingKeys.self)
+                machine = (try? c?.decodeIfPresent(Lists.self, forKey: .machine)) ?? nil
+                people = ((try? c?.decodeIfPresent([Lenient<Person>].self, forKey: .people)) ?? nil)?.compactMap(\.value) ?? []
+            }
+
+            /// This person's own entry, when the fleet sent it.
+            var yours: Person? { people.first { $0.you == true } }
+
+            /// One element of a list, or nil where it cannot be read.
+            private struct Lenient<T: Decodable>: Decodable {
+                let value: T?
+                init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+            }
+        }
+
         struct Platform: Codable, Hashable {
             /// `linux` or `darwin`.
             let os: String?
@@ -4435,6 +4742,11 @@ struct Fleet {
             let sandbox: String?
             let systemUpgrades: String?
             let reboot: String?
+            /// Whether it can run microVMs, as it measured from inside
+            /// (protocol 32, src/core/kvm.js): `available` or `unavailable`,
+            /// and why not (`kvmWhy`). Nil is not measured, never no.
+            let kvm: String?
+            let kvmWhy: String?
 
             /// WRITTEN OUT, not left to synthesis: a synthesised CodingKeys is
             /// not visible to name lookup in this type's own member
@@ -4442,7 +4754,7 @@ struct Fleet {
             /// HostHealth's and the build failed. Encoding still synthesises
             /// from this.
             enum CodingKeys: String, CodingKey {
-                case os, service, selfRestart, autoRevert, sandbox, systemUpgrades, reboot
+                case os, service, selfRestart, autoRevert, sandbox, systemUpgrades, reboot, kvm, kvmWhy
             }
 
             /// READ OR LEFT NIL, field by field, for the reason
@@ -4461,6 +4773,8 @@ struct Fleet {
                 sandbox = Platform.word(c, .sandbox, Platform.ability)
                 systemUpgrades = Platform.word(c, .systemUpgrades, Platform.ability)
                 reboot = Platform.word(c, .reboot, Platform.ability)
+                kvm = Platform.word(c, .kvm, Platform.ability)
+                kvmWhy = Platform.word(c, .kvmWhy, ["platform", "no_cpu", "no_module", "no_access", "no_vm"])
             }
 
             private static let ability: Set<String> = ["available", "unavailable"]
@@ -4479,7 +4793,7 @@ struct Fleet {
             /// that does not hold it to its words) says nothing.
             var saysAnything: Bool {
                 os != nil || service != nil || selfRestart != nil || autoRevert != nil
-                    || sandbox != nil || systemUpgrades != nil || reboot != nil
+                    || sandbox != nil || systemUpgrades != nil || reboot != nil || kvm != nil
             }
         }
 
@@ -4669,7 +4983,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressLan: egressLan, egressAllowed: egressAllowed,
             )
         }
 
@@ -4683,7 +4997,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressLan: egressLan, egressAllowed: egressAllowed,
             )
         }
 
@@ -4701,7 +5015,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressLan: egressLan, egressAllowed: egressAllowed,
             )
         }
 
@@ -4721,7 +5035,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressLan: egressLan, egressAllowed: egressAllowed,
             )
         }
     }
@@ -4757,6 +5071,15 @@ struct Fleet {
         /// beside a nil `holds`, and from a coordinator too old to say, and
         /// then the row names the address alone.
         var holdsKind: String?
+        /// A LASTING MACHINE (protocol 32): the hypervisor it was made on,
+        /// shown to its owner and the fleet's admin. Nil for every other machine.
+        var lasting: LastingPlace?
+
+        struct LastingPlace: Codable, Hashable {
+            let kind: String
+            let address: String
+        }
+
         /// Whether this person may change its releases, image or labels,
         /// update or upgrade it, or reboot it, by the rule placement refuses
         /// those verbs with (hosts.js administers): every machine for the

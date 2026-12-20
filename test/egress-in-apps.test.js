@@ -30,7 +30,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY } from '../src/fleet/protocol/egress.js';
+import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, SEEN_WHY, SEEN_WOULD, ALLOWED_BY, EGRESS_ALLOW_PROTOCOL, ALLOW_KINDS, ALLOW_SCOPES, EGRESS_LAN_PROTOCOL, LAN_SWITCH } from '../src/fleet/protocol/egress.js';
+import { iosSources } from './helpers/ios-sources.js';
 import { androidSources } from './helpers/android-sources.js';
 
 const IOS_FILE = 'apps/ios/Fleetwright/Egress.swift';
@@ -155,6 +156,75 @@ test('both phones handle every word a machine can send, and Android reads exactl
   assert.deepEqual(list(K, 'val WHYS'), [...EGRESS_WHY]);
 });
 
+// SITES REACHED (protocol 30, docs/egress.md "What is recorded"): the
+// machine's row (E23 to E29), the Sites page (W1 to W21), a site's page (X1
+// to X19) and a session's line (SL1 to SL3), as the round-3 plan fixed them,
+// with the singular forms each count needs and one group title for an
+// address the fleet does not know.
+const SITE_WORDS = [
+  // E23, E27-E29; E24-E26 as their parts.
+  'Sites reached', 'None yet', 'Unknown', 'Not recorded',
+  '1 site', '{} sites', '{} · {} blocked', '{} · {} would be blocked',
+  // W2-W8.
+  '{} blocked the one site its sessions asked for.',
+  '{} blocked {} of the {} sites its sessions asked for.',
+  '{} let through every site its sessions asked for.',
+  'Nothing is blocked on {} yet. A limit would block the one site its sessions asked for.',
+  'Nothing is blocked on {} yet. A limit would block {} of the {} sites its sessions asked for.',
+  'Nothing is blocked on {} yet, and a limit would block none of the sites its sessions asked for.',
+  '{} has not said which sites its sessions reached. Update fleetwright on it.',
+  '{} is not recording sites: it could not build the part that records them. Whoever runs it can see why in its log.',
+  'No session of yours on {} has asked for a site yet.',
+  'No session on {} has asked for a site yet.',
+  // W9-W11.
+  'Your sessions', '{}’s sessions', 'Someone else’s sessions', 'Started on the machine itself',
+  // W12-W16.
+  '1 time', '{} times', '{} · {} · {}', '{} · plain HTTP · {} · {}', 'plain HTTP · {} · {}',
+  'Allowed', 'Blocked', 'Would be blocked',
+  // W17-W21.
+  '1 more site is kept on {} and not shown here.',
+  '{} more sites are kept on {} and not shown here.',
+  '1 more was reached and not kept: the record keeps 512 sites a person.',
+  '{} more were reached and not kept: the record keeps 512 sites a person.',
+  'As of {}',
+  'How this list is made',
+  'Each site is a name a session asked this machine’s proxy for. Sites are kept for 30 days after they were last asked for, and only you and the people who run this machine see the ones your sessions asked for. A tool that skips the proxy, like ssh, is not listed.',
+  // X1-X19.
+  'Status',
+  'Always allowed: Claude needs it.',
+  'Allowed on every machine that limits sessions.',
+  'Allowed in this machine’s own settings.',
+  'Allowed for the engines these sessions use.',
+  'Not on the list of sites sessions here may reach.',
+  'Not listed for plain HTTP here. Over HTTPS it is treated like any other site.',
+  'Asked for on port {}. Only port 443 is reached through this machine, and plain HTTP on port 80.',
+  'Asked for by address. Only sites asked for by name can be allowed.',
+  'Its name leads to an address sessions are never let reach, such as this machine’s own or another person’s session.',
+  'No longer allowed here.',
+  'First asked for', 'Last asked for', 'Let through', 'Sessions',
+  'Allowing it',
+  'On the machine, add {} to FLEETWRIGHT_SANDBOX_EGRESS_ALLOW in /etc/fleetwright.env and restart fleetwright.',
+  'On the machine, add {} to FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP in /etc/fleetwright.env and restart fleetwright.',
+  // SL1-SL3.
+  'Sites reached: {}', 'Sites reached: {} · {} blocked', 'Sites reached: {} · {} would be blocked',
+];
+
+test('both phones say every sentence about the sites a machine’s sessions reached in the same words', () => {
+  for (const [name, path] of [['iOS', IOS_FILE], ['Android', ANDROID_FILE]]) {
+    const said = literals(source(path));
+    for (const words of SITE_WORDS) assert.ok(said.has(words), `${name} does not say "${words}" in ${path}`);
+  }
+});
+
+test('both phones handle every refusal, would-refuse and allowed-by word the fleet can send about a site', () => {
+  for (const [name, path] of [['iOS', IOS_FILE], ['Android', ANDROID_FILE]]) {
+    const src = source(path);
+    for (const word of [...SEEN_WHY, ...SEEN_WOULD, ...ALLOWED_BY]) {
+      assert.match(src, new RegExp(`"${word}"`), `${name} does not handle "${word}" in ${path}`);
+    }
+  }
+});
+
 test('Android: every caller of a session’s page hands it its machine’s word', () => {
   const src = androidSources().replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   const calls = [];
@@ -170,4 +240,113 @@ test('Android: every caller of a session’s page hands it its machine’s word'
   }
   assert.ok(calls.length >= 2, 'the session’s page is opened from the list and from a task');
   for (const call of calls) assert.match(call, /\bmachineEgress\s*=/, `a SessionSheet call drops the machine’s word:\n${call.slice(0, 200)}`);
+  // And the sites it reached, without which the session's Sites line is
+  // silently never drawn (protocol 30).
+  for (const call of calls) assert.match(call, /\bmachineSeen\s*=/, `a SessionSheet call drops the machine’s sites:\n${call.slice(0, 200)}`);
+  // And what it says of allowing a site (protocol 31), without which the
+  // session's Sites page offers no Allow.
+  for (const call of calls) assert.match(call, /\bmachineAllow\s*=/, `a SessionSheet call drops what the machine allows:\n${call.slice(0, 200)}`);
+});
+
+// ── Allowing a site from the phone (protocol 31) ──────────────────────────
+//
+// The same words on both phones (A1 to A21), every word the protocol fixes
+// for it handled on both, the first protocol each offers it from the same,
+// and the request signed for its machine: sent with the machine named, which
+// is what makes each phone sign it (DeviceSigning), and never among the
+// verbs a phone leaves unsigned or puts in a delegation.
+
+const ALLOW_WORDS = [
+  'Allow for my sessions', 'Allow for everyone on {}',
+  'Sessions already running reach it within a few seconds of allowing it.',
+  'Allow {}?',
+  'Your sessions on {}, the ones running now included, will reach {}. Whatever they send it leaves the machine.',
+  'Your sessions on {}, the ones running now included, will reach {} over plain HTTP, which anybody on the way can read and change.',
+  'Every person’s sessions on {}, the ones running now included, will reach {}. Whatever they send it leaves the machine.',
+  'Every person’s sessions on {}, the ones running now included, will reach {} over plain HTTP, which anybody on the way can read and change.',
+  'Allow',
+  'Stop allowing for my sessions', 'Stop allowing for everyone', 'Stop allowing {}?',
+  'Sessions on {} will be refused {} again, and a connection to it that is open now is closed.',
+  'Stop allowing', 'Asking {}…',
+  'Allowed from a phone for everyone on this machine.',
+  'Allowed from a phone for your sessions here.',
+  'Allowed from a phone for this person’s sessions here.',
+  '{} runs a release from before a site could be allowed from a phone.',
+  'Allowed from a phone', 'For everyone', 'For your sessions', 'For {}’s sessions', 'For someone else’s sessions',
+  '1 more is allowed and not shown here.', '{} more are allowed and not shown here.', ' · plain HTTP',
+];
+
+test('both phones say every sentence about allowing a site in the same words', () => {
+  for (const [name, path] of [['iOS', IOS_FILE], ['Android', ANDROID_FILE]]) {
+    const said = literals(source(path));
+    for (const words of ALLOW_WORDS) assert.ok(said.has(words), `${name} does not say "${words}" in ${path}`);
+    assert.doesNotMatch([...said].filter((w) => ALLOW_WORDS.includes(w)).join('\n'), /—/, `${name}: a new sentence joins two clauses with a dash`);
+  }
+});
+
+test('both phones offer Allow from the same protocol, send every word the verb takes, and sign it for its machine', () => {
+  const I = source(IOS_FILE);
+  const K = source(ANDROID_FILE);
+  assert.match(I, new RegExp(`static let since = ${EGRESS_ALLOW_PROTOCOL}\\b`));
+  assert.match(K, new RegExp(`const val SINCE = ${EGRESS_ALLOW_PROTOCOL}\\b`));
+  for (const [name, src] of [['iOS', I], ['Android', K]]) {
+    for (const word of [...ALLOW_KINDS, ...ALLOW_SCOPES]) assert.match(src, new RegExp(`"${word}"`), `${name} does not say "${word}"`);
+  }
+  // Sent with the machine named, which is what makes each phone sign it.
+  assert.match(iosSources(), /intent\("egressallow", params: \["site": site, "kind": kind, "scope": scope, "op": add \? "add" : "remove"\], host: host\)/);
+  assert.match(androidSources(), /intent\("egressallow", mapOf\("site" to site, "kind" to kind, "scope" to scope, "op" to if \(add\) "add" else "remove"\), host = host\)/);
+  // And never left unsigned, nor delegated.
+  for (const [name, list] of [['iOS', /static let unsignedVerbs: Set<String> = \[([^\]]*)\]/.exec(iosSources())?.[1]], ['Android', /val unsignedVerbs = setOf\(([^)]*)\)/.exec(androidSources())?.[1]]]) {
+    assert.ok(list !== undefined, `${name} has no list of unsigned verbs`);
+    assert.doesNotMatch(String(list), /egressallow/, `${name} sends egressallow unsigned`);
+  }
+});
+
+test('both phones label a site refused in the feed', () => {
+  assert.match(source('apps/ios/Fleetwright/ReasonWords.swift'), /"session\.egress-blocked": "Site blocked",/);
+  assert.match(source('apps/android/app/src/main/java/network/thetech/fleetwright/ReasonWords.kt'), /"session\.egress-blocked" to "Site blocked",/);
+});
+
+// ── The machine's own network (protocol 33) ───────────────────────────────
+//
+// The same words on both phones (L1 to L11, X20, W22), the first protocol
+// each shows the switch from the same, both positions sent as the verb
+// takes them, and the request signed for its machine: sent with the machine
+// named, and never among the verbs a phone leaves unsigned.
+
+const LAN_WORDS = [
+  'Sessions may reach this network', 'On', 'Off',
+  'Sessions here can reach the network this machine is on: its LAN, Tailscale and other private addresses.',
+  'Sessions here are refused the network this machine is on: its LAN, Tailscale and other private addresses, even for a site allowed by name.',
+  'Let sessions reach this network?',
+  'Every person’s sessions on {}, the ones running now included, will reach the devices on its network: your router, other computers, and anything with a private or Tailscale address. A site allowed by name that leads there is reached too.',
+  'Let them reach it',
+  'Keep sessions off this network?',
+  'Sessions on {} will be refused its network again, and a connection to it that is open now is closed.',
+  'Keep them off',
+  'Its name leads to an address on this machine’s own network, which sessions here are refused unless whoever runs the machine lets them reach it.',
+  'on this machine’s own network',
+];
+
+test('both phones say every sentence about the machine’s own network in the same words', () => {
+  const LAN = new Set(LAN_WORDS);
+  for (const [name, path] of [['iOS', IOS_FILE], ['Android', ANDROID_FILE]]) {
+    const said = literals(source(path));
+    for (const words of LAN_WORDS) assert.ok(said.has(words), `${name} does not say "${words}" in ${path}`);
+    assert.doesNotMatch([...said].filter((w) => LAN.has(w)).join('\n'), /—/, `${name}: a new sentence joins two clauses with a dash`);
+  }
+});
+
+test('both phones show the switch from the same protocol, send both positions, and sign it for its machine', () => {
+  const I = source(IOS_FILE);
+  const K = source(ANDROID_FILE);
+  assert.match(I, new RegExp(`static let since = ${EGRESS_LAN_PROTOCOL}\\b`));
+  assert.match(K, new RegExp(`const val SINCE = ${EGRESS_LAN_PROTOCOL}\\b`));
+  assert.deepEqual([...LAN_SWITCH], ['on', 'off']);
+  assert.match(iosSources(), /intent\("egresslan", params: \["to": on \? "on" : "off"\], host: host\)/);
+  assert.match(androidSources(), /intent\("egresslan", mapOf\("to" to if \(on\) "on" else "off"\), host = host\)/);
+  for (const [name, list] of [['iOS', /static let unsignedVerbs: Set<String> = \[([^\]]*)\]/.exec(iosSources())?.[1]], ['Android', /val unsignedVerbs = setOf\(([^)]*)\)/.exec(androidSources())?.[1]]]) {
+    assert.ok(list !== undefined, `${name} has no list of unsigned verbs`);
+    assert.doesNotMatch(String(list), /egresslan/, `${name} sends egresslan unsigned`);
+  }
 });

@@ -368,6 +368,71 @@ one move and the changes that must break it, for the box and both phones.
 `relocate` is offered to phones and not to MCP clients: an MCP client acts
 under a delegation, and moving a machine is not something to grant for a week.
 
+## Signed only: allowing a site
+
+`egressallow` (protocol 31, [egress.md](./egress.md#allowing-a-site-from-the-phone))
+puts a site on, or takes it off, the lists a box's proxies read. It widens
+what a sandboxed session may reach, which is what a coordinator that lied,
+or a prompt injection that reached an MCP client, would ask for first. So
+it is taken one way only: **signed by the person asking, on their phone,
+for that one request.**
+
+- **Never a delegation.** No grant may name it, nor `pinadmin`
+  (`NEVER_DELEGATED_VERBS`, `intent-signature.js`): a grant that does fails
+  `grantShape` whole, so no phone makes one, the coordinator refuses to keep
+  one (`keepDelegation`), and a box that is handed one refuses everything
+  under it. The coordinator never looks for a grant to carry with it, and
+  no MCP tool offers it (`APP_ONLY`).
+- **Never unsigned, whatever the box's mode.** `takenOnlySigned` names it,
+  so the coordinator refuses an unsigned one before it is sent, and one
+  whose signature does not hold for the box it is going to (made for
+  another box or fleet, or changed on the way) rather than send it bare.
+  The box checks it again itself (`sidecar.js #egressAllow`): it runs only
+  on the verdict `signed`, so a box with `FLEETWRIGHT_REQUIRE_SIGNED` off
+  still refuses it unsigned or delegated, and a box that cannot check a
+  signature right now refuses it as cannot tell.
+- **Who may is still partly the coordinator's word**, as everywhere else
+  here. `scope: me` is the signer's own sessions: the box takes whose from
+  the signed actor, never a parameter, so it reaches nobody else's list.
+  `scope: machine` reaches everybody's, so the coordinator sends it only
+  from whoever administers the box (`hosts.js administers`), and a box that
+  pins its admins takes it only from one of them (`isBoxWide`). On a box
+  that pins nobody, a coordinator that lists a throwaway account as the
+  admin of a box acting for nobody could have that account allow a site for
+  everybody's sessions there, signed truthfully as that account: the same
+  bound as an image or a channel on such a box, and the reason to pin.
+
+| What arrives | Box that takes unsigned work | Box that enforces | Box that pins admins (`machine`) |
+|---|---|---|---|
+| signed by the person asking | taken | taken | taken from a pinned admin only |
+| under a delegation | refused | refused | refused |
+| unsigned | refused | refused | refused |
+| the box cannot check signatures now | refused | refused | refused |
+
+## Signed only: a lasting machine
+
+`lasting` (protocol 32, [hypervisors.md](./hypervisors.md#a-lasting-machine))
+makes a permanent VM on the person's own hypervisor that joins the fleet, or
+deletes one with its disk. Something that never ends by itself and spends
+the person's hardware is the other thing a coordinator that lied, or a
+prompt that reached an MCP client, would ask for, so it is taken the way
+`egressallow` is: **signed by the person asking, on their phone, for that one
+request**, for the one machine the fleet named.
+
+- **Never a delegation** (`NEVER_DELEGATED_VERBS`) and never offered to an
+  MCP client (`APP_ONLY`).
+- **Never unsigned** (`takenOnlySigned`): the coordinator refuses one before
+  it is sent, and the box runs it only on the verdict `signed`
+  (`sidecar.js #lasting`), whatever `FLEETWRIGHT_REQUIRE_SIGNED` says.
+- **The join token is not signed.** It is a parameter the fleet adds
+  (`setBy: fleet`, left out of the signing input), minted after the
+  signature was checked, for the name the person signed, for an hour and
+  once. A coordinator that swapped it could only admit the machine under a
+  token it minted itself, which it can do for any name today.
+- **Whose hypervisor is the box's own record**: the box acts only with the
+  token of a pool or cluster the signer owns, so a signed request from
+  somebody else's phone finds nothing to act on.
+
 ## Who may do what
 
 A signature proves who asked. Whether that person may do it on this box is

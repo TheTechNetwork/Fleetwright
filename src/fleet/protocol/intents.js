@@ -59,6 +59,8 @@ import { MEMBER_ID_RE, MAX_INSTRUCTIONS } from './members.js';
 import { TASK_ID_RE, TASK_BRANCH_RE, TASK_REPO_RE } from './tasks.js';
 import { ENGINES_PARAM_RE, ENGINES_OFF_RE, PROVIDERS_OFF_RE } from './engines.js';
 import { TREE_ID_RE, TREE_PARENT_RE, SPAWN_MAX_DEPTH } from './spawn.js';
+import { ALLOW_KINDS, ALLOW_SCOPES, ALLOW_SITE_RE, LAN_SWITCH } from './egress.js';
+import { LASTING_NAME_RE, LASTING_LIMITS } from './lasting.js';
 
 /** A device's P-256 signature over an intent as WebCrypto makes one: r || s, 64 bytes, base64url (intent-signature.js). */
 export const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
@@ -670,8 +672,66 @@ export const PVESETUP_STEPS = Object.freeze([
 // Also at 29, and not a verb: the grant an admin signs to let the operator
 // look at, or fix, this fleet for a while (operator-grant.js). The phone
 // signs it and the coordinator keeps it; no box ever sees one.
+//
+// v30, 15 Dec 2026: WHICH SITES A MACHINE'S SESSIONS REACHED (docs/egress.md,
+// "What is recorded"). A box whose sessions go through its proxy, limited
+// (`allowlist`) or watched (`observe`, built at 30), writes down each site a
+// person's sessions asked for, and reports it in health as `egressSeen`
+// (egress.js seenShape). A hostname is metadata a session can leak a secret
+// through, so the box sends it only to a coordinator that has shown it speaks
+// 30, which shows each person their own sessions' sites and nobody else's
+// but to whoever administers the box, keeps it in memory only, and leaves it
+// out of the operator's view; and the coordinator keeps it only from a box
+// that speaks 30. No verb or parameter changes.
+//
+// v31, 15 Dec 2026: A SITE ALLOWED FROM A PHONE (docs/egress.md, "Allowing a
+// site from the phone"). `egressallow` puts one site on, or takes it off, the
+// lists a box's proxies read: for the asking person's own sessions there
+// (`scope: me`), or for everybody's (`machine`), over HTTPS or plain HTTP. It
+// widens a sandbox, so a box takes it only signed by the person asking, on
+// their phone, for that one request: never under a delegation, which no
+// grant may name it in, and never on the coordinator's word, even where the
+// box takes other work unsigned. The box applies it by having each affected
+// proxy read its lists again, so running sessions reach the site within
+// seconds and keep their tunnels. Health gains `egressAllowed`, what is
+// allowed that way (egress.js allowedShape), shown as `egressSeen` is. A new
+// verb with required parameters, so a box under 31 is never sent it
+// (buildIntent refuses) and the coordinator says to update it.
+//
+// v32, 15 Dec 2026: A LASTING MACHINE (docs/hypervisors.md, "A lasting
+// machine"). `lasting` makes a VM on the person's own Proxmox VE cluster or
+// Xen Orchestra pool, with nested virtualization on, that joins the fleet as
+// an ordinary box with a join token the coordinator mints for its name
+// (`token`, written by the coordinator and never signed), and stays until it
+// is removed; or removes one, with its disk. It spends the hypervisor owner's
+// CPU, memory and disk for as long as it lives, so a box takes it only signed
+// by that person, on their phone, for that one request: never under a
+// delegation, never through MCP, never on the coordinator's word. Health
+// gains `xo[].lasting` (the lasting machines a box saw), `xo[].diskResize`,
+// and per image `nested`, `nestedWhy`, `nestedNode`, `nestedVendor` and
+// `disk`; and `platform` gains `kvm` and `kvmWhy`, whether the box itself
+// can run microVMs as it measured from inside (src/core/kvm.js). A new verb
+// with required parameters, so a box under 32 is never sent it and the
+// coordinator says to update it.
+//
+// v33, 15 Dec 2026: THE MACHINE'S OWN NETWORK, REFUSED UNLESS ITS ADMIN SAYS
+// (docs/egress.md, "The machine's own network"). 32 is the lasting machine's
+// (docs/hypervisors.md), a round of its own merged beside this one. A box on
+// 33 refuses a proxied connection to an address on its own network (the
+// private ranges, carrier-grade NAT, IPv6's unique local addresses) after
+// the name is looked up, with the check that holds against DNS rebinding, so
+// a site allowed from a phone whose name answers the person's router reaches
+// nothing. `egresslan { to: on|off }` is the one switch a machine has for it,
+// "Sessions may reach this network": taken only signed by whoever
+// administers the box, on their phone for that one request, never under a
+// delegation (NEVER_DELEGATED_VERBS) and never through MCP (APP_ONLY), and
+// on a box that pins its admins only from one of them. Health gains
+// `egressLan`, the switch (egress.js lanShape); a refusal for it says `lan`
+// (SEEN_WHY), and `session.egress-blocked` gains `siteWhy: lan` beside the
+// site. A new verb with a required parameter, so a box under 33 is never
+// sent it (buildIntent refuses) and the coordinator says to update it.
 /** @type {number} */
-export const PROTOCOL_VERSION = 29;
+export const PROTOCOL_VERSION = 33;
 
 /** The first protocol whose boxes check a signature or a grant made for their fleet, and are told it. */
 export const FLEET_PROTOCOL = 27;
@@ -1771,6 +1831,170 @@ export const VERBS = Object.freeze({
       'Add or remove an admin this box pins for reboot, upgrade, update, changing its release channel or session image, ' +
       'and restoring somebody else\u2019s work. ' +
       'Only a pinned admin may, with their own signature; the first is pinned on the box by whoever runs it.',
+  },
+  // A SITE ALLOWED FROM A PHONE (v31, docs/egress.md "Allowing a site from
+  // the phone"), or taken off again: one name, over HTTPS or plain HTTP, for
+  // the asking person's sessions on one box or for everybody's there.
+  //
+  // SIGNED, AND ONLY SIGNED. It widens what a sandboxed session can reach,
+  // which is the one thing a prompt injection wants, so a box takes it only
+  // with the asking person's own signature for this request, whatever its
+  // mode: never under a delegation (NEVER_DELEGATED_VERBS), which is the
+  // coordinator holding a standing permission, and never on the coordinator's
+  // word. `machine` is whoever administers the box, and on a box that pins
+  // its admins one of them (pinned-admins.js); `me` is anybody the box runs
+  // sessions for. Named, never placed: the coordinator refuses it without a
+  // box, and refuses a tag.
+  //
+  // A NAME, NEVER AN ADDRESS: lowercase, with a dot and a top level of
+  // letters (egress.js ALLOW_SITE_RE), so nothing on the box's own network.
+  egressallow: {
+    params: {
+      site: {
+        type: 'text',
+        required: true,
+        max: 253,
+        pattern: ALLOW_SITE_RE,
+        shapeName: 'a site’s name, like example.com',
+        since: 31,
+        describe: 'The site, by name and never by address, lowercase: example.com. The name is matched whole: allowing example.com does not allow www.example.com.',
+      },
+      kind: {
+        type: 'enum',
+        required: true,
+        values: [...ALLOW_KINDS],
+        since: 31,
+        describe: 'https lets sessions open a tunnel to the site on port 443; http lets them send it plain HTTP on port 80.',
+      },
+      scope: {
+        type: 'enum',
+        required: true,
+        values: [...ALLOW_SCOPES],
+        since: 31,
+        describe: 'me allows it for your own sessions on this box; machine for everybody\u2019s, which only whoever administers the box may.',
+      },
+      op: {
+        type: 'enum',
+        required: true,
+        values: ['add', 'remove'],
+        since: 31,
+        describe: 'add allows it; remove takes it off again and closes any connection to it that is open.',
+      },
+    },
+    mutating: true,
+    summary:
+      'Allow a site for the sessions on one box, or stop allowing it: for your own sessions, or for everybody\u2019s on a box you run. ' +
+      'Taken only signed, from the phone of the person asking.',
+  },
+  // A LASTING MACHINE (v32, docs/hypervisors.md "A lasting machine"): made on
+  // the person's own hypervisor, with nested virtualization on, joined as an
+  // ordinary box with a join token, and kept until it is removed. Or removed,
+  // with its disk, and then taken out of the fleet.
+  //
+  // SIGNED, AND ONLY SIGNED, BY THE PERSON WHOSE HYPERVISOR IT IS. It spends
+  // their CPU, memory and disk for as long as it lives, so a box takes it
+  // only with their own signature for this request: never under a delegation
+  // (NEVER_DELEGATED_VERBS), never through MCP (APP_ONLY), and never on the
+  // coordinator's word. Sent to one box, named: the one the phone signed for,
+  // which holds that person's pool with the image.
+  //
+  // `token` IS THE COORDINATOR'S: a join token minted for `name`, an hour
+  // long, under the person asking (join-tokens.js). Never signed, and
+  // replaced whatever a caller sent, as `provision.ticket` is.
+  lasting: {
+    params: {
+      op: {
+        type: 'enum',
+        required: true,
+        values: ['make', 'remove'],
+        since: 32,
+        describe: 'make makes one; remove deletes its VM, disk and all, and takes it out of the fleet.',
+      },
+      name: {
+        type: 'text',
+        required: true,
+        max: 31,
+        pattern: LASTING_NAME_RE,
+        shapeName: 'a lasting machine’s name: lowercase letters, digits and dashes, up to 31',
+        since: 32,
+        describe: 'Its name in the fleet and its host name: lowercase letters, digits and dashes, up to 31, not starting holder-, vm- or gha-.',
+      },
+      template: {
+        type: 'text',
+        required: false,
+        max: 36,
+        pattern: XO_UUID_RE,
+        shapeName: 'a machine image id',
+        since: 32,
+        describe: 'For make: which machine image to make it from, by its id, as status lists it. Only an image whose machines can have nested virtualization.',
+      },
+      cpus: { type: 'int', required: false, min: LASTING_LIMITS.cpus.min, max: LASTING_LIMITS.cpus.max, since: 32, describe: 'For make: vCPUs. Default 2.' },
+      memory: { type: 'int', required: false, min: LASTING_LIMITS.memory.min, max: LASTING_LIMITS.memory.max, since: 32, describe: 'For make: memory, in GiB. Default 4.' },
+      disk: {
+        type: 'int',
+        required: false,
+        min: LASTING_LIMITS.disk.min,
+        max: LASTING_LIMITS.disk.max,
+        since: 32,
+        describe: 'For make: its disk, in GiB, no smaller than the image\u2019s. Absent is the image\u2019s own size.',
+      },
+      network: {
+        type: 'text',
+        required: false,
+        max: 36,
+        pattern: XO_UUID_RE,
+        shapeName: 'a network id',
+        since: 32,
+        describe: 'For make: which of the hypervisor\u2019s networks it goes on, by its id. Absent is behind the edge router or the cluster\u2019s firewall, reaching the internet and nothing private.',
+      },
+      token: {
+        type: 'secret',
+        required: false,
+        max: 128,
+        since: 32,
+        setBy: 'fleet',
+        describe: 'Minted by the coordinator. Anything sent here is discarded and replaced.',
+      },
+    },
+    mutating: true,
+    summary:
+      'Make a lasting machine on your own hypervisor, which joins the fleet like a box you set up yourself and stays until removed; ' +
+      'or remove one with its disk. Taken only signed, from the phone of the person whose hypervisor it is.',
+  },
+  // WHETHER A MACHINE'S SESSIONS MAY REACH ITS OWN NETWORK (v33,
+  // docs/egress.md "The machine's own network"): the one switch, off unless
+  // its admin turns it on.
+  //
+  // SIGNED, AND ONLY SIGNED, as `egressallow` is and for the same reason: it
+  // widens what every sandboxed session on the box may reach, and the box's
+  // own network is the router, the NAS and every other machine on it, which
+  // is what a prompt injection would ask for once it had a site. A box takes
+  // it only with the signature of whoever administers it, made on their
+  // phone for this request, whatever its mode; never under a delegation
+  // (NEVER_DELEGATED_VERBS), never through MCP (APP_ONLY), and on a box that
+  // pins its admins only from one of them (pinned-admins.js isBoxWide).
+  // Named, never placed.
+  //
+  // A NEW VERB, NOT A FIFTH PARAMETER OF `egressallow`, whose four are
+  // required and name a site: a switch with no site would have had to send a
+  // made-up one, or make all four optional and send them to boxes on 31 and
+  // 32, which would refuse it in words about a site. What it shares with
+  // `egressallow` is everything else: the gate in the coordinator, the
+  // sidecar's rule on the signature, and the reload of every proxy in place.
+  egresslan: {
+    params: {
+      to: {
+        type: 'enum',
+        required: true,
+        values: [...LAN_SWITCH],
+        since: 33,
+        describe: 'on lets every session on this box reach the box\u2019s own network (its LAN, carrier-grade NAT and Tailscale addresses, IPv6 unique local addresses) through its proxy; off refuses them, which is how a box starts, and closes any connection to one that is open.',
+      },
+    },
+    mutating: true,
+    summary:
+      'Let the sessions on one box reach that box\u2019s own network through their proxy, or stop letting them. ' +
+      'Only whoever administers the box may, and only signed, from their own phone.',
   },
   answer: {
     params: {

@@ -367,7 +367,7 @@ test('the iOS end-of-setup notification is worded from state, phase and purpose,
   const service = read('apps/ios/FleetwrightPush/NotificationService.swift');
   assert.match(service, /if opened\.data\["kind"\] == "xosetup" \{[\s\S]{0,200}?content\.title = SetupNoticeWords\.title\(purpose: opened\.data\["purpose"\], state: state\)/);
   assert.match(service, /content\.userInfo\["text"\] = opened\.body/);
-  assert.match(IOS('FleetwrightApp.swift'), /text: info\["text"\] as\? String \?\? content\.body/);
+  assert.match(IOS('NotificationRoute.swift'), /text: info\["text"\] as\? String \?\? body/);
   assert.match(read('apps/ios/project.yml'), /- path: FleetwrightPush\n(?:.*\n){0,6}?\s+- path: Fleetwright\/SetupNoticeWords\.swift/);
   assert.doesNotMatch(words, /import (?!Foundation)/, 'the extension’s file takes nothing but Foundation');
 });

@@ -31,7 +31,7 @@ test('the limit, where it came from and why it is open, for each configuration a
     ['open asked for', { sandbox: true, requested: 'open' }, { mode: 'open', source: 'env', why: null, fact: 'open' }],
     ['the limit asked for', { sandbox: true, requested: 'allowlist' }, { mode: 'allowlist', source: 'env', why: null, fact: 'allowlist' }],
     ['a word it does not know, ignored and said', { sandbox: true, requested: 'list' }, {
-      mode: 'open', source: 'default', why: null, fact: 'open', note: /^FLEETWRIGHT_SANDBOX_EGRESS=list is not a mode this understands \(open or allowlist\); ignoring it\.$/,
+      mode: 'open', source: 'default', why: null, fact: 'open', note: /^FLEETWRIGHT_SANDBOX_EGRESS=list is not a mode this understands \(open, observe or allowlist\); ignoring it\.$/,
     }],
     ['docker with the limit asked for: refused, never quietly open', { sandbox: true, requested: 'allowlist', podmanBin: '/usr/bin/docker' }, {
       mode: 'allowlist', source: 'env', why: null, fact: 'allowlist',
@@ -68,6 +68,20 @@ test('the limit, where it came from and why it is open, for each configuration a
       mode: 'open', source: 'env', why: 'args', fact: 'open', note: /--network x/,
     }],
     ['a second network with nothing to route around', { sandbox: true, requested: 'open', extraArgs: ['--network', 'x'] }, { mode: 'open', source: 'env', why: null, fact: 'open' }],
+    // OBSERVE (round 3): the same proxy, watching. A mode now, from the
+    // environment, with no warning; and held to everything the limit is,
+    // because it puts sessions on the same network behind the same proxy.
+    ['a watch asked for, and no warning that it is not a mode', { sandbox: true, requested: 'observe' }, { mode: 'observe', source: 'env', why: null, fact: 'observe', note: /^$/ }],
+    ['docker with a watch asked for: refused', { sandbox: true, requested: 'observe', podmanBin: 'docker' }, {
+      mode: 'observe', source: 'env', why: null, fact: 'observe',
+      error: /^FLEETWRIGHT_SANDBOX_EGRESS=observe needs podman: watching puts each person's sessions on a podman network of their own, and FLEETWRIGHT_PODMAN_BIN is docker\. Set it to open, or run podman\.$/,
+    }],
+    ['a second network with a watch asked for: refused (G18)', { sandbox: true, requested: 'observe', extraArgs: ['--network', 'x'] }, {
+      mode: 'observe', source: 'env', why: null, fact: 'observe', error: /^FLEETWRIGHT_SANDBOX_EGRESS=observe sends sessions through a proxy that watches where they go, and FLEETWRIGHT_SANDBOX_ARGS contains an option that gives them a way around it:\n {2}--network x\n[\s\S]*as watched while they are not\./,
+    }],
+    ['the same, with the escape hatch typed: open, and says why', { sandbox: true, requested: 'observe', extraArgs: ['--network', 'x'], allowUnsafe: true }, {
+      mode: 'open', source: 'env', why: 'args', fact: 'open', note: /FLEETWRIGHT_SANDBOX_EGRESS=observe is not applied/,
+    }],
     ['the sandbox off: nothing to limit', { sandbox: false, requested: 'allowlist' }, { mode: 'open', source: 'env', why: null, fact: 'none' }],
     ['a Mac: nothing to limit', { sandbox: true, requested: 'allowlist', os: 'darwin' }, { mode: 'open', source: 'env', why: null, fact: 'none' }],
   ];
@@ -121,10 +135,22 @@ test('the hub publishes what its sessions reach, and the sidecar carries it as s
 
   const open = factsFrom(await state());
   assert.deepEqual([open.egress, open.egressSource, open.egressWhy], ['open', 'env', 'args']);
+  // Open, there is no proxy to record anything: null, never "none reached".
+  assert.equal(open.egressSeen, null);
+  // Nor any switch for the machine's own network, which only a proxy keeps
+  // sessions off (protocol 33): absent, so a phone draws none.
+  assert.equal('egressLan' in open, false);
   cfg.sandboxEgress = 'allowlist';
   cfg.sandboxEgressWhy = null;
   const limited = factsFrom(await state());
   assert.deepEqual([limited.egress, limited.egressSource, limited.egressWhy], ['allowlist', 'env', null]);
+  // Behind the proxy, recording, and nobody has asked for anything yet.
+  assert.deepEqual(limited.egressSeen, { recording: true, readAt: null, people: [] });
+  // And kept off this machine's own network, which nobody turned on.
+  assert.equal(limited.egressLan, false);
+  cfg.sandboxEgress = 'observe';
+  const watched = factsFrom(await state());
+  assert.deepEqual([watched.egress, watched.egressSource, watched.egressWhy], ['observe', 'env', null]);
   // No container: nothing to limit, and no setting that decided it.
   cfg.sandbox = false;
   const none = factsFrom(await state());

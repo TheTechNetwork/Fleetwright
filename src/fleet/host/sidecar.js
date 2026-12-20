@@ -86,7 +86,7 @@ import { runnerJobProblem, runnerJobRepoProblem, ownerAllowed, permissionsFor, m
 import { audienceOf } from '../minter/answer.js';
 import { CLAUDE_REFRESH_AHEAD_MS } from '../minter/claude-login.js';
 import { TREE_ID_RE, signedEngines } from '../protocol/spawn.js';
-import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS } from '../protocol/egress.js';
+import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS, EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, EGRESS_LAN_PROTOCOL, ALLOW_SITE_RE, seenShape, allowedShape, lanShape } from '../protocol/egress.js';
 import { SpawnCount } from './spawn-count.js';
 import { FLEET_OPS, FLEET_WORDS, answerShape } from '../../core/hook-socket.js';
 import { NAME_RE as SESSION_NAME_RE } from '../../core/names.js';
@@ -118,6 +118,9 @@ const SILENT = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {
  * @property {string|null} egress  what its sessions start with on the internet (protocol/egress.js EGRESS_FACTS)
  * @property {string|null} egressSource  where that came from (EGRESS_SOURCES)
  * @property {string|null} egressWhy  why it is open when nobody chose open (EGRESS_WHY)
+ * @property {import('../protocol/egress.js').SeenReport|null} [egressSeen]  which sites its
+ *   sessions reached, held to seenShape and cut to what health carries; absent
+ *   from a hub that does not say
  */
 
 /**
@@ -143,6 +146,9 @@ const PLATFORM_FIELDS = Object.freeze({
   sandbox: ['available', 'unavailable'],
   systemUpgrades: ['available', 'unavailable'],
   reboot: ['available', 'unavailable'],
+  // Whether it can run microVMs, as the hub measured (src/core/kvm.js, v32).
+  kvm: ['available', 'unavailable'],
+  kvmWhy: ['platform', 'no_cpu', 'no_module', 'no_access', 'no_vm'],
 });
 
 /**
@@ -314,6 +320,20 @@ export function factsFrom(state) {
     egress: oneOf(EGRESS_FACTS, state?.egress),
     egressSource: oneOf(EGRESS_SOURCES, state?.egressSource),
     egressWhy: oneOf(EGRESS_WHY, state?.egressWhy),
+    // WHICH SITES ITS SESSIONS REACHED (protocol 30), held to its shape and
+    // cut to SEEN_SITES_EACH a person and SEEN_BYTES_MAX in all, the ones a
+    // list does not allow kept first (seenShape, trimSeen). Absent from a hub
+    // that does not say, and null from one that says null: neither is "none
+    // reached".
+    ...(state && typeof state === 'object' && 'egressSeen' in state ? { egressSeen: seenShape(state.egressSeen) } : {}),
+    // AND WHAT A PHONE ALLOWED (protocol 31), held to its shape: absent from
+    // a hub that does not say, null from one that cannot read its record.
+    // Never `egressBlocked`, which names sites for the watcher alone.
+    ...(state && typeof state === 'object' && 'egressAllowed' in state ? { egressAllowed: allowedShape(state.egressAllowed) } : {}),
+    // AND WHETHER SESSIONS MAY REACH THIS MACHINE'S OWN NETWORK (protocol
+    // 33): true, false or null. Absent from a hub that does not say, or
+    // whose sessions go through no proxy.
+    ...(state && typeof state === 'object' && 'egressLan' in state ? { egressLan: lanShape(state.egressLan) } : {}),
   };
 }
 
@@ -393,6 +413,12 @@ const CAPABILITY_VERBS = new Set([
   // and its admins turn some off. Either changes `engines` in the next frame.
   'sandbox',
   'boxengines',
+  // What a phone allowed (v31): `egressAllowed` in the next frame.
+  'egressallow',
+  // A lasting machine made or removed (v32): `xo[].lasting` in the next frame.
+  'lasting',
+  // The machine's own network (v33): `egressLan` in the next frame.
+  'egresslan',
 ]);
 
 /**
@@ -1003,6 +1029,15 @@ export class Sidecar {
    * @param {Record<string, any>} event
    */
   emitEvent(event) {
+    // A SESSION REFUSED A SITE (protocol 31) carries the site, for its
+    // person's phone under a seal; a coordinator from before would put it in
+    // nobody's seal, so it is not told at all.
+    if (event?.event === 'session.egress-blocked' && (this.coordinatorSpeaks ?? 0) < EGRESS_ALLOW_PROTOCOL) return;
+    // AND ONE REFUSED FOR THIS MACHINE'S OWN NETWORK (protocol 33) is not
+    // told to a coordinator from before it, which would say it in the list's
+    // words: "not on the list" of a site that is, and a person would allow
+    // it again to no end. Silence is the true thing it can be told.
+    if (event?.event === 'session.egress-blocked' && event.siteWhy === 'lan' && (this.coordinatorSpeaks ?? 0) < EGRESS_LAN_PROTOCOL) return;
     try {
       this.transport.send({ v: PROTOCOL_VERSION, kind: 'event', hostId: this.hostId, ...event });
     } catch (e) {
@@ -1544,6 +1579,100 @@ export class Sidecar {
     }
     if (decided.write) this.log.info(`sidecar: ${intent.actor} changed who is pinned here: ${decided.write.admins.join(', ')}`);
     return { ok: true, text: decided.text };
+  }
+
+  /**
+   * The refusal of an `egressallow` that its own person did not sign for
+   * this request, or null to go on (protocol 31, docs/egress.md).
+   *
+   * WHATEVER THIS BOX'S MODE. A box that takes other work on the
+   * coordinator's word (FLEETWRIGHT_REQUIRE_SIGNED off) still takes this only
+   * signed: it widens what a sandboxed session may reach, which is what a
+   * coordinator that lied, or a prompt injection that reached an MCP client,
+   * would ask for first. A delegation does not carry it (no grant may name
+   * it, intent-signature.js NEVER_DELEGATED_VERBS), and a box that cannot
+   * check a signature right now cannot tell, which refuses.
+   *
+   * @param {import('../protocol/intents.js').Intent} intent
+   * @param {string|null} verdict
+   * @returns {Record<string, unknown>|null}
+   */
+  #egressAllow(intent, verdict) {
+    if (verdict === 'signed') return null;
+    // THE SAME RULE FOR THE MACHINE'S OWN NETWORK (v33, `egresslan`), in its
+    // own words: who signs it is whoever runs the box (isBoxWide, below).
+    const what = intent.verb === 'egresslan' ? 'a change to whether its sessions may reach its own network' : 'a site allowed';
+    const who = intent.verb === 'egresslan' ? 'whoever runs it' : 'the person asking';
+    const text = verdict === 'delegated'
+      ? `${this.hostId} takes ${what} only with the signature of ${who}, made on their phone for this request, and a delegation does not carry it. Nothing was changed.`
+      : verdict === null || verdict === 'no-directory'
+        ? `${this.hostId} cannot check anybody’s signature right now, and takes ${what} only signed by ${who}. Nothing was changed.`
+        : `${this.hostId} takes ${what} only signed by ${who}, on their phone, for this request, and this one was not (${verdict}). Nothing was changed.`;
+    this.log.warn(`sidecar: refused ${intent.verb} ${intent.id} from ${intent.actor ?? 'nobody'}: ${verdict ?? 'no signature check'}`);
+    return { ok: false, error: { code: 'signature_required' }, text };
+  }
+
+  /**
+   * A LASTING MACHINE (protocol 32, docs/hypervisors.md "A lasting machine"),
+   * made on or removed from one of the asker's own pools or clusters.
+   *
+   * SIGNED BY THE PERSON ASKING, FOR THIS REQUEST, OR NOT AT ALL, whatever
+   * this box's mode: it spends that person's hypervisor until it is removed,
+   * or removes a machine with its disk, which is what a coordinator that lied
+   * or an agent that reached an MCP client would ask for. A delegation does
+   * not carry it (no grant may name it, NEVER_DELEGATED_VERBS), and a box
+   * that cannot check a signature now cannot tell, which refuses. The pools
+   * then act only for the signer, on a pool or cluster whose token is theirs.
+   *
+   * @param {import('../protocol/intents.js').Intent} intent
+   * @param {string|null} verdict
+   */
+  async #lasting(intent, verdict) {
+    const p = intent.params || {};
+    const remove = p.op === 'remove';
+    const nothing = remove ? 'Nothing was removed.' : 'Nothing was made.';
+    if (verdict !== 'signed') {
+      this.log.warn(`sidecar: refused lasting ${intent.id} from ${intent.actor ?? 'nobody'}: ${verdict ?? 'no signature check'}`);
+      return {
+        ok: false,
+        error: { code: 'signature_required' },
+        text: verdict === 'delegated'
+          ? `${this.hostId} makes or removes a lasting machine only with the signature of the person asking, made on their phone for this request, and a delegation does not carry it. ${nothing}`
+          : verdict === null || verdict === 'no-directory'
+            ? `${this.hostId} cannot check anybody’s signature right now, and makes or removes a lasting machine only signed by the person asking. ${nothing}`
+            : `${this.hostId} makes or removes a lasting machine only signed by the person asking, on their phone, for this request, and this one was not (${verdict}). ${nothing}`,
+      };
+    }
+    if (!this.pools) return { ok: false, notHere: true, text: `This box asks no vault, so it holds no hypervisor. ${nothing}` };
+    const owner = intent.actor ? String(intent.actor).toLowerCase() : '';
+    if (!owner) return { ok: false, text: `A lasting machine is made for a signed-in person. ${nothing}` };
+    const name = String(p.name || '');
+    if (remove) {
+      const r = await this.pools.removeLasting({ owner, name });
+      if (r.ok) setImmediate(() => void this.#pushHealth());
+      return r;
+    }
+    const origin = this.transport?.origin ? new URL(this.transport.origin).origin : '';
+    const ask = {
+      owner,
+      name,
+      template: String(p.template || ''),
+      token: String(p.token || ''),
+      cpus: p.cpus == null ? null : Number(p.cpus),
+      memory: p.memory == null ? null : Number(p.memory),
+      disk: p.disk == null ? null : Number(p.disk),
+      network: p.network ? String(p.network) : null,
+      coordinatorUrl: origin,
+    };
+    /** @type {{ ok: boolean, text: string, notHere?: boolean, unreachable?: boolean }} */
+    let r = await this.pools.makeLasting(ask);
+    // NOT SEEN YET is not "not there": look, then ask once more (#makeVm).
+    if (!r.ok && r.notHere) {
+      await this.pools.refresh();
+      r = await this.pools.makeLasting(ask);
+    }
+    if (r.ok) setImmediate(() => void this.pools?.refresh().then(() => this.#pushHealth()).catch(() => {}));
+    return r;
   }
 
   /**
@@ -2319,6 +2448,19 @@ export class Sidecar {
       // command line: a reboot the pins refuse must not reach the hub, and
       // `pinadmin` never becomes a command line at all.
       if (intent.verb === 'pinadmin') return reply(await this.#pinAdmin(intent, verdict));
+      // A SITE ALLOWED FROM A PHONE (v31), SIGNED BY ITS PERSON OR NOT AT
+      // ALL, whatever this box's mode (#egressAllow); for everybody, also
+      // from a pinned admin where this box pins them (isBoxWide, below).
+      // And the machine's own network (v33), on the same rule, from
+      // whoever runs it.
+      if (intent.verb === 'egressallow' || intent.verb === 'egresslan') {
+        const refused = this.#egressAllow(intent, verdict);
+        if (refused) return reply(refused);
+      }
+      // A LASTING MACHINE (v32), made or removed ONLY AS ITS PERSON SIGNED
+      // IT, whatever this box's mode (#lastingSigned), and never a command
+      // line: the pools are this process's.
+      if (intent.verb === 'lasting') return reply(await this.#lasting(intent, verdict));
       if (isBoxWide(intent)) {
         const refused = await this.#boxWide(intent, verdict);
         if (refused) return reply(refused);
@@ -2597,6 +2739,9 @@ export class Sidecar {
       return reply({
         ok: r.ok !== false,
         text: behind ? `${r.text ?? ''}\n\n${behind}` : (r.text ?? ''),
+        // WHY A SITE WAS NOT ALLOWED (v31), as a code beside the sentence,
+        // for a phone to choose its words by: a word, never the box's prose.
+        ...((intent.verb === 'egressallow' || intent.verb === 'egresslan') && r.ok === false && typeof r.code === 'string' && /^[a-z_]{1,32}$/.test(r.code) ? { error: { code: r.code } } : {}),
         ...(sessions ? { sessions } : {}),
         ...(single?.rcUrl ? { rcUrl: single.rcUrl } : {}),
         ...(r.buttons ? { buttons: r.buttons } : {}),
@@ -4267,6 +4412,20 @@ export class Sidecar {
         egress: this.facts?.egress ?? null,
         egressSource: this.facts?.egressSource ?? null,
         egressWhy: this.facts?.egressWhy ?? null,
+        // AND WHICH SITES ITS SESSIONS REACHED, ONLY TO A COORDINATOR THAT HAS
+        // SHOWN IT SPEAKS 30 (coordinatorSpeaks), which shows each person
+        // their own and keeps them out of storage and the operator's view.
+        // One from before would hand every member every hostname. Held back,
+        // the frame has none, which every screen reads as cannot tell.
+        ...(this.facts && 'egressSeen' in this.facts && (this.coordinatorSpeaks ?? 0) >= EGRESS_SEEN_PROTOCOL ? { egressSeen: this.facts.egressSeen } : {}),
+        // AND WHAT A PHONE ALLOWED HERE, ONLY TO A COORDINATOR ON 31, which
+        // shows each person the machine's and their own (protocol 31). Held
+        // back, a phone offers no Allow here, which is right for a
+        // coordinator that cannot send one.
+        ...(this.facts && 'egressAllowed' in this.facts && (this.coordinatorSpeaks ?? 0) >= EGRESS_ALLOW_PROTOCOL ? { egressAllowed: this.facts.egressAllowed } : {}),
+        // AND WHETHER ITS SESSIONS MAY REACH ITS OWN NETWORK, only to a
+        // coordinator on 33, which can send the switch a phone would draw.
+        ...(this.facts && 'egressLan' in this.facts && (this.coordinatorSpeaks ?? 0) >= EGRESS_LAN_PROTOCOL ? { egressLan: this.facts.egressLan } : {}),
         // WHAT THIS BOX OPENS FOR A PHONE'S WEB VIEW (docs/browse.md):
         // `sessions`, whether a session's own ports can be opened, which is
         // whether its sessions are contained; `web` and `hosts`, what its
@@ -4938,6 +5097,15 @@ export function toCommandLine({ verb, params, actor }) {
     // list left out of the intent is left out of the line.
     // `spawnEngines` (v26) the same way: an engines line the protocol holds to
     // ENGINES_PARAM_RE, a letter or digit first and no space, so one token.
+    // A site allowed from a phone (v31): four values the protocol holds to a
+    // hostname pattern and three enums, so each is one token that cannot
+    // become a second flag. Whose `me` is comes from the actor.
+    // The machine's own network (v33): one enum, one token.
+    case 'egresslan':
+      return `/egresslan --to=${p.to === 'on' ? 'on' : 'off'}`;
+    case 'egressallow':
+      if (!ALLOW_SITE_RE.test(String(p.site))) throw new Error('a site is a name, like example.com');
+      return `/egressallow --site=${p.site} --kind=${p.kind === 'http' ? 'http' : 'https'} --scope=${p.scope === 'machine' ? 'machine' : 'me'} --op=${p.op === 'remove' ? 'remove' : 'add'}`;
     case 'boxengines':
       return ['/boxengines', p.engines !== undefined ? `--engines=${p.engines}` : null, p.providers !== undefined ? `--providers=${p.providers}` : null,
         p.spawnEngines !== undefined ? `--spawn-engines=${p.spawnEngines}` : null]

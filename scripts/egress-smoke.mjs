@@ -9,7 +9,10 @@
 // runner is the one real Podman this repository has, so the probe that a
 // box's operator runs is run here, on every change to the code it measures,
 // through the same module and with the same lines, and those lines are what
-// docs/security.md quotes for G9 and G16.
+// docs/security.md quotes for G9 and G16. Round 3's lines are among them:
+// a list read again by a running proxy (SIGHUP, delivered by `podman kill`
+// to a proxy that holds no capability), a removed site's tunnel closed, and
+// observe letting an unlisted site through and printing it in its tally.
 //
 // WHAT IT IS NOT: a box. GitHub's Ubuntu runner, not Debian under systemd; no
 // person's sign-in, no Claude Code session, no Remote Control. Those are seen

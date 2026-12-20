@@ -25,6 +25,7 @@ import { rowForActor } from './core/accounts.js';
 import { vaultEnvFor, vaultExpiryFor, vaultHolder } from './core/vault-store.js';
 import { loadEnvFile } from './core/env-file.js';
 import { sessionSecret } from './core/secret-store.js';
+import { proxied } from './core/egress.js';
 import { HttpAdapter } from './adapters/http.js';
 import { archiveRunning, archiveSession, ArchivePacer, ARCHIVE_EVERY_MS } from './core/archive.js';
 import { onRunner } from './core/runner-login.js';
@@ -257,6 +258,21 @@ export async function main() {
     usage: usage ? () => usage.snapshot() : null });
   await http.start();
   adapters.push(http);
+  // What each person's sessions asked their proxy for, read once a minute,
+  // where sessions go through one (src/core/egress-seen.js).
+  http.egressSeen.start();
+  // AND EVERY RUNNING PERSON'S PROXY BROUGHT TO WHAT THIS RELEASE RUNS, in
+  // the background (sessions.js egressAllowedChanged): one started by the
+  // release before is replaced on this release's image, and the rest read
+  // their lists again. Without it an update that changes the proxy reached
+  // a person only at their next session, and until then their running
+  // sessions kept what the earlier proxy let through, this machine's own
+  // network among it (protocol 33), while the box reported the rule as on.
+  if (proxied(cfg)) {
+    sessions.egressAllowedChanged(null)
+      .then(({ failed }) => { for (const why of failed) log.warn(`egress: a proxy could not be brought up to date as the hub started: ${why}`); })
+      .catch((e) => log.warn('egress: bringing the proxies up to date failed', e));
+  }
   // The box's clock on machines it made before this start, if it made any.
   http.machines.watch();
   // And an engine sign-in that was waiting when the last hub stopped without

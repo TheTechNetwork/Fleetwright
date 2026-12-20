@@ -654,6 +654,12 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
     verb === 'reboot' ||
     verb === 'pinadmin' ||
     verb === 'relocate' ||
+    // A site allowed from a phone (v31) is about one box, named, and who
+    // may is core.js's to say by its scope (#egressAllowing): placed here
+    // among every reachable box, never by capacity, never by tag.
+    verb === 'egressallow' ||
+    // And the machine's own network (v33), which only its admin may open.
+    verb === 'egresslan' ||
     verb === 'connect' ||
     verb === 'link' ||
     verb === 'unlink'

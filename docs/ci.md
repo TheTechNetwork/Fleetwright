@@ -16,8 +16,9 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `android.yml` — `debug` | PRs touching `apps/android` | none |
 | `worker.yml` — `check` | PRs touching the bundle (`worker/`, `src/fleet/`, `src/core/`) | none |
 | `worker.yml` — `container` | the same PRs, plus `scripts/container-smoke.sh` — builds `worker/Containerfile` under docker and drives it: pin, a real host enrolling, a restart, the state surviving it, a fresh machine joining with a join token through the installer’s own code | none |
+| `worker.yml` — `lasting` | PRs touching a lasting machine's first boot: `install/` (the installer, `fleetwright-vm-join`, the package's own scripts, the units), the first-boot lines (`src/fleet/host/vm-image.js`, `xo-pools.js`), what spends a join token on the machine (`vm-join.js`, `identity.js`, `src/core/join.js`) and in the coordinator (`join-tokens.js`, `hosts.js`, `src/fleet/protocol/lasting.js`), `src/core/kvm.js`, `worker/Containerfile`, the package's builders, or `scripts/lasting-smoke.mjs`; a push to `main` that changed one of them; every merge-queue run. Builds the host package twice and runs `scripts/lasting-smoke.mjs`: the coordinator from `worker/Containerfile` in workerd, a join token minted by its own `lasting` verb (asked of a stand-in for the box that manages the hypervisor), and a Debian 13 under systemd with the package installed as a machine image installs it and the join script from before lasting machines. That machine's first boot is then run as cloud-init's last stage runs it, twice: told it may not update itself, it is refused on its console and never powered off; allowed, it takes the newer build from a directory standing in for the fleet's apt repository, runs the real `fleetwright-vm-join` and the real installer with nobody there, and the job fails unless the coordinator lists it as a lasting machine made on that cluster, the token is spent and on no disk, in no log and in no process's environment, the machine has its name, sandboxing is on with podman installed and the service user running a container of the session image it pulled, both services are up and come back after a restart, nothing is scheduled to power it off, the service user is in `kvm` and the machine's health says microVMs are available (the runner has `/dev/kvm`), and the same token spent again is refused and takes the machine out of the fleet. **Not shown:** a hypervisor making the clone, the join reaching the guest, cloud-init itself (and so the copy of the user-data it keeps under `/var/lib/cloud`, which on Xen Orchestra holds the token: `hypervisors.md`, "How a clone joins"), the cloud-init drive wiped or said as not, nested virtualization passed through, the fence, and the fleet's signed apt repository | none |
 | `worker.yml` — `gate` (`Worker passed`) | every push, PR and merge-queue run | none |
-| `sandbox.yml` — `smoke` | PRs and pushes touching `sandbox/` (and, on a PR, `scripts/opencode-safe-check.mjs`, `scripts/reverse-api-smoke.mjs`, `scripts/egress-smoke.mjs` and the hub code the egress probe measures: `src/core/egress*.js`, `src/config.js`, `src/core/sandbox-args.js`, `src/core/sandbox-userns.js`, `src/core/podman.js`, `src/core/accounts.js`, `src/core/sandbox-variant.js`), before anything is published, once on amd64 and once on arm64, each on its own runner (`ubuntu-26.04`, `ubuntu-26.04-arm`) and each doing all of what follows: builds the session image and runs it, then the browser variant, where, with `--network none`, reverse-api-engineer starts, the `reverse-api` MCP server a session is given answers and reaches it, its skill is in place, and the Playwright MCP the CLI starts drives Chromium to a page on loopback and records that page's API call (no model is asked anything; the minimal image is seen to have none of it), then the engines variant, where `codex` and `opencode` each answer `--version` and the minimal image is seen to have neither. That image is then handed to rootless Podman, and the egress probe a box runs, `fleetwright doctor --egress`, runs on it first (`scripts/egress-smoke.mjs`): two throwaway people's internal networks and proxies made by the hub's own code, the proxy image built from the checkout as a box builds it, and a container of that image on each, checking that a site off the list is refused, one Claude needs is reached, plain HTTP is refused to a site not listed for it, nothing routes around the proxy over IPv4 or IPv6 or resolves around it, the session holds no network capability and the proxy none at all, the session's root is not the runner's account, and neither person reaches the other. It prints every line, how the networks looked included, and fails the job on any `FAIL`. One line is a warning: a session's link-local IPv6 address, over which the other end of its network was not tried ([egress.md](./egress.md), "What is measured"). Plain HTTP forwarded was the other until Round 2's proxy, and is now a `FAIL`. Then, with `--network none`: the runner's own `--signin` and `--signout` are run against both real engines as a box runs them, each held to the one line it must print and to exit 0, and Codex's own sandbox is asked to run one command under the policy a session that asks first gives it (`codex sandbox`, no model involved), in both user namespaces a box may be set to. And the real OpenCode is asked what its `build` agent resolves for `bash` and `edit` in a session that asks first, with the settings and the variable taken from the runner in the image, in a workspace holding each of three files that turned the asking off under the settings alone; the job fails unless every answer is ask (`scripts/opencode-safe-check.mjs`). Last, the browser and engines variant, with `--network none`: `codex` and `opencode` answer `--version`, Chromium and the reverse API tools are there, and Chromium started by name through the entrypoint renders a page. The sign-in, Codex's sandbox and OpenCode's answers are not asked of it again: it installs its engines with the engines variant's steps, at the same pins. No provider is asked anything and nobody is signed in. **Not asked of either engine:** a turn, which needs a provider; `opencode acp` and a Codex thread, which nothing here starts | none |
+| `sandbox.yml` — `smoke` | PRs and pushes touching `sandbox/` (and, on a PR, `scripts/opencode-safe-check.mjs`, `scripts/reverse-api-smoke.mjs`, `scripts/egress-smoke.mjs` and the hub code the egress probe measures: `src/core/egress*.js`, `src/config.js`, `src/core/sandbox-args.js`, `src/core/sandbox-userns.js`, `src/core/podman.js`, `src/core/accounts.js`, `src/core/sandbox-variant.js`; and `scripts/egress-allow-smoke.mjs` with the box code a site allowed from a phone crosses: `src/fleet/protocol/egress.js`, `src/fleet/protocol/intent-signature.js`, `src/fleet/host/sidecar.js`, `src/fleet/host/intent-keys.js`, `src/fleet/host/pinned-admins.js`, `src/fleet/host/watcher.js`, `src/fleet/push.js`), before anything is published, once on amd64 and once on arm64, each on its own runner (`ubuntu-26.04`, `ubuntu-26.04-arm`) and each doing all of what follows: builds the session image and runs it, then the browser variant, where, with `--network none`, reverse-api-engineer starts, the `reverse-api` MCP server a session is given answers and reaches it, its skill is in place, and the Playwright MCP the CLI starts drives Chromium to a page on loopback and records that page's API call (no model is asked anything; the minimal image is seen to have none of it), then the engines variant, where `codex` and `opencode` each answer `--version` and the minimal image is seen to have neither. That image is then handed to rootless Podman, and the egress probe a box runs, `fleetwright doctor --egress`, runs on it first (`scripts/egress-smoke.mjs`): two throwaway people's internal networks and proxies made by the hub's own code, the proxy image built from the checkout as a box builds it, and a container of that image on each, checking that a site off the list is refused, one Claude needs is reached, plain HTTP is refused to a site not listed for it, nothing routes around the proxy over IPv4 or IPv6 or resolves around it, the session holds no network capability and the proxy none at all, the session's root is not the runner's account, and neither person reaches the other. It prints every line, how the networks looked included, and fails the job on any `FAIL`. One line is a warning: a session's link-local IPv6 address, over which the other end of its network was not tried ([egress.md](./egress.md), "What is measured"). Plain HTTP forwarded was the other until Round 2's proxy, and is now a `FAIL`. Then a site allowed from a phone, asked of the box (`scripts/egress-allow-smoke.mjs`, with tmux installed if the runner lacks it, and the hub's runtime packages as a box installs them): the real sidecar, its own signature check pinning a minter key made for the run from the fleet's address and taking a key list only signed by it, the hub's own HTTP route, session manager and record of refusals, two people's proxies, and a container on each person's network on the session line's own arguments with a tmux pane of its name. A signed `egressallow` for `me` is reached by the running session within seconds through the same proxy (same container id, a reload line in its log), with a TLS session it holds open elsewhere still answering; delegated (a real grant for another verb, and one naming `egressallow`), unsigned on a box that takes unsigned work, and on boxes that cannot check a signature, refused with the records, the lists and the proxy unchanged; for everybody, taken from anybody signed with nobody pinned and from the pinned admin alone once one is; Stop allowing closes the tunnel held open to the site; a refused site is said once in an hour and again after it, with the one in between counted (node's mock of `Date` around the hub's three reads, the hour being `Date.now()`), and the coordinator's push names it only sealed to a phone with a push key; and four names it resolves for its own containers to loopback, link-local, podman's network and the other person's session, allowed, are each still refused with that word. It fails the job on any `FAIL`, and removes its networks, proxies, containers and files. Then, with `--network none`: the runner's own `--signin` and `--signout` are run against both real engines as a box runs them, each held to the one line it must print and to exit 0, and Codex's own sandbox is asked to run one command under the policy a session that asks first gives it (`codex sandbox`, no model involved), in both user namespaces a box may be set to. And the real OpenCode is asked what its `build` agent resolves for `bash` and `edit` in a session that asks first, with the settings and the variable taken from the runner in the image, in a workspace holding each of three files that turned the asking off under the settings alone; the job fails unless every answer is ask (`scripts/opencode-safe-check.mjs`). Last, the browser and engines variant, with `--network none`: `codex` and `opencode` answer `--version`, Chromium and the reverse API tools are there, and Chromium started by name through the entrypoint renders a page. The sign-in, Codex's sandbox and OpenCode's answers are not asked of it again: it installs its engines with the engines variant's steps, at the same pins. No provider is asked anything and nobody is signed in. **Not asked of either engine:** a turn, which needs a provider; `opencode acp` and a Codex thread, which nothing here starts | none |
 | `machine-image.yml` — `smoke`, twice | PRs and pushes touching what the image is built from (`sandbox/machine/`, `bin/`, `src/`, `package.json`, `package-lock.json`, `openapi.json`, `tools/build-host-package.mjs`, `tools/rollout.mjs`), `scripts/machine-smoke.mjs` or itself: builds the fleet's machine image with rootless Podman through the hub's own code, once from a checkout and once from a packaged release unpacked as a box has one, starts one with a ticket and a fleet that does not exist, starts a session in it with a plain program where Claude Code would be and asks the hub inside whether it heard that session's SessionStart hook, extends the machine and ends it, then stops another under the hub and reads how its log ended. The three limits a box gives a machine (memory, processors, processes) are applied where the runner's user can be handed its own cgroup controllers, read back out of the machine's cgroup, and the hub inside is asked how many sessions it would take; **where Podman will not set them the run goes on without, and says so as a warning and in the job's summary**, so a green run shows the limits only when its summary says they were applied | none, and nothing is published: a box builds this image itself |
 | `image-size.yml` | every PR, measuring only the images its diff goes into (`scripts/image-size.mjs`, `imagesTouched`): builds each at the merge base and at the head, for linux/amd64, and writes what changed to one comment on the pull request, edited on every later push. The number is the image's file system unpacked (a tar of the built image), not the compressed download; a side that did not build is "cannot tell", never a size. Nothing is pushed or run, and it gates nothing. The machine image is measured when its Containerfile, entrypoint, `bin/`, the packager or the dependencies change, not for every source edit | none |
 | `worker.yml` — `deploy` | push to `main` | Cloudflare |
@@ -26,6 +27,10 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `ios.yml` — `release-app-store` | **full** release (not a prerelease) | App Store Connect |
 | `ios-profile.yml` | manual (`workflow_dispatch`) | App Store Connect API key (`ASC_*`) |
 | `codeql.yml` | every push and PR, plus weekly; Swift, the one on a macOS runner, never on a PR and on a push only when `apps/ios` or the workflow changed since the last commit on `main` it passed on ([below](#macos-runners-are-the-scarce-kind)) | none |
+| `trivy.yml` — `repository` | every PR, merge-queue run and push to `main`, and daily against `main`: Trivy over the three npm lockfiles, the four Containerfiles and every file for a secret. On a PR it scans the commit the PR is merged onto and the merge, and **fails only for a critical or high finding with a fix that the PR brings**; see [below](#trivy-beside-renovate) | none |
+| `trivy.yml` — `image` | PRs, for the images their files go into (`scripts/trivy.mjs`, `targetsTouched`), built from the tree; daily, all four, the session image as published on GHCR. Reports what is installed in each and fails for no finding | none |
+| `trivy.yml` — `report` | after the two above, except on a fork's PR and in a merge queue: uploads each scan to code scanning under its own category (`trivy-repository`, `trivy-session`, …) | none — `GITHUB_TOKEN` with `security-events: write`, in a job that never has Trivy |
+| `trivy.yml` — `gate` (`Trivy passed`) | every run | none |
 | `sandbox.yml` — `image` | pushes touching `sandbox/`, once `smoke` has passed on that push | none — `GITHUB_TOKEN` with `packages: write`, publishing the session image to GHCR as `latest`, `web` (with a browser), `engines` (with Codex and OpenCode) and `web-engines` (with both). Each architecture is built on its own runner, amd64 on `ubuntu-26.04` and arm64 natively on `ubuntu-26.04-arm` (it was emulated under QEMU, which killed Node one run in forty), and pushed untagged by digest; `publish` then gives each variant its names on an index of both halves, so neither architecture is published without the other. What `smoke` ran is its own build of the same Containerfile at the same commit, on each architecture; what is published is built again from it minutes later |
 | `edge-image.yml` | PRs and pushes touching `scripts/edge-image/`, `scripts/opnsense-room.mjs` or itself; manual, with a release to build | none — `GITHUB_TOKEN` with `contents: write` publishing the edge router image as a release, which the host downloads (`EDGE_IMAGE`) and Renovate moves the pin to; `id-token`/`attestations: write` for its provenance; a PR only uploads an artifact. See [`scripts/edge-image/README.md`](../scripts/edge-image/README.md) |
 | `host-release.yml` — `package` | PRs and pushes to main touching what a host runs (`bin/`, `src/`, `install/`, `sandbox/`, the builders) | none — builds the tarball twice and compares, runs every entry point the way the unit does |
@@ -35,7 +40,7 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `apt-repo.yml` | a release's or a merge to main's build finishing, a push to main touching `apt/`, or manual | `APT_SIGNING_KEY`, Cloudflare — skips with a notice without either. See [apt](#apt--a-signed-repository-on-a-worker) |
 | `tail.yml` | manual | Cloudflare |
 | `ephemeral-mac.yml` | manual | `FLEETWRIGHT_RUNNER_TOKEN` — see [`ephemeral-hosts.md`](./ephemeral-hosts.md) |
-| `mac-host.yml` | PRs and pushes touching `install/`, `bin/`, the files the installer's macOS path leans on, or what the phone's path runs there (the updater, its root half, the watchdog's record, `platform.js`, the hub's commands and API, the packager); manual | none — installs a checkout for real on a macOS runner: both launchd daemons up, the hub answering, the key's owner and mode, `/logs` on the plists' files, `--upgrade`, `uninstall.sh`. A second job, `phone-path`, installs a release with the phone's line, updates it from the app and watches the watchdog put a bad one back; see [below](#the-macos-hosts-phone-path). A change whose every changed line in those paths is a comment or blank runs no Mac ([below](#a-comment-runs-no-mac)) |
+| `mac-host.yml` | PRs and pushes touching `install/`, `bin/`, the files the installer's macOS path leans on, or what the phone's path runs there (the updater, its root half, the watchdog's record, `platform.js`, the hub's commands and API, the packager); manual | none — installs a checkout for real on a macOS runner: both launchd daemons up, the hub answering, the key's owner and mode, `/logs` on the plists' files, `--upgrade`, `uninstall.sh`. A second job, `phone-path`, installs Node's own package for root, then a release with the phone's line, updates it from the app and watches the watchdog put a bad one back; see [below](#the-macos-hosts-phone-path). A change to files no Mac reads, or whose every changed line in the rest is a comment or blank, runs no Mac ([below](#a-change-no-mac-would-run-asks-for-no-mac)) |
 | `renovate-config.yml` | PRs touching `renovate.json` | none |
 | `label.yml` | every PR, on open and every push (`pull_request_target`, no checkout) | none — `GITHUB_TOKEN` with `pull-requests: write`, applying `platform/*` and `area/*` from `.github/labeler.yml`; `test/labeler.test.js` keeps the rules covering every tracked file |
 
@@ -46,7 +51,7 @@ Two named checks, and they are the only two worth requiring:
 | check | what it means |
 |---|---|
 | **`CI passed`** | `ci.yml`'s `test` matrix, `checks` job and `root` matrix all passed, or were legitimately skipped |
-| **`Worker passed`** | `worker.yml`'s `check` and `container` jobs passed, or the change was not in the Worker's bundle |
+| **`Worker passed`** | `worker.yml`'s `check`, `container` and `lasting` jobs passed, or the change was in neither the Worker's bundle nor a lasting machine's first boot |
 
 **They exist so that a required check can have a stable name.** Requiring
 `test (node 24)` directly works right up until the matrix moves — it has
@@ -113,11 +118,22 @@ to that list, or it stays unrun.
 `mac-host.yml`'s first job installs a checkout. A Mac is installed another
 way: the line Add a machine shows, which fetches a release, checks it and
 runs the installer inside it, with the packaged layout, the update helper and
-the watchdog that only a release has. **`phone-path` is that way**, on a
-`macos-26` runner, with no secrets and nothing published.
+the watchdog that only a release has. **`phone-path` is that way**, on an
+`xcode-27` runner, with no secrets and nothing published.
 
 What it proves, in order:
 
+- **Node's own package, first.** On the Mac as GitHub hands it over, with
+  `/usr/local` given to root and no node in it, `offer_node_pkg` from
+  `install.sh` is answered yes with nothing stubbed: the package is fetched
+  from nodejs.org, held to the pinned digest and to the signer `pkgutil`
+  names, and installed by Apple's installer. This had a job, and a Mac, of
+  its own until December 2026 ([why it has not
+  now](#macos-runners-are-the-scarce-kind)). Its step is allowed to fail
+  without stopping the job, so the steps below run and report either way,
+  and the job's last step fails it for the package by name. The steps below
+  then put setup-node's node at `/usr/local/bin/node`, over the package's,
+  so they run on the same binary whether the package arrived or not.
 - **Install.** Three releases built as `host-release.yml` builds them are
   served on loopback, the third patched so its hub exits as it starts. The
   bootstrap installs the first with a pin under `/bin/bash` 3.2, the bash a
@@ -166,19 +182,56 @@ What only a real Mac can prove:
   does on an Apple silicon Mac; without it the root half refuses, which is
   right and not what this job watches.
 
-## A comment runs no Mac
+## A change no Mac would run asks for no Mac
 
 `mac-host.yml`'s paths say when it runs; its first job, `changes`, says
-whether the Macs do. A macOS runner is the scarce kind: #1952 changed one
-`# renovate:` comment line in `install.sh` and waited hours to be given a Mac
-to prove an installer that could not have behaved differently. So when every
-line that changed in the workflow's paths is a comment or blank, `install`,
-`phone-path` and the Linux job that builds `phone-path`'s releases are
-skipped, the run is green, and its summary names the files and says why,
-with a notice on the run.
+whether the Macs do. A macOS runner is the scarce kind, and two changes are
+why this job exists. #1952 changed one `# renovate:` comment line in
+`install.sh` and waited hours to be given a Mac to prove an installer that
+could not have behaved differently. #2190 changed
+`install/fleetwright-vm-join`, a script a Linux machine runs at its first
+boot, and was never given any of the three Macs it asked for: GitHub gave up
+on the first attempt 20 to 22 minutes in, on the automatic re-run after 15,
+and on two of the three again when the jobs were re-run by hand.
 
-What counts is `scripts/comment-only.mjs`'s to decide, and its header says
-how: each file is read the way its language reads it, line by line with the
+So `changes` asks two things of what changed in the workflow's paths, and
+when nothing is left after both, `install`, `phone-path` and the Linux job
+that builds `phone-path`'s releases are skipped, the run is green, and its
+summary names the files and says why for each, with a notice on the run.
+
+**First, files no Mac reads are left out.** `scripts/mac-reads.json` has a
+row for every file under `install/`: whether a Mac reads it, and the reason,
+traced through what a Mac runs (`install.sh`, `bootstrap.sh`,
+`uninstall.sh`, the update helper, the watchdog, and the two files the hub
+and the sidecar open at run time). The rows that say no Mac does:
+
+| what | why no Mac reads it |
+|---|---|
+| `*.service`, `*.timer` | `install_unit` takes the `.plist` on a Mac; the upgrade units are laid by `install_upgrade_units`, whose first line returns on a Mac |
+| `fleetwright-apt-channel`, `fleetwright-upgrade-held`, `fleetwright-reclaim`, `fleetwright-vm-join` | copied only where `"$PLATFORM" != macos`, or from `install_upgrade_units` |
+| `fleetwright-sidecar-launch.mjs` | the entry of the sidecar's root-owned store, which `refresh_sidecar_store` makes on Linux alone |
+| `deb/*` | the Debian package's own files, read by `tools/build-host-deb.mjs` and `dpkg` |
+| `fleetwright-pve-setup`, `fleetwright-pve-edge*.xml`, `pve-edge/` | run or downloaded on a Proxmox node, which is Debian |
+
+Two files that only Linux *runs* are still a Mac's, because a Mac opens
+them: `prereq.sh`, which `install.sh` reads into a variable as it starts on
+every platform, and `fleetwright-net`, which the sidecar that makes a pool's
+machine reads before sending it there. Their rows say so.
+
+The default is a Mac's. A file with no row runs the Macs, and
+`test/mac-host-changes.test.js` fails until it has one, so a new file is
+classified by whoever adds it and cannot be skipped by nobody having looked.
+The table is read twice, as the change has it and as its base had it, and a
+file is left out only when both say no Mac reads it: a change that moves a
+file to "no Mac reads it" and edits that file still runs the Macs for it,
+and so does a file added together with its row. Nothing outside `install/`
+can have a row. What the table cannot know is that a later change made a Mac
+start reading one of these files; that change touches `install.sh` or
+another file a Mac runs, so it runs the Macs itself, and the row is its
+author's to move.
+
+**Then, in what is left, only comments may have changed.** What counts is
+`scripts/comment-only.mjs`'s to decide, and its header says how: each file is read the way its language reads it, line by line with the
 state carried between lines, and its code lines (every line that is not
 blank or wholly comment) are compared before against after.
 
@@ -188,19 +241,29 @@ blank or wholly comment) are compared before against after.
 | JavaScript: `*.js`, `*.mjs`, or a `node` shebang | a line that is only `//` or `/* */` comment | a line inside a template literal; code with a comment after it on the same line |
 | this workflow | a `#` line, and a `#` line in a `run:` script by the shell rule | any other block scalar (`if: >-`); any line with `${{` in it, which GitHub evaluates even in a comment |
 
-Anything else runs the Macs: a file added, deleted or moved, a mode
-change, a binary, any other file type (a plist, a unit, an `.env.example`),
-a file the reader cannot follow to its end, a manual run, or `changes`
-failing, whose empty answer is not "false". A pull request is compared with
+Anything else runs the Macs: a file a Mac reads that was added, deleted or
+moved, a mode change, a binary, any other file type (a plist, an
+`.env.example`), a file the reader cannot follow to its end, a table that
+cannot be read, a manual run, or `changes` failing, whose empty answer is
+not "false". A pull request is compared with
 its merge base; a push with the last commit on `main` this workflow passed
 on, as `ios.yml`'s `changes` is, so a code change whose run was dropped as
 pending is not lost behind a comment-only push after it. To run the Macs for
 a change `changes` skipped, run the workflow by hand.
 
 `test/mac-host-changes.test.js` runs the step as written against a
-throwaway repository holding the real workflow, installer and reader, and
-evaluates every job's `if:`. The reader is not in the workflow's paths: it
-runs on Linux, a Mac proves nothing about it, and that test runs in `ci.yml`.
+throwaway repository holding the real workflow, installer, table and both
+readers, #2190's seven files among its cases, and evaluates every job's
+`if:`. Neither reader nor the table is in the workflow's paths: they run on
+Linux, a Mac proves nothing about them, and that test runs in `ci.yml`.
+
+Nothing waits on a skipped Mac job. A job skipped by its `if:` reports
+*skipped*, which a required check counts as passed; and the Mac jobs are not
+required in any case, nor could they be, since this workflow filters at its
+trigger and reports nothing at all for a change outside its paths ([the
+merge gate](#the-merge-gate) says why that rules a check out). As of 19
+December 2026 `main` has no ruleset and no branch protection, so the two
+checks that section names are not required yet either.
 
 ## macOS runners are the scarce kind
 
@@ -208,10 +271,11 @@ Every macOS job in this repository draws on the same few runners: GitHub runs
 at most five macOS jobs at once for an account on Free, Pro or Team (fifty on
 Enterprise), standard and larger runners together
 ([limits](https://docs.github.com/en/actions/reference/limits)), and the
-pool behind them is GitHub's to size. Five workflows ask for one:
-`mac-host.yml` (two jobs, `macos-26`), `ios.yml` (`build`, `testflight` and
-the release jobs, `xcode-27`), `codeql.yml`'s Swift analysis (`macos-26`) and
-`ephemeral-mac.yml` (by hand).
+pool behind them is GitHub's to size. Four workflows ask for one:
+`mac-host.yml` (two jobs, `xcode-27`; three on `macos-26` until December
+2026), `ios.yml` (`build`, `testflight` and the release jobs, `xcode-27`),
+`codeql.yml`'s Swift analysis (`macos-26`, which it has to stay on: the
+comment on that job says why) and `ephemeral-mac.yml` (`macos-26`, by hand).
 
 A job that waits for one shows no runner and no steps. Two things end that
 wait, and the job's annotations say which:
@@ -219,7 +283,7 @@ wait, and the job's annotations say which:
 | annotation | whose | what to do |
 |---|---|---|
 | *Canceling since a higher priority waiting request for … exists* | ours: the workflow's `concurrency` group dropped a pull request's run for the newer push to the same branch | nothing; the newer run is the one that answers |
-| *The job was not acquired by Runner of type hosted even after multiple attempts*, beside the notice *Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times* | GitHub's: it ran out of Macs and gave up, 15 to 41 minutes in. `timeout-minutes` is not it; that counts from when a runner takes the job | re-run the failed jobs. On `main`, `ios.yml`'s, `mac-host.yml`'s and `codeql.yml`'s `changes` compare with the last commit that *passed*, so the next push runs what this one did not |
+| *The job was not acquired by Runner of type hosted even after multiple attempts*, beside the notice *Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times* | GitHub's: it ran out of Macs and gave up, 15 to 41 minutes in. `timeout-minutes` is not it; that counts from when a runner takes the job | `macos-rerun.yml` re-runs the failed jobs, twice at most, below; past that, re-run them by hand. On `main`, `ios.yml`'s, `mac-host.yml`'s and `codeql.yml`'s `changes` compare with the last commit that *passed*, so the next push runs what this one did not |
 
 On 2026-12-14 both happened at scale. Of 248 macOS jobs asked for, 44 were
 not acquired, every one between 13:00 and 22:00 UTC, on `main` as often as
@@ -234,6 +298,128 @@ analyse it regardless, and a Swift change is still analysed on `main` before
 the run that contains it can pass; `codeql.yml`'s comment on `changes` says
 why that leaves the alert baseline whole. `test/codeql-changes.test.js` runs
 that step as written against a throwaway repository.
+
+### The week of 13 to 19 December 2026
+
+A week of `mac-host.yml`'s and `ios.yml`'s jobs, each read from the API with
+its annotations, says the same and says where it hurts. 452 Mac jobs either
+ran or were given up on by GitHub:
+
+| image | ran | given up on | |
+|---|---|---|---|
+| `macos-26` | 262 | 49 | 16% |
+| `xcode-27` | 131 | 10 | 7% |
+
+All but one of the 59 fell on 14 and 15 December between 10:00 and 22:00
+UTC, 49 of them from 15:00 on, and GitHub's status page lists no incident
+for either day. In those hours on those two days:
+
+| image | ran | given up on | |
+|---|---|---|---|
+| `macos-26` | 89 | 46 | 34% |
+| `xcode-27` | 32 | 8 | 20% |
+
+So `xcode-27` was dropped less often and was not spared, on a small sample.
+What a run asks for at once mattered more. In those same hours a run of
+`macOS host`, which asked for up to three Macs at a time, lost at least one
+job in 32 of 60 attempts (53%); a run of `iOS`, which asks for one at a
+time, in 8 of 34 (24%). The Macs were not waiting behind our own jobs: while
+#2190's three waited, this repository was running one to three of the five
+Mac jobs the account may run, and for the last eight minutes none. (What the
+organization's other repositories were running cannot be seen from here.)
+
+What changed because of it, all in `mac-host.yml` and the two scripts beside
+it:
+
+- **A change no Mac would run asks for none**
+  ([above](#a-change-no-mac-would-run-asks-for-no-mac)). #2190 would have
+  asked for no Mac at all.
+- **Two Macs, not three.** Node's package had a Mac to itself for a median
+  of 29 seconds of work. It is now the first part of `phone-path`, on a Mac
+  nothing has touched, which is what it needs; what it leaves is the
+  `/usr/local` of root's that the rest of that job needs
+  ([above](#the-macos-hosts-phone-path)).
+- **Not one.** `install` (a median of 87 seconds) and `phone-path` (438)
+  stay on a Mac each, because each is a claim about a Mac that has never had
+  Fleetwright on it. Both install the same two LaunchDaemons on the same
+  port, and `uninstall.sh` leaves tmux, node, Claude Code and the daemons'
+  log files behind: the second to run would find tmux already installed and
+  never take the installer's Homebrew branch, and would find the log files
+  launchd needs already made and owned, which is the very thing that kept
+  both daemons from starting on the first macOS runner. A failure in the
+  first would leave the second either unrun or on a half installed box.
+- **`xcode-27` for both.** The same macOS with a newer Xcode, which these
+  jobs do not use; the `install` job prints what the Mac is (the operating
+  system, its two bashes, Homebrew, the owner of `/usr/local`, cores and
+  memory) so the next comparison of two images has something to compare.
+- **A second automatic re-run**, below.
+
+What still needs a person: a run that is dropped three times; a job that got
+its Mac and failed on it, whatever happened to its siblings; and the capacity
+itself, which is GitHub's, and which only a larger runner or a Mac of our
+own would change. Both cost money, and neither is asked for here.
+
+### Two automatic re-runs, and no third
+
+`macos-rerun.yml` runs when an attempt of a run of `macOS host`, `iOS` or
+`CodeQL` completes, and calls `rerun-failed-jobs` on it, once for that
+attempt, when all of these hold (`scripts/macos-rerun.mjs` is the decision,
+and its header the reasons):
+
+- it is the run's **first or second attempt**. A third attempt that also
+  found no Mac is left for a person, so this never loops: the count is the
+  run's own count of its attempts, and a re-run somebody asked for by hand
+  counts against it like any other. It was the first attempt alone until
+  the week above, in which a re-run straight after a drop got its Macs 15
+  times and was dropped again 6 times; four of those were then re-run a
+  third time by hand, and two of the four got every Mac they asked for
+  (both were `iOS`, asking for one), a third got one of its three. A second
+  re-run costs a wait and nothing else: a dropped job never started, and
+  one that is not dropped is the job that had to run anyway;
+- at least one job ended **`cancelled` without ever getting a runner**: no
+  runner id, no runner name, no step started. That is the job the table's
+  second row describes;
+- **every other job that did not pass is one of those too**. The endpoint
+  re-runs every failed job in the run, so a job that started and failed,
+  timed out, or was cancelled while running would go with them, and whether
+  that one deserves another go is a person's call;
+- the run is **still the latest for its head**: its commit is still the tip
+  of its branch, or of the open pull request that branch heads, and no newer
+  run of the same workflow exists on the branch.
+
+The last is there because of a trap this section's table already contains.
+Every macOS workflow puts a pull request's runs in one `concurrency` group
+with `cancel-in-progress`, so a re-run of an older commit's run joins the
+group and cancels the newer commit's run, which is the one that answers. On
+2026-12-14 a hand re-run did exactly that to #2046. A job dropped for the
+newer push (the table's first row) also has no runner and no steps, so the
+commit and the run list are what tell it apart from one GitHub gave up on,
+and both are asked: a push moves the tip before its run exists, and a second
+run of one commit adds a run without moving the tip. A read GitHub does not
+answer is no re-run, and the job goes red so it is looked at.
+
+Each of the last three is asked again for the second re-run, of the second
+attempt's own jobs and of the head as it is by then, which may be half an
+hour after the first: a job that got its Mac in the re-run and failed on it
+ends the re-running, and so does a push that arrived while it waited.
+
+Every completed attempt gets one line in that job's log saying why it was or
+was not re-run. `ephemeral-mac.yml` is left out: it is a host somebody asked for
+by hand, and a re-run half an hour later would start a paid Mac nobody is
+waiting for. `test/macos-rerun.test.js` runs the decision against a stand-in
+GitHub API, #2046's case among them, and fails when a workflow with a macOS
+job is not in the list.
+
+### Renovate rebases only on a conflict
+
+`renovate.json` has `"rebaseWhen": "conflicted"`. It was
+`behind-base-branch`, so every merge to `main` rebased every open update
+pull request and ran its CI again: with ten update PRs open, one merge
+rebuilt all ten, and every one of them that touches the host or the iOS app
+asked the same five Macs for its macOS jobs again. A pull request that is only behind `main` is
+still tested against it, as `main` was when its run started; the cost is
+that its green can be a few merges old when it lands, and `main`'s own run
+after the merge is what catches two changes that only break together.
 
 ## The Worker's deploy filter
 
@@ -1401,6 +1587,165 @@ attached to; `--no-build-cache`, because a restored cache entry makes
 nothing. Both mistakes produce a **green run with an empty database**, which is
 worse than a red one.
 
+## Trivy, beside Renovate
+
+> We should use trivy side by side with renovate
+
+Renovate moves a version forward and says nothing about the ones it has not
+moved. `trivy.yml` says which of what is here **now** has a published
+vulnerability, which Containerfile is written a way Trivy's checks object to,
+and whether anybody committed a secret. The two do not talk to each other.
+Where they meet is one line in `renovate.json`, `osvVulnerabilityAlerts`:
+Renovate reads OSV and opens a fix for a *direct* npm or Maven dependency
+that has an advisory, with no soak (`vulnerabilityAlerts`). What that leaves
+is what Renovate cannot see and Trivy can: a dependency of a dependency, a
+package in an image, a Containerfile, a secret.
+
+### What is scanned, and what is not
+
+| | what Trivy reads | on |
+|---|---|---|
+| `repository` | `package-lock.json`, `worker/package-lock.json`, `push-relay/package-lock.json`, development dependencies included; `sandbox/Containerfile`, `sandbox/egress/Containerfile`, `sandbox/machine/Containerfile` and `worker/Containerfile`, by the Dockerfile checks compiled into the pinned binary; every tracked file, for a secret | every PR, merge-queue run, push to `main`, and daily |
+| `image (session)` | the session image with a browser and both engines, which holds every package the other three variants do: Debian's packages, npm's, the Go binaries | a PR that changes `sandbox/` (built from its tree); daily, the image **as published** on GHCR |
+| `image (egress)`, `(coordinator)`, `(machine)` | the same, for the egress proxy, the coordinator's container and the machine image | a PR whose files go into one; daily, built from `main` |
+
+Left out, because Trivy has nothing to read:
+
+- **The Android app's Gradle dependencies.** Trivy reads `gradle.lockfile` and
+  there is none. Turning on Gradle's dependency locking and committing the
+  lockfile would bring them in (Renovate can keep such a file current); that is
+  a change to the app's build, so it is its own pull request. Until then
+  `osvVulnerabilityAlerts` covers the direct ones.
+- **The iOS app's Swift packages.** Trivy reads `Package.resolved`, which
+  Xcode writes beside the project XcodeGen generates, and neither is
+  committed. Three packages, pinned exactly in `apps/ios/project.yml`;
+  nothing here or in Renovate checks them against an advisory.
+- **The edge router's disk image**, which is FreeBSD (OPNsense), and the
+  cloud images a VM is made from: not ours, pinned by digest, patched by
+  their vendors.
+- **The workflows.** Trivy has no checks for GitHub Actions; CodeQL's
+  `actions` analysis reads them (`codeql.yml`). Trivy's secret scan does.
+- `xo-plugin/`, which has a `package.json` with no dependencies.
+
+### What fails a pull request
+
+A finding that is **critical or high, has a fix, and was not there before the
+pull request.** Everything else is reported and blocks nothing.
+
+Trivy cannot say "introduced by this pull request". So the `repository` job
+scans twice against one copy of the database, the commit the pull request is
+merged onto and then the merge, and subtracts. A finding is the same finding
+when the file, the rule and the package at its version are the same (for a
+misconfiguration its sentence, for a secret the matched line), never a line
+number. Each scan takes about a second.
+
+- A package the pull request moves to another version that is still
+  vulnerable counts as new: the pull request is touching it, and the fix is
+  one version further.
+- A misconfiguration or a committed secret is always "has a fix": it is in a
+  file the pull request is editing.
+- **No image fails anything.** What is in an image is what Debian served on
+  the day it was built, not what the pull request wrote; and a bump of
+  Claude Code that brings a vulnerable package inside it is not something a
+  version of ours can fix.
+- **The daily run fails for no finding.** Its findings are under *Security →
+  Code scanning*, tool *Trivy*, and in the run's summary.
+
+That makes "new since the base" the baseline, and it is why turning this on
+blocked nobody on its first day: the eight critical and high findings `main`
+had were all there before every pull request. **The price is that a finding
+already on `main` never fails anything.** It is an open alert, and a person
+or Renovate closes it.
+
+GitHub puts a check of its own on a pull request, *Code scanning results /
+Trivy*, which goes red for a new alert at or above the level set under
+*Settings → Code security → Code scanning → Protection rules*. It is a
+second opinion with its own threshold (it does not ask whether there is a
+fix) and it is not the gate. The gate is **`Trivy passed`**, which is
+`if: always()` over the jobs above like the two in
+[The merge gate](#the-merge-gate), and can be required the same way. It is
+not required by anything in the repository; that is a ruleset, and yours to
+turn on.
+
+A job here can also be red for something that is not a finding, and then it
+says which: an image that did not build (`image`), a database neither
+registry would serve, a scan that could not be uploaded (`report`). Those are
+"cannot tell", and are not reported as "nothing found".
+
+### Accepting a finding
+
+In [`.trivyignore.yaml`](../.trivyignore.yaml), in the pull request that needs
+it, where a reviewer sees it:
+
+```yaml
+vulnerabilities:
+  - id: CVE-2026-00000
+    purls:
+      - pkg:npm/example@1.2.3
+    expired_at: 2027-03-01
+    statement: Only reached from the test suite; the fix is a major we take in March.
+```
+
+Every entry needs a reason (`statement`), the day it lapses (`expired_at`),
+and the files (`paths`) or, for a vulnerability, the packages (`purls`) it is
+accepted for. `test/trivy.test.js` fails an entry without all three, so there
+is no way to accept an id everywhere and for good. Trivy stops honouring an
+entry on its date and reports the finding again. The same file is read for
+the images.
+
+An alert can also be dismissed under *Security → Code scanning*, which stops
+it being shown and changes nothing a pull request is failed for.
+
+### How Trivy gets here, and how its pin moves
+
+In March 2026 the tags of `aquasecurity/trivy-action` and
+`aquasecurity/setup-trivy` were moved to commits that stole the secrets of
+every workflow that ran them, and a malicious Trivy v0.69.4 was published as
+a release, with packages and images, for about three hours
+([GHSA-69fq-xp46-6x23](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23),
+CVE-2026-33634). So:
+
+- **No action of Aqua's.** `node scripts/trivy.mjs install` downloads one
+  archive from the release named by `TRIVY_VERSION` and refuses it unless its
+  SHA-256 is `TRIVY_SHA256`, before anything is unpacked.
+- **Renovate moves the version** (`github-releases`, never automerged) once
+  the release is three days old, which a release pulled within hours never
+  is. `renovate-pin.yml` then runs `scripts/pin-trivy.mjs`, which writes the
+  digest from the release's own checksum file after checking three dates
+  again (the release's, the archive's and the checksum file's) and that
+  GitHub's own digest of the archive agrees. Until that commit is on the
+  pull request, `test/trivy.test.js` and `trivy.yml`'s first step are red.
+- **Every action in `trivy.yml` is GitHub's own, named by commit**, with the
+  version in a comment that Renovate moves with it.
+- **No job that runs Trivy can write anything or is given a token**; the
+  upload is a job of its own that never has the binary. The workflow reads no
+  secret, so a fork's pull request runs it unchanged, less the upload.
+- **The database** is pulled from `mirror.gcr.io/aquasec/trivy-db`, then
+  `ghcr.io/aquasecurity/trivy-db`, named in `scripts/trivy.mjs` and not left
+  to Trivy's default. It is two gigabytes, rebuilt upstream every six hours,
+  and cannot usefully be pinned: it is data the scanner reads, not code it
+  runs. The daily run saves it to the Actions cache and deletes the copy
+  before; other runs restore it, and Trivy fetches a new one itself once the
+  copy is past the day it says it is good for. The misconfiguration checks
+  are code, so those are the
+  ones inside the pinned binary and none is downloaded (Trivy logs that as an
+  error on every run; it is the intent).
+
+To scan locally: `node scripts/trivy.mjs install /tmp/trivy`, then
+`TRIVY=/tmp/trivy/trivy node scripts/trivy.mjs repository /tmp/out` (Linux,
+x86-64).
+
+### Nothing to turn on, and two things that are yours
+
+Code scanning is already on for `codeql.yml`, and this needs no secret.
+
+- **Requiring `Trivy passed`** is a ruleset (*Settings → Rules*), as for the
+  two checks in [The merge gate](#the-merge-gate).
+- **Dependabot alerts** (*Settings → Advanced Security*) are what Renovate's
+  `vulnerabilityAlerts` reads for dependencies of dependencies. Whether they
+  are on cannot be seen from inside the repository. `osvVulnerabilityAlerts`
+  does not need them.
+
 ## apt — a signed repository on a Worker
 
 `apt-repo.yml` publishes the stable releases whose rollout is complete to
@@ -1495,6 +1840,8 @@ The floor is `contents: read`. The jobs that raise their own:
 | `image-size.yml` — `changes`, `comment` | `pull-requests: write` | writes and edits the one size comment on the pull request; a fork's pull request gets a token that cannot, and the table is then only in the job's summary |
 | `ios.yml`, `mac-host.yml`, `codeql.yml` — `changes` | `actions: read` | lists the workflow's own runs on `main`, to compare a push with the last commit it passed on |
 | `renovate-pin.yml` | `contents: read`, `pull-requests: read` | lists Renovate's open pull requests; the push uses `RENOVATE_PIN_TOKEN`, not the workflow token (below) |
+| `trivy.yml` — `report` | `security-events: write` | uploads the scans to code scanning. The jobs that run Trivy hold `contents: read` and no token; this one holds the permission and no Trivy (`test/trivy.test.js`) |
+| `trivy.yml` — `prune` | `actions: write` | deletes every saved copy of Trivy's database from the Actions cache but the newest, daily |
 
 ## Renovate pins itself
 
@@ -1502,12 +1849,13 @@ Renovate moves a name and cannot write what follows from it: a cloud image's
 address, digest and sizes, the edge router image's pin from its release's
 manifest, the guest agent's file, the Xen Orchestra installer's `base` and
 file digests, the SHA-256 of Homebrew's installer script, the Gradle
-wrapper's `distributionSha256Sum`
+wrapper's `distributionSha256Sum`, the SHA-256 of the Trivy release CI
+downloads
 ([dependencies.md](dependencies.md), *Everything else that is downloaded*).
 The last is a built-in manager's: Renovate writes that checksum only where
 its host allows `gradleWrapper` in `allowedUnsafeExecutions`, an option
 `renovate.json` cannot set, and the hosted app does not.
-`renovate-pin.yml` runs the six `scripts/pin-*.mjs` on
+`renovate-pin.yml` runs every `scripts/pin-*.mjs` on
 Renovate's branch when its pull request opens or moves, and once a day over
 every open one, and pushes what they write as `github-actions[bot]`.
 `renovate.json` names that address in `gitIgnoredAuthors`, so Renovate still
