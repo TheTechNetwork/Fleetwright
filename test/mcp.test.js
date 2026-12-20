@@ -1205,7 +1205,10 @@ test('fleet_send says what its three answers mean, and no tool still says a sess
   ]) assert.match(send.description, said);
   assert.deepEqual(send.inputSchema.required, ['name', 'text']);
   // The words: bounded, and told what Claude Code would read as a command.
+  // The bound is 8,000 BYTES, as every layer counts it; maxLength counts
+  // characters, so it is an upper bound and the description says the rest.
   assert.equal(send.inputSchema.properties.text.maxLength, 8000);
+  assert.match(send.inputSchema.properties.text.description, /at most 8,000 bytes counted as UTF-8, which is fewer than 8,000 characters when any is outside ASCII/);
   assert.match(send.inputSchema.properties.text.description, /not starting with \/ or !/);
   // Asked for as "an optional interrupt: true".
   assert.equal(send.inputSchema.properties.interrupt.type, 'boolean');
