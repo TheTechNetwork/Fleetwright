@@ -1,0 +1,212 @@
+[
+  {
+    "path": "install/bootstrap.sh",
+    "mac": true,
+    "why": "The phone's install line is this file: `curl …/install | sudo sh` runs it on the Mac, and mac-host.yml's phone-path pipes it to sh there."
+  },
+  {
+    "path": "install/deb/config",
+    "mac": false,
+    "why": "The Debian package's debconf questions. tools/build-host-deb.mjs puts install/deb/ into the .deb and dpkg runs it; no Mac installs a .deb, and install.sh, bootstrap.sh and uninstall.sh name nothing under install/deb/."
+  },
+  {
+    "path": "install/deb/control.in",
+    "mac": false,
+    "why": "The Debian package's control file, filled by tools/build-host-deb.mjs. Read on the Linux runner that builds the .deb and by dpkg."
+  },
+  {
+    "path": "install/deb/node.env",
+    "mac": false,
+    "why": "The Node version the .deb carries, read by tools/build-host-deb.mjs. A Mac's Node version is NODE_VERSION in install.sh, which is a line of install.sh; nothing on a Mac reads this file."
+  },
+  {
+    "path": "install/deb/postinst",
+    "mac": false,
+    "why": "The Debian package's maintainer script, run by dpkg."
+  },
+  {
+    "path": "install/deb/postrm",
+    "mac": false,
+    "why": "The Debian package's maintainer script, run by dpkg."
+  },
+  {
+    "path": "install/deb/prerm",
+    "mac": false,
+    "why": "The Debian package's maintainer script, run by dpkg."
+  },
+  {
+    "path": "install/deb/templates",
+    "mac": false,
+    "why": "The Debian package's debconf templates, read by dpkg."
+  },
+  {
+    "path": "install/fleetwright-apt-channel",
+    "mac": false,
+    "why": "Moves the suite on a root-owned apt sources line. install.sh copies it in install_upgrade_units, whose first line returns on a Mac (`[ \"$PLATFORM\" = macos ] && return 0`)."
+  },
+  {
+    "path": "install/fleetwright-apt-channel@.service",
+    "mac": false,
+    "why": "A systemd unit, laid by install_root_unit from install_upgrade_units, which returns at once on a Mac."
+  },
+  {
+    "path": "install/fleetwright-apt-update.service",
+    "mac": false,
+    "why": "A systemd unit, laid by install_root_unit from install_upgrade_units, which returns at once on a Mac."
+  },
+  {
+    "path": "install/fleetwright-confirm",
+    "mac": true,
+    "why": "The watchdog that puts a bad update back. On a Mac install.sh copies it to /Library/Fleetwright and a LaunchDaemon runs it every minute; phone-path watches it revert a release."
+  },
+  {
+    "path": "install/fleetwright-confirm.plist",
+    "mac": true,
+    "why": "The watchdog's LaunchDaemon: install_unit takes `$1.plist` on a Mac."
+  },
+  {
+    "path": "install/fleetwright-confirm.service",
+    "mac": false,
+    "why": "The watchdog's systemd unit. install_unit takes `$1.plist` on a Mac and `$1.service` everywhere else; on a Mac the .service is at most asked whether it exists, beside the .plist, before the template is chosen."
+  },
+  {
+    "path": "install/fleetwright-confirm.timer",
+    "mac": false,
+    "why": "A systemd timer, copied only where `\"$PLATFORM\" != macos`; a Mac's clock is StartInterval in the .plist."
+  },
+  {
+    "path": "install/fleetwright-migrate",
+    "mac": true,
+    "why": "Root's half of every update. On a Mac install.sh copies it to /usr/local/sbin, the hub runs it through sudo and compares it with the release's copy (src/core/migrate.js), and it has a launchd branch of its own."
+  },
+  {
+    "path": "install/fleetwright-net",
+    "mac": true,
+    "why": "Run on a Linux machine a pool makes, but READ by the sidecar that makes the machine (src/fleet/host/xo-pools.js, NET_SCRIPT), and a Mac's sidecar is the same code. No mac-host job reaches it; that a Mac never opens it has not been shown, so it runs them."
+  },
+  {
+    "path": "install/fleetwright-package-upgrade.service",
+    "mac": false,
+    "why": "A systemd unit, laid by install_root_unit from install_upgrade_units, which returns at once on a Mac."
+  },
+  {
+    "path": "install/fleetwright-pve-edge-a.xml",
+    "mac": false,
+    "why": "A Proxmox edge router's configuration. fleetwright-pve-setup downloads it on a Proxmox node by a pinned digest; nothing that runs on a Mac names it."
+  },
+  {
+    "path": "install/fleetwright-pve-edge-b.xml",
+    "mac": false,
+    "why": "A Proxmox edge router's configuration. fleetwright-pve-setup downloads it on a Proxmox node by a pinned digest; nothing that runs on a Mac names it."
+  },
+  {
+    "path": "install/fleetwright-pve-edge-block-a.xml",
+    "mac": false,
+    "why": "A Proxmox edge router's configuration. fleetwright-pve-setup downloads it on a Proxmox node by a pinned digest; nothing that runs on a Mac names it."
+  },
+  {
+    "path": "install/fleetwright-pve-edge-block-b.xml",
+    "mac": false,
+    "why": "A Proxmox edge router's configuration. fleetwright-pve-setup downloads it on a Proxmox node by a pinned digest; nothing that runs on a Mac names it."
+  },
+  {
+    "path": "install/fleetwright-pve-edge-block.xml",
+    "mac": false,
+    "why": "A Proxmox edge router's configuration. fleetwright-pve-setup downloads it on a Proxmox node by a pinned digest; nothing that runs on a Mac names it."
+  },
+  {
+    "path": "install/fleetwright-pve-edge.xml",
+    "mac": false,
+    "why": "A Proxmox edge router's configuration. fleetwright-pve-setup downloads it on a Proxmox node by a pinned digest; nothing that runs on a Mac names it."
+  },
+  {
+    "path": "install/fleetwright-pve-setup",
+    "mac": false,
+    "why": "Run by hand, as root, on a Proxmox node, which is Debian: fetched from raw.githubusercontent.com (src/fleet/host/pve-setup.js, SCRIPT_URL), never by the installer. Proxmox does not run on a Mac."
+  },
+  {
+    "path": "install/fleetwright-reclaim",
+    "mac": false,
+    "why": "Removes releases prune could not. install.sh copies it only where `\"$PACKAGED\" = 1` and `\"$PLATFORM\" != macos`."
+  },
+  {
+    "path": "install/fleetwright-sidecar-launch.mjs",
+    "mac": false,
+    "why": "The entry of the sidecar's root-owned store. Only refresh_sidecar_store names it, and that returns before anything unless `\"$PLATFORM\" = linux`; a Mac's sidecar plist runs the release's own entry (sidecar_entry, with SIDECAR_STORE=0)."
+  },
+  {
+    "path": "install/fleetwright-sidecar.env.example",
+    "mac": true,
+    "why": "The template install.sh writes the sidecar's environment file from, on every platform."
+  },
+  {
+    "path": "install/fleetwright-sidecar.plist",
+    "mac": true,
+    "why": "The sidecar's LaunchDaemon: install_unit takes `$1.plist` on a Mac."
+  },
+  {
+    "path": "install/fleetwright-sidecar.service",
+    "mac": false,
+    "why": "The sidecar's systemd unit. install_unit takes `$1.plist` on a Mac and `$1.service` everywhere else; on a Mac the .service is at most asked whether it exists, beside the .plist, before the template is chosen."
+  },
+  {
+    "path": "install/fleetwright-upgrade-held",
+    "mac": false,
+    "why": "Applies held-back apt packages. install.sh copies it in install_upgrade_units, which returns at once on a Mac."
+  },
+  {
+    "path": "install/fleetwright-upgrade-held.service",
+    "mac": false,
+    "why": "A systemd unit, laid by install_root_unit from install_upgrade_units, which returns at once on a Mac."
+  },
+  {
+    "path": "install/fleetwright-upgrade.service",
+    "mac": false,
+    "why": "A systemd unit, laid by install_root_unit from install_upgrade_units, which returns at once on a Mac."
+  },
+  {
+    "path": "install/fleetwright-vm-join",
+    "mac": false,
+    "why": "What a Linux machine cloned from a Fleetwright image runs at first boot, from cloud-init. install.sh copies it only where `\"$PACKAGED\" = 1` and `\"$PLATFORM\" != macos`, and nothing else a Mac runs names it. It was the one file of #2190 in mac-host.yml's paths, and that pull request waited on three Macs."
+  },
+  {
+    "path": "install/fleetwright.env.example",
+    "mac": true,
+    "why": "The template install.sh writes /etc/fleetwright.env from, on every platform."
+  },
+  {
+    "path": "install/fleetwright.plist",
+    "mac": true,
+    "why": "The hub's LaunchDaemon: install_unit takes `$1.plist` on a Mac."
+  },
+  {
+    "path": "install/fleetwright.service",
+    "mac": false,
+    "why": "The hub's systemd unit. install_unit takes `$1.plist` on a Mac and `$1.service` everywhere else; on a Mac the .service is at most asked whether it exists, beside the .plist, before the template is chosen."
+  },
+  {
+    "path": "install/install.sh",
+    "mac": true,
+    "why": "The installer. Every mac-host job runs it or reads it."
+  },
+  {
+    "path": "install/prereq.sh",
+    "mac": true,
+    "why": "Installs a Node on Linux and is run only there, but install.sh reads the whole file into a variable as it starts on every platform, a Mac's included, and its own first check is the sentence a Mac is given when somebody pipes /prereq to sh on one."
+  },
+  {
+    "path": "install/profiles/",
+    "mac": true,
+    "why": "The example profiles. install.sh copies every install/profiles/*.md into the box's profile directory on every platform, so a file added here is a Mac's without being named."
+  },
+  {
+    "path": "install/pve-edge/",
+    "mac": false,
+    "why": "The Proxmox edge router's lab configurations and their SHA256SUMS, written by scripts/build-pve-edge.mjs and downloaded by fleetwright-pve-setup on a Proxmox node, one per layout. They are generated, by the dozen, so the directory is the row; nothing that runs on a Mac names it."
+  },
+  {
+    "path": "install/uninstall.sh",
+    "mac": true,
+    "why": "The uninstaller, with a branch for a Mac at its top. mac-host.yml's install job runs it there."
+  }
+]

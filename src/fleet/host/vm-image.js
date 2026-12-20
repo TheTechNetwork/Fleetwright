@@ -118,10 +118,10 @@ export const UBUNTU_2604_IMAGE = Object.freeze({
   label: 'Ubuntu',
   algorithm: /** @type {'sha256'} */ ('sha256'),
   // renovate: datasource=custom.ubuntu-cloud depName=resolute
-  build: 'release-20261129',
-  url: 'https://cloud-images.ubuntu.com/releases/resolute/release-20261129/ubuntu-26.04-server-cloudimg-amd64.img',
-  sha256: '28e6cfe70a195c262710462f8047639f7948b48adcb4a3f1417fe1a53850ab6d',
-  compressedSize: 845607424,
+  build: 'release-20261212',
+  url: 'https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64.img',
+  sha256: '3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0',
+  compressedSize: 846237696,
   rawSize: 3758096384,
 });
 

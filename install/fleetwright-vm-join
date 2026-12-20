@@ -15,7 +15,12 @@
 #   1. Wipes the cloud-init drive. It holds the ticket, which every box
 #      holding the pool's token may read through Xen Orchestra until the
 #      drive is destroyed, by default five minutes after boot (5.211.0); this does not
-#      wait, and the sidecar spends the ticket only after this step.
+#      wait, and the sidecar spends the ticket only after this step. It says
+#      wiped only when the write took: a drive it cannot write, which Proxmox
+#      VE's always is, is said as not wiped, with whether the join was found
+#      on it (wipe_drive, below). What cloud-init itself keeps of the
+#      user-data, on the machine's own disk, is not touched
+#      (docs/hypervisors.md, "How a clone joins").
 #   2. Moves the file beside the sidecar's key, readable by the sidecar only,
 #      and names it in the sidecar's environment. The sidecar enrols itself
 #      with the ticket on its first start, asks for its owner's Claude login
@@ -84,13 +89,66 @@ case "$MINUTES" in '' | *[!0-9]*) MINUTES=60 ;; esac
 case "$COORDINATOR" in https://*) ;; *) say "the join file names no https coordinator"; exit 1 ;; esac
 
 # --- 1. the drive ------------------------------------------------------------
+# WIPED IS SAID ONLY OF A WRITE THAT TOOK. This wrote zeros over the drive,
+# threw away whether that worked, and said "wiped the cloud-init drive" either
+# way. On Xen Orchestra the drive is a disk and the write takes. On Proxmox VE
+# it is a CD-ROM (`--ide2 <storage>:cloudinit`, install/fleetwright-pve-setup)
+# and it never does, so every machine made on a cluster said on its console,
+# which the box that made it keeps for its owner to read, that it had wiped a
+# drive nothing can write (CLAUDE.md, C-5).
+#
+# A drive that was not wiped is said as that, with why, and with what was
+# FOUND on it, never what is supposed to be there: the join file's own text
+# is looked for in the drive's first 64 MiB (a cloud-init drive is a few).
+# That differs by who made the machine, and this script is not told who did:
+#
+#   Xen Orchestra   every join is in the drive's cloud-config (xo-pools.js,
+#                   xo-holder.js), so one that could not be wiped still holds
+#                   it, until Xen Orchestra destroys the drive after boot
+#   Proxmox VE      a session's machine and a lasting one are handed their
+#                   join in the SMBIOS serial (pve-pools.js, smbiosWith), and
+#                   the drive holds the snippet every clone boots with and
+#                   nothing of anybody's. A cluster's own machine is handed
+#                   its pin in a snippet of its own, which is on the drive
+#                   until the setup takes it off
+#
+# NOT THE END OF THE JOIN. A ticket, a join token and a pin are each single
+# use and short lived, and one spent a second time is refused, said, and
+# undone (docs/security.md, SEC-CRED-5), which is what was ever relied on:
+# the wipe is the second lock. A machine that stopped here would be one
+# nobody is at, on a hypervisor where the write can never work.
+#
+# Whether the join file's text is on a drive: 0 it is, 1 it was looked for
+# and not found, anything else the drive could not be read.
+join_on() {
+  timeout 30 python3 -I -c 'import sys
+try:
+    want = open(sys.argv[1], "rb").read().strip()
+    have = open(sys.argv[2], "rb").read(64 << 20)
+except Exception:
+    sys.exit(2)
+sys.exit(0 if want and want in have else 1)' "$JOIN" "$1" 2>/dev/null
+}
+
+# $1 is what the join file holds, as the machine's owner knows it.
 wipe_drive() {
-  local drive
+  local drive why found=0
   drive="$(blkid -L cidata 2>/dev/null || blkid -L CIDATA 2>/dev/null || true)"
-  if [ -n "$drive" ] && [ -b "$drive" ]; then
-    dd if=/dev/zero of="$drive" bs=1M count=8 conv=fsync status=none 2>/dev/null || true
+  { [ -n "$drive" ] && [ -b "$drive" ]; } || return 0
+  if [ "$(blockdev --getro "$drive" 2>/dev/null || true)" = 1 ]; then
+    why="the cloud-init drive $drive is read-only, so it was not wiped"
+  elif dd if=/dev/zero of="$drive" bs=1M count=8 conv=fsync status=none 2>/dev/null; then
     say "wiped the cloud-init drive"
+    return 0
+  else
+    why="could not wipe the cloud-init drive $drive: the write failed"
   fi
+  join_on "$drive" || found=$?
+  case "$found" in
+    0) say "$why, with $1 still on it, where root here and whoever can read this machine's disks on the hypervisor can read it until the drive is taken off the machine" ;;
+    1) say "$why; a search of it did not find the join this machine was given" ;;
+    *) say "$why, and it could not be read to see whether it still holds $1" ;;
+  esac
 }
 
 # "on" or "off" for a grant its owner answered, and nothing for one they did
@@ -109,7 +167,7 @@ if [ -n "$TOKEN" ]; then
   NAME="$(field hostId)"
   [[ "$TOKEN" =~ ^fwj_[0-9a-f]{12}_[0-9a-f]{48}$ ]] || { say "the join file's token is not a join token"; exit 1; }
   [[ "$NAME" =~ ^[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?$ ]] || { say "the join file names no machine this can be"; exit 1; }
-  wipe_drive
+  wipe_drive "the join token"
   # WHAT IT MAY DO FROM CHAT, as its owner chose for the hypervisor's
   # machines: handed to the installer, which applies an answer it is given.
   GRANTS_FROM="$JOIN"
@@ -171,7 +229,12 @@ if [ -n "$TOKEN" ]; then
   exit 1
 fi
 
-wipe_drive
+HELD="the ticket"
+if [ -n "$HOLDER" ]; then
+  HELD="the pin"
+  [ -z "$(field secret)" ] || HELD="the pin and the secret"
+fi
+wipe_drive "$HELD"
 
 # --- 2. the file, for the sidecar ---------------------------------------------
 SIDECAR_USER="$(sed -n 's/^User=[[:space:]]*//p' "$UNIT" 2>/dev/null | head -1)"

@@ -292,7 +292,9 @@ CLI with an input box. So a message sent to one (`send`, protocol 34) does
 not go through the pane where the box can be asked instead.
 
 - **Collected, whole.** As it starts, the runner says hello on its session's
-  own socket (`GET /internal/message?hello=1`). From then it asks the box for
+  own socket (`GET /internal/message?hello=1`). Only a session whose pane
+  runs a runner may: a Claude Code session is refused all three asks
+  (403), because its messages are typed at its prompt. From then it asks the box for
   its next message every two seconds while it waits at its prompt, and runs
   what it is handed as one turn, every line of it, up to 8,000 bytes. Each
   ask is read to its end: one given up half way is one the box could answer
@@ -311,6 +313,13 @@ not go through the pane where the box can be asked instead.
   and the reply says nothing was interrupted.
 - **A slash is a word.** These engines have no commands to run from a
   message, so the `/` and `!` refusal is Claude Code's alone.
+- **Handed to the next engine, what waits is asked again.** A session
+  handed on keeps the messages waiting for it, and each is typed at the next
+  engine's prompt only if that engine reads it as the words sent: a `!`
+  sent while Codex worked is not typed into Claude Code, and lines sent
+  while Claude Code worked are not typed into a runner that reads one. Such
+  a message is dropped, and said to be in the session's events and to its
+  sender's phone.
 
 The box says for each running session whether an interrupt would stop it
 (`interruptible`): true for Claude Code, and for another engine only once
