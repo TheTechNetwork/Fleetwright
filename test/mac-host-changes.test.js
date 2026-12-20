@@ -103,6 +103,29 @@ test('every file in the paths today is read by the comment reader, or named as o
   }
 });
 
+// ── which Macs are asked for ─────────────────────────────────────────────────
+
+test('the Mac jobs are on different macOS, one job each, and each says and prints which', () => {
+  // WHAT WENT WRONG ONCE: both jobs were moved to `xcode-27`, which was dropped
+  // less often and was written up as the same macOS with a newer Xcode. It
+  // was macOS 27 where `macos-26` is macOS 26, so for one commit nothing in CI
+  // installed on macOS 26, and no check said so. An image's name is GitHub's
+  // and a job's `MACOS` is ours; the job holds the second to `sw_vers` on the
+  // runner, which is the only place that can, and this holds the jobs to
+  // each other.
+  /** @type {Array<[string, any]>} */
+  const macs = Object.entries(WORKFLOW.jobs).filter(([, j]) => /^(macos|xcode)-/.test(String(j['runs-on'])));
+  const on = macs.map(([name, j]) => `${name} on ${j['runs-on']}`).join(', ');
+  assert.equal(new Set(macs.map(([, j]) => j['runs-on'])).size, macs.length, `two Mac jobs share an image (${on}), so one macOS is proved twice and another not at all`);
+  for (const [name, j] of macs) {
+    assert.match(String(j.env?.MACOS ?? ''), /^\d+$/, `${name} does not say which macOS it is for (env MACOS)`);
+    // So a log always says which macOS its steps ran on.
+    assert.ok(j.steps.some((/** @type {any} */ s) => /^\s*sw_vers$/m.test(String(s.run ?? ''))), `${name} does not print sw_vers, so its log does not say which macOS it proved`);
+  }
+  const systems = macs.map(([, j]) => j.env.MACOS);
+  assert.equal(new Set(systems).size, systems.length, `two Mac jobs are for the same macOS (${systems.join(', ')}): ${on}`);
+});
+
 // ── the files no Mac reads ───────────────────────────────────────────────────
 
 test('every file under install/ has a row saying whether a Mac reads it, and every row has a file', () => {
