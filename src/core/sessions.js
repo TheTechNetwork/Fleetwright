@@ -989,8 +989,11 @@ export class SessionManager {
       // reported as dropped rather than typed into a conversation resumed
       // hours later. EXCEPT A SESSION HANDED TO ITS NEXT ENGINE, which is
       // the same session with another process in its pane: what waits is
-      // typed at the next engine's prompt, and whether that engine collects
-      // its own messages is for it to say again (messages.js, newPane).
+      // typed at the next engine's prompt, if that engine would read it as
+      // the words that were sent (a `!` is words to Codex and a shell
+      // command to Claude Code) and dropped, and said to be, if not; and
+      // whether that engine collects its own messages is for it to say
+      // again (messages.js, newPane and drain).
       if (handedOn) this.messages.newPane(name);
       else this.messages.drop(name, 'ended');
       this.lastSubmit.delete(name);
