@@ -1625,7 +1625,10 @@ export class CoordinatorCore {
     // notification that matters gets switched off with the rest. The ring
     // keeps all of them; only the phone is selective.
     const worth = event.event !== 'session.ready' || Boolean(event.profile) || event.tasked === true || ephemeral;
-    if (this.push && worth && NOTIFIABLE.has(event.event) && this.#mayPush(hostId, event)) await this.#notify(event, prompt, blocked);
+    // WHO SENT A MESSAGE THAT WAS NEVER TYPED is who is told (#notify), so
+    // the box's word for them goes along, held to an address's shape.
+    const sender = event.event === 'session.message-dropped' ? senderAddress(msg.by) : null;
+    if (this.push && worth && NOTIFIABLE.has(event.event) && this.#mayPush(hostId, event)) await this.#notify(event, prompt, blocked, sender);
   }
 
   /**
@@ -2447,8 +2450,10 @@ export class CoordinatorCore {
    *   what the session is asking, when it is asking something answerable
    * @param {Record<string, string>} [extra]  data the event does not carry:
    *   a host's reasonCode, or the site a session was refused (sealed only)
+   * @param {string|null} [sender]  for a message that was never typed, the
+   *   address its box says sent it (senderAddress)
    */
-  async #notify(event, prompt = null, extra = {}) {
+  async #notify(event, prompt = null, extra = {}, sender = null) {
     // WHOSE SESSION THIS IS, resolved from the registry rather than carried on
     // the event, because the host does not send it. A session the fleet has not
     // heard of yet, or one nobody is recorded as having started, is
@@ -2490,7 +2495,7 @@ export class CoordinatorCore {
     // machines exist and what state they are in is fleet topology, not
     // somebody's private work, and a box going offline is exactly the thing
     // everybody needs to be told about.
-    const devices = [...this.devices.values()].filter((d) => {
+    const devices = event.event === 'session.message-dropped' ? this.#toldOfDrop(claim, sender) : [...this.devices.values()].filter((d) => {
       const client = d.clientId ? this.clients.clients.get(d.clientId) : null;
       // Belt as well as braces: a registration that somehow outlives its
       // credential must not be told what a session is asking.
@@ -2544,6 +2549,37 @@ export class CoordinatorCore {
       // A push provider being down must never take the coordinator with it.
       this.log.warn(`coordinator: push failed: ${/** @type {Error} */ (e).message}`);
     }
+  }
+
+  /**
+   * Whose phones hear that a message was never typed: its sender's, and its
+   * session's person's, and nobody else's. The words were theirs, not the
+   * fleet's, so not every admin, and not a registration made with the admin
+   * token, which names nobody.
+   *
+   * WHO SENT IT IS THE BOX'S WORD (the event's `by`), so it is believed only
+   * for somebody the coordinator would have let send to this session
+   * (scheduler.js mayActOn, the rule `send` itself is held to): a box that
+   * names anyone else as the sender puts nothing on their phone. The
+   * session's person is its starter for a session that runs as a member,
+   * whose creator is the member's account and nobody's phone. A session the
+   * box does not hold tells nobody; the ring has the event either way.
+   *
+   * @param {any} claim  the sending box's claim on the session, or null
+   * @param {string|null} sender  senderAddress of the event's `by`
+   */
+  #toldOfDrop(claim, sender) {
+    if (!claim) return [];
+    /** @type {Set<string>} */
+    const told = new Set();
+    const person = senderAddress(typeof claim.member === 'string' && claim.member ? claim.startedBy : claim.createdBy);
+    if (person) told.add(person);
+    if (sender && mayActOn(claim, { email: sender, members: this.#startsAs({ email: sender }) })) told.add(sender);
+    return [...this.devices.values()].filter((d) => {
+      const client = d.clientId ? this.clients.clients.get(d.clientId) : null;
+      if (!client || client.revokedAt) return false;
+      return told.has(String(d.actor || '').replace(/^fleet:/, '').toLowerCase());
+    });
   }
 
   /**
@@ -14077,13 +14113,26 @@ export const MESSAGE_EVENTS = Object.freeze(['session.message-queued', 'session.
 /**
  * Why a waiting message was never typed, as a box may say it, and what the
  * feed says for each. One word of these and nothing else is believed.
+ *
+ * `handed-on`: it waited for a session that was then handed to its member's
+ * next engine, which would have read it as something other than the words
+ * that were sent (a `!` run by Claude Code's shell, a line break ending a
+ * line reader's message), so the box would not type it (core/messages.js,
+ * drain).
+ *
+ * `not-cleared` is the one where words may be left behind: they went in,
+ * never showed in the prompt, so Enter was withheld, and taking them back
+ * out could not be confirmed. Said as not sent, and with what to do, rather
+ * than as never typed (messageEventText).
  */
 export const MESSAGE_DROPPED_WHY = Object.freeze({
   stopped: 'the session was stopped first',
   ended: 'the session ended first',
   restart: 'its machine\u2019s session manager restarted, and a waiting message is kept in memory only',
   expired: 'it waited a day without the session coming back to its prompt',
-  'not-sent': 'the session left its prompt as the message was going in, so Enter was not pressed',
+  'not-sent': 'a question came up as it went in, or its words never showed in the prompt, so Enter was not pressed',
+  'handed-on': 'the session was handed to another of its engines, which would not have read it as the words that were sent',
+  'not-cleared': 'its words never showed in the prompt, so Enter was not pressed, and they could not be cleared from it afterwards',
 });
 
 /**
@@ -14158,6 +14207,7 @@ export function messageEventText(kind, msg) {
   if (kind === 'session.message-dropped') {
     const why = typeof msg?.why === 'string' && Object.hasOwn(MESSAGE_DROPPED_WHY, msg.why) ? MESSAGE_DROPPED_WHY[/** @type {keyof typeof MESSAGE_DROPPED_WHY} */ (msg.why)] : null;
     if (!why) return null;
+    if (msg.why === 'not-cleared') return `${from} was not sent: ${why}. They may still be there, where Enter would send them: look at the session before pressing it.`;
     return `${from} was never typed: ${why}. It is not typed late; send it again if it is still wanted.`;
   }
   return null;

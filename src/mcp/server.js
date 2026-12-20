@@ -1239,9 +1239,17 @@ export class McpServer {
     // fleet refuses a session that is not the person's whoever asks
     // (scheduler.js, OWNER_ONLY), so this is the nearer of two checks and
     // exists to say it in this conversation's terms.
+    //
+    // A MESSAGE IS ALSO THE PERSON'S FOR A SESSION THAT RUNS AS A MEMBER and
+    // that they started. Its creator is the member's own account, which is
+    // nobody's email, so `createdBy` alone refused every such session,
+    // although the coordinator sends to it for the person who started it
+    // (scheduler.js mayActOn) and this tool's description promised it. The
+    // coordinator stays the authority: it narrows a send to the sender's
+    // sessions whatever this says.
     if (tool.verb === 'stop' || tool.verb === 'forget' || tool.verb === 'send') {
       const named = String(params.name || '');
-      if (!this.started.has(named) && !(await this.#createdByMe(named))) {
+      if (!this.started.has(named) && !(await this.#createdByMe(named, { startedToo: tool.verb === 'send' }))) {
         return this.#text(
           `${named || 'that session'} was not started in this conversation, and the fleet does not record it ` +
             `as yours, so it is not yours to ${tool.verb === 'send' ? 'send a message to' : tool.verb}. It belongs to somebody who is probably still using it.`,
@@ -1639,9 +1647,16 @@ export class McpServer {
    * not everybody. The coordinator lets an admin act on any session; this
    * server lets an agent act on the person's own.
    *
+   * With `startedToo`, for `send`, a session that runs as a member counts
+   * too when the person is who started it (`startedBy`, also
+   * `fleet:<email>`): its `createdBy` is the member's account and names
+   * nobody. Only for a session that has a member, as the coordinator's own
+   * rule reads it (scheduler.js mayActOn).
+   *
    * @param {string} name
+   * @param {{ startedToo?: boolean }} [how]
    */
-  async #createdByMe(name) {
+  async #createdByMe(name, { startedToo = false } = {}) {
     if (!name) return false;
     const me = await this.#whoAmI();
     if (!me?.email) return false;
@@ -1653,8 +1668,11 @@ export class McpServer {
       return false;
     }
     if (!reply || reply.ok === false) return false;
-    const creator = String(sessionFrom(reply, name)?.createdBy ?? '').toLowerCase();
-    return creator === `fleet:${me.email}` || creator === me.email;
+    const session = sessionFrom(reply, name);
+    const creator = String(session?.createdBy ?? '').toLowerCase();
+    if (creator === `fleet:${me.email}` || creator === me.email) return true;
+    if (!startedToo || typeof session?.member !== 'string' || !session.member) return false;
+    return String(session.startedBy ?? '').toLowerCase() === `fleet:${me.email}`;
   }
 
   /**
