@@ -166,7 +166,9 @@ On a machine that runs sessions in a container the build runs in one too:
 the workspace mounted read-only, no network, every capability dropped, no
 token in its arguments, its environment or any file it can read, and a `PATH`
 of the system's directories only, because a session's image puts the
-workspace's own tools first.
+workspace's own tools first. It starts under the image's `tini` and runs
+`node` directly, never the image's entrypoint: that script prepares a
+session, and run for a build it stopped every pass before the build began.
 
 **The push** is made by the hub itself, not by git. It speaks git's
 smart-HTTP protocol to github.com with `fetch`: it asks what the branch is
