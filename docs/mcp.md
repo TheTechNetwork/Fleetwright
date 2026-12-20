@@ -780,10 +780,15 @@ which answers nothing, and its polling of the fleet stops.
 **Over Streamable HTTP** (`src/mcp/routes.js`): `Origin`, when a browser sends
 one, must be this coordinator's own address or the request is `403`, before
 anything else is read. Claude Code, the SDK client and
-`scripts/check-mcp-client.mjs` send none, and are not affected. A modern
-request's `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` must say what
-its body says, or it is `400` with `-32020`; a method this server does not have
-is `404`, an unsupported version `400`. The SDK client 2.5.0, pinned to the
+`scripts/check-mcp-client.mjs` send none, and are not affected. Anthropic's own
+clients may send theirs, and `https://claude.ai`, `https://claude.com` and
+`https://www.claude.com` are allowed by name: a claude.ai connector that said
+where it came from was refused `403`. A look-alike or a subdomain is not on
+the list. A modern request's `MCP-Protocol-Version`, `Mcp-Method` and
+`Mcp-Name` must say what its body says, or it is `400` with `-32020`; an
+`Mcp-Name` sent encoded, as `=?base64?…?=` or percent-encoded, is compared as
+the name it encodes. A method this server does not have is `404`, an
+unsupported version `400`. The SDK client 2.5.0, pinned to the
 modern revision, connects, lists and calls through that check
 (`test/mcp-conformance.test.js`). A legacy request is held to none of it.
 
@@ -820,8 +825,8 @@ result**. See "What the pinned Claude Code does" below for the wire.
 | call | answered at once, as before, when | an MCP task when | it ends when |
 |---|---|---|---|
 | `fleet_send` | the message was typed (`delivered`, `typed`), or the box is under protocol 36 | it has to wait in line, on a box at 36, which says which message it was | the box says it was typed, in the sentence the feed writes; or dropped, the same, as a tool error |
-| `fleet_start` | refused, or started idle | it started on a `task` or a `profile` | the session is back at its prompt after working, waiting for a person, ended, or failed (a tool error) |
-| `fleet_await` | the session is already decided | it is still going: over the MCP task its start made, if there is one | the same |
+| `fleet_start` | refused, started idle, or the fleet chose its name | it started on a `task` or a `profile`, under the `name` the caller gave | the session is back at its prompt after working, waiting for a person, ended, or failed (a tool error) |
+| `fleet_await` | the session is already decided, or sits at its prompt without having worked, which an MCP task would wait on for ever | it is still going: over the MCP task its start made, if there is one | the same |
 | `fleet_delegate` | refused | it started, or `task` picks up work already handed over | the fleet task has a result, or cannot have one |
 
 Only for a request that **declared the extension** in its own `_meta`; any
@@ -835,7 +840,9 @@ time.
 **The words are fleet_await's.** A run's MCP task ends with exactly what
 `fleet_await` would have said of the session, from one function
 (`runOutcome`, `src/fleet/coordinator/mcp-tasks.js`), led by what the start
-said, so its name and box arrive with it. A session that failed is a
+said. A start the fleet named is answered at once, as before, with the name
+and the box: a handle says nothing until it ends, and those are what the
+caller needs to read or stop the session meanwhile. A session that failed is a
 completed MCP task whose result is a tool error: `failed` is for a JSON-RPC
 error and nothing else. A message's MCP task never carries the message's
 words: the coordinator never had them, and the sentence is the feed's.
@@ -849,14 +856,26 @@ the event the coordinator already receives (`session.ready`,
 `session.awaiting-input`, `session.ended`, `session.error`,
 `session.message-*`); where none came, a poll asks the box once a poll interval
 with the same `status` fleet_await reads. What cannot be read leaves it
-working and says so in `statusMessage`, never a guess made final.
+working and says so in `statusMessage`, never a guess made final. A box
+can type a waiting message before its MCP task is made; what boxes say of
+messages is kept ten minutes, and an MCP task made after it is told at once.
 
 | | how long it follows | poll every |
 |---|---|---|
-| a message | a day, which is as long as one ever waits, and an hour to collect the result | 5 s |
+| a message | a day, which is as long as one ever waits; then it ends saying the fleet heard nothing of it, never that it is still waiting, and an hour to collect the result | 5 s |
 | a session or a delegation | a day, then it ends saying it has stopped following, and an hour more | 10 s for ten minutes, then 30 s |
-| a session-tree child ([session-trees.md](session-trees.md)) | two hours | 5 s |
-| a reverse API job | three hours | 10 s |
+| a session-tree child ([session-trees.md](session-trees.md)) | two hours, then it ends saying so; a child gone from the tree's list ends it, saying the fleet cannot tell how | 5 s |
+| a reverse API job | three hours, then it ends with the job's result or saying it is still running | 10 s |
+
+**Whose it is.** One is made only over a session the registry lists, on that
+box, that the person may act on, and a box's event ends one only when its
+person may act on the session the event is about. A name nobody holds yet and
+a session somebody else holds are refused in one sentence, so the refusal says
+nothing about what a box holds; without that, a person could follow a name
+before anybody took it, and be handed the next person's question in the
+result. An admin's role, which opens other people's sessions to reading and
+stopping, does not make one: an admin awaiting somebody else's session is
+answered by `fleet_await`'s own loop.
 
 **Who may poll** is the person the credential acts for, on every request, and
 nobody else: knowing the id is not enough. Whether they can still see the
@@ -864,16 +883,25 @@ session is asked again on each poll. An id that is unknown, expired,
 somebody else's, or names a session they no longer steer is one answer,
 `-32602`, in one sentence, so it says nothing about which. A person's MCP
 task is theirs from any of their credentials, as `stop` treats the sessions
-they started from any device. `docs/security.md` has the rest.
+they started from any device. A poll the fleet could not answer, a `5xx`, is
+`-32603`, and the MCP task is still there to ask again. A client that did not
+declare the extension is answered `-32021`, with the capability it lacks, on
+`tasks/get`, `tasks/update` and `tasks/cancel`. `docs/security.md` has the
+rest.
 
 **Cancelling one** (`tasks/cancel`, Esc in Claude Code, or stopping it in
 `/tasks`) stops following it, and nothing else: the session goes on, and a
-message that is waiting still waits. Ending a session is `fleet_stop`, with its
+message that is waiting still waits. The cancel is acknowledged with an empty
+result, as the extension says; `tasks/get` then says `cancelled`, and keeps
+saying it whatever the work does next, on all three servers. One that had
+already ended keeps its result. Ending a session is `fleet_stop`, with its
 rule about whose and its warning about the output, and a keypress should not
 lose a container's output.
 
 **Never `input_required`.** A session waiting for a person ends its MCP task
-with the question as the box read it, as `fleet_await` does. Putting the
+with the question as the box read it, as `fleet_await` does. So `tasks/update`
+has nothing to take: one to a known MCP task is acknowledged with an empty
+result and changes nothing. Putting the
 question to the person at the client's terminal is attractive, but answering
 is `answer`, which is withheld from an agent by default, and that is a feature
 of its own.

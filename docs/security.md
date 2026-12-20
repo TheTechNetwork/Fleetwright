@@ -1287,6 +1287,13 @@ coordinator has an outcome. The coordinator keeps each one
 (`src/fleet/coordinator/mcp-tasks.js`, a row each in the Durable Object) under
 the person the credential acts for, and nothing else is a key to it.
 
+- **Whose it is.** One is made only over a session the registry lists on that
+  box that the person may act on (`mayActOn`, now), and a box's event ends one
+  only when its person may act on the session the event is about, by the
+  registry's claim then. A name nobody holds and a session somebody else does
+  are refused in one sentence. Before this, a name the registry did not list
+  was taken as the person's own, so anybody could follow a name before it was
+  taken and be handed, in the result, the question of whoever took it.
 - **Who may poll.** `GET /api/mcp/tasks/:id` and its `cancel` answer only the
   credential's own person, on every request, whichever of their credentials
   made it. Whether they can still see the session is asked again at each poll
@@ -1309,8 +1316,10 @@ the person the credential acts for, and nothing else is a key to it.
   outcome is what the box reported, as `fleet_await` reports it, and the
   coordinator checks the status itself once a poll interval where no event
   came, rather than taking silence as an answer.
-- **Over HTTP**, a browser's `Origin` that is not this coordinator's own is
-  refused before anything is read, and a modern request whose
+- **Over HTTP**, a browser's `Origin` that is not this coordinator's own, or
+  one of Anthropic's own clients' by exact name (`https://claude.ai`,
+  `https://claude.com`, `https://www.claude.com`), is refused before anything
+  is read, and a modern request whose
   `MCP-Protocol-Version`, `Mcp-Method` or `Mcp-Name` disagrees with its body is
   refused, so a page cannot make a logged-in browser's request look like
   another method.

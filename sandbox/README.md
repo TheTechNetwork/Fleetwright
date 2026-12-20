@@ -148,8 +148,10 @@ is. In short:
   the start answers with the job as an **MCP task** instead
   ([docs/mcp.md](../docs/mcp.md), "MCP tasks"): Claude Code polls it every
   10 s and starts a turn of the session's own with the result, for up to three
-  hours. A job that did not produce a client is a tool error. Cancelling the
-  MCP task stops following the job, not the job. The server speaks both eras of
+  hours, after which it ends with the job's result or says it is still
+  running. A job that did not produce a client is a tool error. Cancelling the
+  MCP task stops following the job, not the job, and is kept in the job's
+  file, so it stays cancelled. The server speaks both eras of
   MCP through `mcp-wire.mjs`, copied in beside it.
 - **The model is the session's own.** The CLI writes the client with Claude,
   signed in as the session is, so a capture spends from the same account. The
