@@ -1138,16 +1138,36 @@ function runImageScript({ fail = '', token = REPORT_TOKEN, addresses = [], offli
     // be either: written beside, then renamed over.
     const counter = (/** @type {string} */ nic, /** @type {number} */ n) =>
       `echo ${n} >'${dir}/net/${nic}/statistics/rx_bytes.next' && mv -f '${dir}/net/${nic}/statistics/rx_bytes.next' '${dir}/net/${nic}/statistics/rx_bytes'`;
+    // AND THE INSTALL ENDS WHILE A REPORT OF THE PULL IS STILL BEING SENT.
+    // Once the bytes have been said twice, every report of the pull takes a
+    // second to get through (the curl below, `slow-reports`), and the installer
+    // returns only once one has begun (`sending`), after the pull is gone so
+    // that the watcher has to say so. A watcher that is killed and not waited
+    // for leaves that report to land after `report cleaning`, every time
+    // here; in CI it was once in a few hundred runs, when the kill happened
+    // to fall inside a report.
     const holdPull = [
       'if [ "$*" = "install -y --no-install-recommends fleetwright" ]; then',
       `  mkdir -p '${dir}/proc/4242'; printf 'podman\\0pull\\0ghcr.io/x/y:latest\\0' >'${dir}/proc/4242/cmdline'`,
       `  ${until('image:0/262144000')}`,
       `  ${counter('eth0', 5000)}; ${counter('lo', 9000000)}`,
-      `  ${until('image:4000/262144000')}`,
-      `  rm -rf '${dir}/proc/4242'`,
       `  for _ in $(seq 400); do [ "$(grep -c 'image:4000/262144000' "$CALLS")" -ge 2 ] && break; command sleep 0.05; done`,
+      `  : >'${dir}/slow-reports'; rm -f '${dir}/sending'`,
+      `  rm -rf '${dir}/proc/4242'`,
+      `  for _ in $(seq 400); do [ -e '${dir}/sending' ] && break; command sleep 0.05; done`,
       'fi',
     ].join('\n');
+    // THE SAME FOR THE HEARTBEAT (`slow`): the build's last command returns
+    // only while a beat saying `cleaning` again is still being sent, which
+    // the script must wait for before it says `done`.
+    const holdBeat = [
+      "if [ \"$*\" = 'clean --logs' ]; then",
+      `  : >'${dir}/slow-reports'; rm -f '${dir}/sending'`,
+      `  for _ in $(seq 400); do [ -e '${dir}/sending' ] && break; command sleep 0.05; done`,
+      'fi',
+    ].join('\n');
+    const lateBody = pull ? "' image:'" : slow ? "' cleaning '" : '';
+    const slowReport = lateBody ? `if [ -e '${dir}/slow-reports' ] && [[ "$*" == *${lateBody}* ]]; then : >'${dir}/sending'; command sleep 1; fi; ` : '';
     const stubs = ['apt-get', 'curl', 'sh', 'systemctl', 'cloud-init', 'truncate', 'rm', 'test', 'ip', 'getent', 'sleep', 'resolvectl', 'dpkg', 'debconf-set-selections'].map((c) => {
       // `deaf`: the fleet cannot be reached for reports, and nothing else fails.
       // A report's curl prints the status it got, as the real one is asked to
@@ -1158,8 +1178,8 @@ function runImageScript({ fail = '', token = REPORT_TOKEN, addresses = [], offli
       const fails = c === fail ? 'return 1' : offline && c === 'getent' ? 'return 2' : offline && c === 'curl' ? '[[ "$*" == *--resolve* ]] || return 6' : deaf === true && c === 'curl' ? `${report} || return 6` : deaf && c === 'curl' ? `${report} || { printf ${deaf}; return 0; }` : '';
       const answers = c === 'curl' ? `${report} || printf 200; ` : '';
       // `slow` holds apt-get update long enough for the heartbeat to beat.
-      const held = `${pull && c === 'apt-get' ? `${holdPull}\n` : ''}${slow && c === 'apt-get' ? 'if [ "$*" = update ]; then command sleep 0.4; fi\n' : ''}`;
-      return `${c}() { echo "${c} $*" >>"$CALLS"; ${held}${fails}${fails ? '; ' : ''}${answers}return 0; }`;
+      const held = `${pull && c === 'apt-get' ? `${holdPull}\n` : ''}${slow && c === 'apt-get' ? 'if [ "$*" = update ]; then command sleep 0.4; fi\n' : ''}${slow && c === 'cloud-init' ? `${holdBeat}\n` : ''}`;
+      return `${c}() { ${c === 'curl' ? slowReport : ''}echo "${c} $*" >>"$CALLS"; ${held}${fails}${fails ? '; ' : ''}${answers}return 0; }`;
     });
     // python3 builds a report's body, whose fourth argument is the step and
     // all the body need be here (curl is what sends it), with the pull's
