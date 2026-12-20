@@ -25,7 +25,6 @@ import * as seal from '../src/fleet/seal.js';
 const IOS = iosSources();
 const read = (/** @type {string} */ p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const SCREEN = read('apps/ios/Fleetwright/AddHypervisorView.swift');
-const APP = read('apps/ios/Fleetwright/FleetwrightApp.swift');
 const PAGE = read('apps/ios/Fleetwright/ManageView.swift');
 const WORDS = read('apps/ios/Fleetwright/XOSetupActivity.swift');
 const WIDGET = read('apps/ios/FleetwrightActivity/FleetwrightActivity.swift');
@@ -199,20 +198,21 @@ test('iOS: a lost pool’s push has one button, Reconnect, that opens the app be
 });
 
 test('iOS: Reconnect opens the reconnect from the machine that noticed, and a tap on the body opens the pool’s page', () => {
-  const routed = bare(APP);
-  assert.match(routed, /if NotificationAnswers\.opensPool\(kind\), !address\.isEmpty \{\s*if NotificationAnswers\.offersReconnect\(kind\), action == NotificationAnswers\.reconnectAction \{\s*return open\(reconnect: address, via: host, storage: NotificationAnswers\.forStorage\(kind\)\)\s*\}\s*return open\(pool: address\)/);
+  // WHERE EACH TAP LEADS IS RUN, NOT READ: NotificationRouteTests
+  // (testEveryKindOfNotificationLeadsWhereItAlwaysDid) presses Reconnect and
+  // the body of a pool-lost and a storage-lost push, with and without the
+  // machine that noticed (`hostId`), and holds each to the PoolAsk it opens.
+  // This read the delegate's lines for the same rule, and held their shape.
   // Which kinds those are, a lost storage's beside a lost pool's
   // (test/storage-reconnect-ios-in-apps.test.js); run by NotificationAnswersTests.
   const answers = bare(read('apps/ios/Fleetwright/NotificationAnswers.swift'));
   assert.match(answers, /static func offersReconnect\(_ kind: String\) -> Bool \{\s*kind == "pool-lost" \|\| kind == "storage-lost"\s*\}/);
-  assert.match(routed, /let host = info\["hostId"\] as\? String \?\? ""/);
-  assert.match(routed, /let address = info\["address"\] as\? String \?\? ""/);
   // Machines pushes it: the reconnect for any pool, a page only for one this
   // phone holds a token for, because that is what the page reads it with.
   const machines = bare(read('apps/ios/Fleetwright/MachinesView.swift'));
   assert.match(machines, /guard wanted\.reconnect \|\| hypervisors\.contains\(where: \{ \$0\.address == wanted\.address \}\) else \{ return \}/);
   assert.match(machines, /if ask\.reconnect \{\s*AddHypervisorView\(settings: settings, reconnectFor: ask\.address, via: ask\.via, storage: ask\.storage\)\s*\} else if let pool = hypervisors\.first\(where: \{ \$0\.address == ask\.address \}\) \{\s*PoolManageView\(settings: settings, pool: pool\)/);
-  assert.match(bare(read('apps/ios/Fleetwright/FleetView.swift')), /\} else if let pool = note\.userInfo\?\["pool"\] as\? PoolAsk \{\s*openPool = pool\s*tab = \.machines/);
+  assert.match(bare(read('apps/ios/Fleetwright/FleetView.swift')), /case let \.pool\(ask\):\s*openPool = ask\s*tab = \.machines/);
 });
 
 test('iOS: the pool’s page offers Reconnect its servers to an admin, only once it has loaded and shows the pool is not all there', () => {

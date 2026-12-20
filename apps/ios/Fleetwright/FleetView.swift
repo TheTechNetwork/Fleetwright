@@ -32,6 +32,10 @@ import UIKit
 /// for, so the navigation gets out of the way as soon as they start reading.
 struct FleetApp: View {
     let settings: Settings
+    /// Where a tapped notification leads, held by the delegate until a
+    /// screen takes it (NotificationRoute). This takes where to stand; the
+    /// session list takes the session.
+    let route: NotificationRoute
 
     /// Which tab is showing. Held here so an unconfigured app can open on
     /// You, where the fleet's address and the sign-in now sit together.
@@ -69,7 +73,7 @@ struct FleetApp: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("Sessions", systemImage: "square.stack.3d.up", value: Tabs.sessions) {
-                FleetView(settings: settings, showMachine: { host in
+                FleetView(settings: settings, route: route, showMachine: { host in
                     openHost = host
                     tab = .machines
                 })
@@ -84,27 +88,10 @@ struct FleetApp: View {
                 NavigationStack { YouView(settings: settings, opening: $openYou) }
             }
         }
-        // A tapped notification lands where it is about: how a hypervisor
-        // setup ended, a machine's page for a host event, a pool's page (or
-        // its reconnect) for a pool's news, the sessions for everything else.
-        .onReceive(NotificationCenter.default.publisher(for: .notificationOpened)) { note in
-            if let setup = note.userInfo?["setup"] as? SetupResult {
-                setupResult = setup
-            } else if let host = note.userInfo?["host"] as? String, !host.isEmpty {
-                openHost = host
-                tab = .machines
-            } else if note.userInfo?["machines"] as? Bool == true {
-                tab = .machines
-            } else if let pool = note.userInfo?["pool"] as? PoolAsk {
-                openPool = pool
-                tab = .machines
-            } else if let page = note.userInfo?["you"] as? String, !page.isEmpty {
-                openYou = page
-                tab = .you
-            } else {
-                tab = .sessions
-            }
-        }
+        // A tapped notification lands where it is about (`land`). This is
+        // a tap while the app is drawn; one from before it was is taken as
+        // the tabs first appear, below.
+        .onChange(of: route.taps) { _, _ in land() }
         .sheet(item: $setupResult) { result in
             SetupResultView(result: result, openHost: { host in
                 openHost = host
@@ -129,9 +116,14 @@ struct FleetApp: View {
         .tint(Design.Palette.accent)
         // Nowhere to point a coordinator at yet, so start where that is fixed
         // rather than showing an empty session list and a modal about it.
+        //
+        // AND THEN WHERE A TAP ASKED FOR, when the tap came first: a launch
+        // from a notification can hand it to the delegate before this is
+        // drawn, and it is held until now (NotificationRoute).
         .onAppear {
             if let t = screenshotTab { tab = t }
             else if !settings.configured { tab = .you }
+            land()
         }
         // WHETHER THIS PERSON IS AN ADMIN, asked once the app can ask. The
         // admin-only rows (People, revoking a machine or a device) are drawn
@@ -142,10 +134,39 @@ struct FleetApp: View {
         // when every check holds (Moving.follow). Nothing happens otherwise.
         .task(id: settings.credential) { await Moving.follow(settings: settings) }
     }
+
+    /// Stand where the last tapped notification leads, once: how a
+    /// hypervisor setup ended, a machine's page for a host event, Machines
+    /// for a pool's own machine asking to join, a pool's page (or its
+    /// reconnect) for a pool's news, a page under You, the sessions for
+    /// everything else. The session itself is the list's to open (FleetView).
+    private func land() {
+        guard let place = route.takePlace() else { return }
+        switch place {
+        case let .setup(result):
+            setupResult = result
+        case let .host(host):
+            openHost = host
+            tab = .machines
+        case .machines:
+            tab = .machines
+        case let .pool(ask):
+            openPool = ask
+            tab = .machines
+        case let .you(page):
+            openYou = page
+            tab = .you
+        case .session:
+            tab = .sessions
+        }
+    }
 }
 
 struct FleetView: View {
     let settings: Settings
+    /// Where a tapped notification leads (NotificationRoute). The list takes
+    /// the session it named, once it has a list to find it in.
+    let route: NotificationRoute
     /// Open the Machines tab, on one machine's page when there is one to name.
     var showMachine: (String?) -> Void = { _ in }
 
@@ -542,6 +563,8 @@ struct FleetView: View {
                 StartSheet(settings: settings, onStart: startInBackground)
             }
             // Again when the view changes: the same list, answered as somebody else.
+            // The first one is also what opens the session a notification
+            // named before this list was drawn (see the tap, below).
             .task(id: settings.viewAsMember) { await refresh() }
             // AND WHEN THE APP COMES BACK. The fleet may have moved while the
             // phone was in a pocket; refresh re-lists and sends what was held,
@@ -550,20 +573,22 @@ struct FleetView: View {
                 Task { await refresh(keepStatus: true) }
             }
             // The list a notification tap lands on should be the list as it is
-            // now, not as it was when the phone went in a pocket — AND THE
+            // now, not as it was when the phone went in a pocket, AND THE
             // SESSION THE NOTIFICATION WAS ABOUT SHOULD BE OPEN. A buzz says
             // "bigjob is back at its prompt"; landing on a list of twelve and
             // finding bigjob in it is the search the notification existed to
-            // save. The name rides on the notification; the page is pushed
-            // once the fresh list confirms the session is still there.
-            .onReceive(NotificationCenter.default.publisher(for: .notificationOpened)) { note in
-                let name = note.userInfo?["name"] as? String
-                Task {
-                    await refresh()
-                    if let name, let session = sessions.first(where: { $0.name == name }) {
-                        opened = session
-                    }
-                }
+            // save. The name is held (NotificationRoute), and the page is
+            // pushed once the fresh list confirms the session is still there
+            // (openTapped, where every refresh ends).
+            //
+            // A TAP WHILE THIS LIST IS ALIVE refreshes it, here. A tap from
+            // BEFORE it was drawn changes nothing this can see: a launch from
+            // the notification, or an app opened on Machines or You, whose
+            // session list is not made until its tab is shown. That one is
+            // opened by the refresh this list starts with, which is why the
+            // name is held and not announced.
+            .onChange(of: route.taps) { _, _ in
+                Task { await refresh() }
             }
             .navigationDestination(item: $opened) { session in
                 SessionView(fleet: fleet, initial: session, resumeKept: resumeKept(session), opensPorts: opensPorts(session), machineEgress: machineEgress(session), machineSeen: machineSeen(session), machineAllow: machineAllow(session),
@@ -746,6 +771,10 @@ struct FleetView: View {
         guard settings.configured else { return }
         busy = true
         defer { busy = false }
+        // WHEN THE FLEET WAS ASKED, and whether it answered with a list, for
+        // the session a tapped notification named (openTapped, at the end).
+        let asked = Date()
+        var listed = false
         // THE BIN'S HOSTS DO NOT DEPEND ON THE SESSION LIST, so they are asked
         // for at the same time rather than after it. Started here and awaited
         // below, which is where the answer is used.
@@ -757,6 +786,7 @@ struct FleetView: View {
             // leaves; with nothing animating, each of those was a list that
             // silently became a different list. Nil under Reduce Motion.
             withAnimation(Design.Motion.settle(reduceMotion)) { sessions = reply.sessions ?? [] }
+            listed = reply.ok != false
             // The fleet just answered, so anything held can go now — and if
             // any of it landed, the list we just fetched is already out of
             // date. One extra list, not a second refresh: refresh calls this.
@@ -798,7 +828,23 @@ struct FleetView: View {
             // evidence, not the sentence.
             if !hostsHeard && status.isEmpty { status = "Couldn't load machines.\n\(error.localizedDescription)" }
         }
+        openTapped(asked: listed ? asked : nil)
+    }
 
+    /// Open the session a tapped notification named, if this list holds it.
+    ///
+    /// WHERE EVERY REFRESH ENDS, so it does not matter which came first, the
+    /// tap or the list: a tap on a drawn list refreshes it, and a tap from
+    /// before the list existed waits for the refresh the list starts with.
+    /// `asked` is when the fleet was asked for the list it answered with, or
+    /// nil when it did not answer with one; NotificationRoute.takeSession
+    /// says what each means for a name that is not in it, and how long a
+    /// name waits.
+    private func openTapped(asked: Date?) {
+        if let name = route.takeSession(among: sessions.map(\.name), asked: asked),
+           let session = sessions.first(where: { $0.name == name }) {
+            opened = session
+        }
     }
 
     /// Why a session is not offered Resume, as its machine last reported, or

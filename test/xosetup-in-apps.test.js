@@ -284,7 +284,8 @@ test('iOS: tapping how a setup ended opens how it ended, in the words it was sen
   // The machine's sentence is `text` where the extension worded the alert
   // itself (SetupNoticeWords, test/reasons-in-apps.test.js), and the body
   // where no extension ran: either way it is what the page opens with.
-  assert.match(IOS, /if kind == "xosetup", !content\.body\.isEmpty \{\s*open\(setup: SetupResult\(title: content\.title, text: info\["text"\] as\? String \?\? content\.body,/);
+  // Which of the two it opens with is run: NotificationRouteTests taps a
+  // setup's end with `text` and without it.
   assert.match(IOS, /\.sheet\(item: \$setupResult\) \{ result in\s*SetupResultView\(result: result/);
   // The log is set apart by the two phrases vm-image.js writes around it.
   const image = read('src/fleet/host/vm-image.js');

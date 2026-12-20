@@ -36,7 +36,7 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `apt-repo.yml` | a release's or a merge to main's build finishing, a push to main touching `apt/`, or manual | `APT_SIGNING_KEY`, Cloudflare — skips with a notice without either. See [apt](#apt--a-signed-repository-on-a-worker) |
 | `tail.yml` | manual | Cloudflare |
 | `ephemeral-mac.yml` | manual | `FLEETWRIGHT_RUNNER_TOKEN` — see [`ephemeral-hosts.md`](./ephemeral-hosts.md) |
-| `mac-host.yml` | PRs and pushes touching `install/`, `bin/`, the files the installer's macOS path leans on, or what the phone's path runs there (the updater, its root half, the watchdog's record, `platform.js`, the hub's commands and API, the packager); manual | none — installs a checkout for real on a macOS runner: both launchd daemons up, the hub answering, the key's owner and mode, `/logs` on the plists' files, `--upgrade`, `uninstall.sh`. A second job, `phone-path`, installs a release with the phone's line, updates it from the app and watches the watchdog put a bad one back; see [below](#the-macos-hosts-phone-path). A change whose every changed line in those paths is a comment or blank runs no Mac ([below](#a-comment-runs-no-mac)) |
+| `mac-host.yml` | PRs and pushes touching `install/`, `bin/`, the files the installer's macOS path leans on, or what the phone's path runs there (the updater, its root half, the watchdog's record, `platform.js`, the hub's commands and API, the packager); manual | none — installs a checkout for real on a macOS runner: both launchd daemons up, the hub answering, the key's owner and mode, `/logs` on the plists' files, `--upgrade`, `uninstall.sh`. A second job, `phone-path`, installs Node's own package for root, then a release with the phone's line, updates it from the app and watches the watchdog put a bad one back; see [below](#the-macos-hosts-phone-path). A change to files no Mac reads, or whose every changed line in the rest is a comment or blank, runs no Mac ([below](#a-change-no-mac-would-run-asks-for-no-mac)) |
 | `renovate-config.yml` | PRs touching `renovate.json` | none |
 | `label.yml` | every PR, on open and every push (`pull_request_target`, no checkout) | none — `GITHUB_TOKEN` with `pull-requests: write`, applying `platform/*` and `area/*` from `.github/labeler.yml`; `test/labeler.test.js` keeps the rules covering every tracked file |
 
@@ -114,11 +114,22 @@ to that list, or it stays unrun.
 `mac-host.yml`'s first job installs a checkout. A Mac is installed another
 way: the line Add a machine shows, which fetches a release, checks it and
 runs the installer inside it, with the packaged layout, the update helper and
-the watchdog that only a release has. **`phone-path` is that way**, on a
-`macos-26` runner, with no secrets and nothing published.
+the watchdog that only a release has. **`phone-path` is that way**, on an
+`xcode-27` runner, with no secrets and nothing published.
 
 What it proves, in order:
 
+- **Node's own package, first.** On the Mac as GitHub hands it over, with
+  `/usr/local` given to root and no node in it, `offer_node_pkg` from
+  `install.sh` is answered yes with nothing stubbed: the package is fetched
+  from nodejs.org, held to the pinned digest and to the signer `pkgutil`
+  names, and installed by Apple's installer. This had a job, and a Mac, of
+  its own until December 2026 ([why it has not
+  now](#macos-runners-are-the-scarce-kind)). Its step is allowed to fail
+  without stopping the job, so the steps below run and report either way,
+  and the job's last step fails it for the package by name. The steps below
+  then put setup-node's node at `/usr/local/bin/node`, over the package's,
+  so they run on the same binary whether the package arrived or not.
 - **Install.** Three releases built as `host-release.yml` builds them are
   served on loopback, the third patched so its hub exits as it starts. The
   bootstrap installs the first with a pin under `/bin/bash` 3.2, the bash a
@@ -167,19 +178,56 @@ What only a real Mac can prove:
   does on an Apple silicon Mac; without it the root half refuses, which is
   right and not what this job watches.
 
-## A comment runs no Mac
+## A change no Mac would run asks for no Mac
 
 `mac-host.yml`'s paths say when it runs; its first job, `changes`, says
-whether the Macs do. A macOS runner is the scarce kind: #1952 changed one
-`# renovate:` comment line in `install.sh` and waited hours to be given a Mac
-to prove an installer that could not have behaved differently. So when every
-line that changed in the workflow's paths is a comment or blank, `install`,
-`phone-path` and the Linux job that builds `phone-path`'s releases are
-skipped, the run is green, and its summary names the files and says why,
-with a notice on the run.
+whether the Macs do. A macOS runner is the scarce kind, and two changes are
+why this job exists. #1952 changed one `# renovate:` comment line in
+`install.sh` and waited hours to be given a Mac to prove an installer that
+could not have behaved differently. #2190 changed
+`install/fleetwright-vm-join`, a script a Linux machine runs at its first
+boot, and was never given any of the three Macs it asked for: GitHub gave up
+on the first attempt 20 to 22 minutes in, on the automatic re-run after 15,
+and on two of the three again when the jobs were re-run by hand.
 
-What counts is `scripts/comment-only.mjs`'s to decide, and its header says
-how: each file is read the way its language reads it, line by line with the
+So `changes` asks two things of what changed in the workflow's paths, and
+when nothing is left after both, `install`, `phone-path` and the Linux job
+that builds `phone-path`'s releases are skipped, the run is green, and its
+summary names the files and says why for each, with a notice on the run.
+
+**First, files no Mac reads are left out.** `scripts/mac-reads.json` has a
+row for every file under `install/`: whether a Mac reads it, and the reason,
+traced through what a Mac runs (`install.sh`, `bootstrap.sh`,
+`uninstall.sh`, the update helper, the watchdog, and the two files the hub
+and the sidecar open at run time). The rows that say no Mac does:
+
+| what | why no Mac reads it |
+|---|---|
+| `*.service`, `*.timer` | `install_unit` takes the `.plist` on a Mac; the upgrade units are laid by `install_upgrade_units`, whose first line returns on a Mac |
+| `fleetwright-apt-channel`, `fleetwright-upgrade-held`, `fleetwright-reclaim`, `fleetwright-vm-join` | copied only where `"$PLATFORM" != macos`, or from `install_upgrade_units` |
+| `fleetwright-sidecar-launch.mjs` | the entry of the sidecar's root-owned store, which `refresh_sidecar_store` makes on Linux alone |
+| `deb/*` | the Debian package's own files, read by `tools/build-host-deb.mjs` and `dpkg` |
+| `fleetwright-pve-setup`, `fleetwright-pve-edge*.xml`, `pve-edge/` | run or downloaded on a Proxmox node, which is Debian |
+
+Two files that only Linux *runs* are still a Mac's, because a Mac opens
+them: `prereq.sh`, which `install.sh` reads into a variable as it starts on
+every platform, and `fleetwright-net`, which the sidecar that makes a pool's
+machine reads before sending it there. Their rows say so.
+
+The default is a Mac's. A file with no row runs the Macs, and
+`test/mac-host-changes.test.js` fails until it has one, so a new file is
+classified by whoever adds it and cannot be skipped by nobody having looked.
+The table is read twice, as the change has it and as its base had it, and a
+file is left out only when both say no Mac reads it: a change that moves a
+file to "no Mac reads it" and edits that file still runs the Macs for it,
+and so does a file added together with its row. Nothing outside `install/`
+can have a row. What the table cannot know is that a later change made a Mac
+start reading one of these files; that change touches `install.sh` or
+another file a Mac runs, so it runs the Macs itself, and the row is its
+author's to move.
+
+**Then, in what is left, only comments may have changed.** What counts is
+`scripts/comment-only.mjs`'s to decide, and its header says how: each file is read the way its language reads it, line by line with the
 state carried between lines, and its code lines (every line that is not
 blank or wholly comment) are compared before against after.
 
@@ -189,19 +237,29 @@ blank or wholly comment) are compared before against after.
 | JavaScript: `*.js`, `*.mjs`, or a `node` shebang | a line that is only `//` or `/* */` comment | a line inside a template literal; code with a comment after it on the same line |
 | this workflow | a `#` line, and a `#` line in a `run:` script by the shell rule | any other block scalar (`if: >-`); any line with `${{` in it, which GitHub evaluates even in a comment |
 
-Anything else runs the Macs: a file added, deleted or moved, a mode
-change, a binary, any other file type (a plist, a unit, an `.env.example`),
-a file the reader cannot follow to its end, a manual run, or `changes`
-failing, whose empty answer is not "false". A pull request is compared with
+Anything else runs the Macs: a file a Mac reads that was added, deleted or
+moved, a mode change, a binary, any other file type (a plist, an
+`.env.example`), a file the reader cannot follow to its end, a table that
+cannot be read, a manual run, or `changes` failing, whose empty answer is
+not "false". A pull request is compared with
 its merge base; a push with the last commit on `main` this workflow passed
 on, as `ios.yml`'s `changes` is, so a code change whose run was dropped as
 pending is not lost behind a comment-only push after it. To run the Macs for
 a change `changes` skipped, run the workflow by hand.
 
 `test/mac-host-changes.test.js` runs the step as written against a
-throwaway repository holding the real workflow, installer and reader, and
-evaluates every job's `if:`. The reader is not in the workflow's paths: it
-runs on Linux, a Mac proves nothing about it, and that test runs in `ci.yml`.
+throwaway repository holding the real workflow, installer, table and both
+readers, #2190's seven files among its cases, and evaluates every job's
+`if:`. Neither reader nor the table is in the workflow's paths: they run on
+Linux, a Mac proves nothing about them, and that test runs in `ci.yml`.
+
+Nothing waits on a skipped Mac job. A job skipped by its `if:` reports
+*skipped*, which a required check counts as passed; and the Mac jobs are not
+required in any case, nor could they be, since this workflow filters at its
+trigger and reports nothing at all for a change outside its paths ([the
+merge gate](#the-merge-gate) says why that rules a check out). As of 19
+December 2026 `main` has no ruleset and no branch protection, so the two
+checks that section names are not required yet either.
 
 ## macOS runners are the scarce kind
 
@@ -209,10 +267,11 @@ Every macOS job in this repository draws on the same few runners: GitHub runs
 at most five macOS jobs at once for an account on Free, Pro or Team (fifty on
 Enterprise), standard and larger runners together
 ([limits](https://docs.github.com/en/actions/reference/limits)), and the
-pool behind them is GitHub's to size. Five workflows ask for one:
-`mac-host.yml` (two jobs, `macos-26`), `ios.yml` (`build`, `testflight` and
-the release jobs, `xcode-27`), `codeql.yml`'s Swift analysis (`macos-26`) and
-`ephemeral-mac.yml` (by hand).
+pool behind them is GitHub's to size. Four workflows ask for one:
+`mac-host.yml` (two jobs, `xcode-27`; three on `macos-26` until December
+2026), `ios.yml` (`build`, `testflight` and the release jobs, `xcode-27`),
+`codeql.yml`'s Swift analysis (`macos-26`, which it has to stay on: the
+comment on that job says why) and `ephemeral-mac.yml` (`macos-26`, by hand).
 
 A job that waits for one shows no runner and no steps. Two things end that
 wait, and the job's annotations say which:
@@ -220,7 +279,7 @@ wait, and the job's annotations say which:
 | annotation | whose | what to do |
 |---|---|---|
 | *Canceling since a higher priority waiting request for … exists* | ours: the workflow's `concurrency` group dropped a pull request's run for the newer push to the same branch | nothing; the newer run is the one that answers |
-| *The job was not acquired by Runner of type hosted even after multiple attempts*, beside the notice *Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times* | GitHub's: it ran out of Macs and gave up, 15 to 41 minutes in. `timeout-minutes` is not it; that counts from when a runner takes the job | `macos-rerun.yml` re-runs the failed jobs once, below; past that, re-run them by hand. On `main`, `ios.yml`'s, `mac-host.yml`'s and `codeql.yml`'s `changes` compare with the last commit that *passed*, so the next push runs what this one did not |
+| *The job was not acquired by Runner of type hosted even after multiple attempts*, beside the notice *Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times* | GitHub's: it ran out of Macs and gave up, 15 to 41 minutes in. `timeout-minutes` is not it; that counts from when a runner takes the job | `macos-rerun.yml` re-runs the failed jobs, twice at most, below; past that, re-run them by hand. On `main`, `ios.yml`'s, `mac-host.yml`'s and `codeql.yml`'s `changes` compare with the last commit that *passed*, so the next push runs what this one did not |
 
 On 2026-12-14 both happened at scale. Of 248 macOS jobs asked for, 44 were
 not acquired, every one between 13:00 and 22:00 UTC, on `main` as often as
@@ -236,15 +295,83 @@ the run that contains it can pass; `codeql.yml`'s comment on `changes` says
 why that leaves the alert baseline whole. `test/codeql-changes.test.js` runs
 that step as written against a throwaway repository.
 
-### One automatic re-run, and only one
+### The week of 13 to 19 December 2026
 
-`macos-rerun.yml` runs when a run of `macOS host`, `iOS` or `CodeQL`
-completes, and calls `rerun-failed-jobs` on it once, when all of these hold
-(`scripts/macos-rerun.mjs` is the decision, and its header the reasons):
+A week of `mac-host.yml`'s and `ios.yml`'s jobs, each read from the API with
+its annotations, says the same and says where it hurts. 452 Mac jobs either
+ran or were given up on by GitHub:
 
-- it is the run's **first attempt**. A re-run that also found no Mac is
-  attempt 2 and is left for a person, so this never loops and never spends
-  more than one extra try on a day like 2026-12-14;
+| image | ran | given up on | |
+|---|---|---|---|
+| `macos-26` | 262 | 49 | 16% |
+| `xcode-27` | 131 | 10 | 7% |
+
+All but one of the 59 fell on 14 and 15 December between 10:00 and 22:00
+UTC, 49 of them from 15:00 on, and GitHub's status page lists no incident
+for either day. In those hours on those two days:
+
+| image | ran | given up on | |
+|---|---|---|---|
+| `macos-26` | 89 | 46 | 34% |
+| `xcode-27` | 32 | 8 | 20% |
+
+So `xcode-27` was dropped less often and was not spared, on a small sample.
+What a run asks for at once mattered more. In those same hours a run of
+`macOS host`, which asked for up to three Macs at a time, lost at least one
+job in 32 of 60 attempts (53%); a run of `iOS`, which asks for one at a
+time, in 8 of 34 (24%). The Macs were not waiting behind our own jobs: while
+#2190's three waited, this repository was running one to three of the five
+Mac jobs the account may run, and for the last eight minutes none. (What the
+organization's other repositories were running cannot be seen from here.)
+
+What changed because of it, all in `mac-host.yml` and the two scripts beside
+it:
+
+- **A change no Mac would run asks for none**
+  ([above](#a-change-no-mac-would-run-asks-for-no-mac)). #2190 would have
+  asked for no Mac at all.
+- **Two Macs, not three.** Node's package had a Mac to itself for a median
+  of 29 seconds of work. It is now the first part of `phone-path`, on a Mac
+  nothing has touched, which is what it needs; what it leaves is the
+  `/usr/local` of root's that the rest of that job needs
+  ([above](#the-macos-hosts-phone-path)).
+- **Not one.** `install` (a median of 87 seconds) and `phone-path` (438)
+  stay on a Mac each, because each is a claim about a Mac that has never had
+  Fleetwright on it. Both install the same two LaunchDaemons on the same
+  port, and `uninstall.sh` leaves tmux, node, Claude Code and the daemons'
+  log files behind: the second to run would find tmux already installed and
+  never take the installer's Homebrew branch, and would find the log files
+  launchd needs already made and owned, which is the very thing that kept
+  both daemons from starting on the first macOS runner. A failure in the
+  first would leave the second either unrun or on a half installed box.
+- **`xcode-27` for both.** The same macOS with a newer Xcode, which these
+  jobs do not use; the `install` job prints what the Mac is (the operating
+  system, its two bashes, Homebrew, the owner of `/usr/local`, cores and
+  memory) so the next comparison of two images has something to compare.
+- **A second automatic re-run**, below.
+
+What still needs a person: a run that is dropped three times; a job that got
+its Mac and failed on it, whatever happened to its siblings; and the capacity
+itself, which is GitHub's, and which only a larger runner or a Mac of our
+own would change. Both cost money, and neither is asked for here.
+
+### Two automatic re-runs, and no third
+
+`macos-rerun.yml` runs when an attempt of a run of `macOS host`, `iOS` or
+`CodeQL` completes, and calls `rerun-failed-jobs` on it, once for that
+attempt, when all of these hold (`scripts/macos-rerun.mjs` is the decision,
+and its header the reasons):
+
+- it is the run's **first or second attempt**. A third attempt that also
+  found no Mac is left for a person, so this never loops: the count is the
+  run's own count of its attempts, and a re-run somebody asked for by hand
+  counts against it like any other. It was the first attempt alone until
+  the week above, in which a re-run straight after a drop got its Macs 15
+  times and was dropped again 6 times; four of those were then re-run a
+  third time by hand, and two of the four got every Mac they asked for
+  (both were `iOS`, asking for one), a third got one of its three. A second
+  re-run costs a wait and nothing else: a dropped job never started, and
+  one that is not dropped is the job that had to run anyway;
 - at least one job ended **`cancelled` without ever getting a runner**: no
   runner id, no runner name, no step started. That is the job the table's
   second row describes;
@@ -267,8 +394,13 @@ and both are asked: a push moves the tip before its run exists, and a second
 run of one commit adds a run without moving the tip. A read GitHub does not
 answer is no re-run, and the job goes red so it is looked at.
 
-Every completed run gets one line in that job's log saying why it was or was
-not re-run. `ephemeral-mac.yml` is left out: it is a host somebody asked for
+Each of the last three is asked again for the second re-run, of the second
+attempt's own jobs and of the head as it is by then, which may be half an
+hour after the first: a job that got its Mac in the re-run and failed on it
+ends the re-running, and so does a push that arrived while it waited.
+
+Every completed attempt gets one line in that job's log saying why it was or
+was not re-run. `ephemeral-mac.yml` is left out: it is a host somebody asked for
 by hand, and a re-run half an hour later would start a paid Mac nobody is
 waiting for. `test/macos-rerun.test.js` runs the decision against a stand-in
 GitHub API, #2046's case among them, and fails when a workflow with a macOS

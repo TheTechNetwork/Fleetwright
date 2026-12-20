@@ -1,5 +1,5 @@
 // Whether a change to mac-host.yml's paths asks for a Mac: not when every
-// line that changed is a comment or blank.
+// line that changed is a comment or blank, and not for a file no Mac reads.
 //
 // mac-host.yml installs the host for real on GitHub macOS runners, the scarce
 // kind, on any change to its paths. #1952 changed one `# renovate:` comment
@@ -7,6 +7,13 @@
 // that could not have behaved differently. Asked for in so many words: "skip
 // Mac tests for comment-only changes". The `changes` job answers with
 // scripts/comment-only.mjs; the three jobs after it read the answer.
+//
+// AND #2190 changed install/fleetwright-vm-join, which a Linux machine runs at
+// its first boot, and was never given any of the three Macs it asked for.
+// scripts/mac-reads.json says, for every file under install/, whether a Mac
+// reads it and why; `changes` leaves out the ones no Mac reads before it
+// asks about comments. The table is held to the directory here, so a new
+// file has to be given a row, and until it has one it is a Mac's.
 //
 // Both halves are run here rather than read: the job's shell, taken out of
 // the workflow as written, against a throwaway repository holding the real
@@ -26,6 +33,7 @@ import { load } from 'js-yaml';
 
 import { jobRuns } from './helpers/job-if.js';
 import { codeLines, languageOf } from '../scripts/comment-only.mjs';
+import { TABLE, parseTable, rowFor } from '../scripts/mac-reads.mjs';
 
 const ROOT = new URL('..', import.meta.url);
 const read = (/** @type {string} */ f) => readFileSync(new URL(f, ROOT), 'utf8');
@@ -37,7 +45,7 @@ const STEP = WORKFLOW.jobs.changes?.steps?.find((/** @type {any} */ s) => s.id =
 
 test('every job but changes is skipped when changes says only comments changed, and runs on any other answer', () => {
   const jobs = Object.keys(WORKFLOW.jobs).filter((j) => j !== 'changes');
-  const macs = jobs.filter((j) => String(WORKFLOW.jobs[j]['runs-on']).startsWith('macos'));
+  const macs = jobs.filter((j) => /^(macos|xcode)-/.test(String(WORKFLOW.jobs[j]['runs-on'])));
   assert.ok(macs.length >= 2, `the workflow's macOS jobs are ${macs.join(', ')}`);
   for (const name of jobs) {
     const job = WORKFLOW.jobs[name];
@@ -95,6 +103,54 @@ test('every file in the paths today is read by the comment reader, or named as o
   }
 });
 
+// ── the files no Mac reads ───────────────────────────────────────────────────
+
+test('every file under install/ has a row saying whether a Mac reads it, and every row has a file', () => {
+  // THE DEFAULT IS A MAC'S: a file with no row runs the Macs. This is what
+  // makes somebody write the row, with the reason, when the file is added,
+  // instead of the table quietly covering less of the directory every month.
+  const rows = parseTable(read(TABLE));
+  const files = execFileSync('git', ['ls-files', '-z', 'install'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
+  assert.ok(files.length > 40, `git lists ${files.length} files under install/`);
+  for (const f of files) {
+    assert.ok(rowFor(rows, f), `${f} has no row in ${TABLE}. Trace whether a Mac reads it (install.sh, bootstrap.sh, uninstall.sh, the updater, the watchdog) and add { path, mac, why }; until then a change to it asks for the Macs`);
+  }
+  // A row for a file that is gone is a reason nobody can check any more.
+  for (const row of rows) {
+    const has = row.path.endsWith('/') ? files.some((f) => f.startsWith(row.path)) : files.includes(row.path);
+    assert.ok(has, `${TABLE} has a row for ${row.path}, and no such file is tracked`);
+  }
+  // A directory row decides for files nobody has looked at yet, so each one
+  // is named here with the reason it may: one is copied whole by the
+  // installer on every platform, so it can only run the Macs; the other is
+  // written by scripts/build-pve-edge.mjs, by the dozen.
+  assert.deepEqual(rows.filter((r) => r.path.endsWith('/')).map((r) => [r.path, r.mac]), [['install/profiles/', true], ['install/pve-edge/', false]]);
+});
+
+test('what a Mac job runs out of install/ is never a file the table says no Mac reads', () => {
+  // The other direction, from the workflow itself: a row flipped by mistake
+  // for the installer would skip every Mac for the installer.
+  const rows = parseTable(read(TABLE));
+  const macs = Object.values(WORKFLOW.jobs).filter((/** @type {any} */ j) => /^(macos|xcode)-/.test(String(j['runs-on'])));
+  const named = new Set(macs.flatMap((/** @type {any} */ j) => j.steps.flatMap((/** @type {any} */ s) =>
+    String(s.run ?? '').split('\n').filter((l) => !/^\s*#/.test(l)).flatMap((l) => l.match(/\binstall\/[\w@.-]+/g) ?? []))));
+  assert.deepEqual([...named].sort(), ['install/bootstrap.sh', 'install/install.sh', 'install/uninstall.sh']);
+  for (const f of named) assert.equal(rowFor(rows, f)?.mac, true, `${f} is run by a Mac job, and ${TABLE} does not say a Mac reads it`);
+});
+
+test('the table takes rows for install/ alone, each with its reason, and refuses anything else', () => {
+  const row = { path: 'install/x.service', mac: false, why: 'a systemd unit' };
+  assert.deepEqual(parseTable(JSON.stringify([row])), [row]);
+  for (const [what, bad] of /** @type {Array<[string, any]>} */ ([
+    // Everything else in the workflow's paths is what the Mac jobs run.
+    ['a file outside install/', [{ ...row, path: 'bin/fleetwright' }]],
+    ['no reason', [{ ...row, why: ' ' }]],
+    ['a guess instead of yes or no', [{ ...row, mac: 'linux' }]],
+    ['two rows for one file', [row, { ...row, mac: true }]],
+    ['not a list', { 'install/x.service': false }],
+  ])) assert.throws(() => parseTable(JSON.stringify(bad)), /scripts\/mac-reads\.json/, what);
+});
+
 // ── the job's shell ──────────────────────────────────────────────────────────
 
 const GIT = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false'];
@@ -135,8 +191,9 @@ const FIXTURE_JS = [
  * @param {(git: (...a: string[]) => string, write: (f: string, s: string) => void) => void} o.change
  * @param {'push' | 'pull_request' | 'workflow_dispatch' | 'schedule'} [o.event]
  * @param {'first' | 'head~1' | 'none' | 'unanswered' | ((git: (...a: string[]) => string) => string)} [o.green]
+ * @param {boolean} [o.table]  false for a base from before scripts/mac-reads.json existed: the change brings it
  */
-function decide({ change, event = 'push', green = 'first' }) {
+function decide({ change, event = 'push', green = 'first', table = true }) {
   const dir = mkdtempSync(path.join(tmpdir(), 'mac-host-changes-'));
   try {
     const repo = path.join(dir, 'repo');
@@ -147,7 +204,8 @@ function decide({ change, event = 'push', green = 'first' }) {
       writeFileSync(path.join(repo, f), s);
     };
     git('init', '-q', '-b', 'main');
-    for (const f of ['.github/workflows/mac-host.yml', 'scripts/comment-only.mjs', 'install/install.sh']) write(f, read(f));
+    for (const f of ['.github/workflows/mac-host.yml', 'scripts/comment-only.mjs', 'scripts/mac-reads.mjs', 'install/install.sh', 'install/fleetwright-vm-join']) write(f, read(f));
+    if (table) write(TABLE, read(TABLE));
     write('install/fixture.sh', FIXTURE_SH);
     write('src/core/update.js', FIXTURE_JS);
     write('bin/fleetwright', `#!/usr/bin/env node\n// The CLI.\nconsole.log('hi');\n`);
@@ -250,8 +308,72 @@ const inBlock = (opener, re) => (/** @type {string[]} */ lines) => {
 /** One character different: the last. @param {string} l */
 const oneChar = (l) => l.slice(0, -1) + (l.endsWith('x') ? 'y' : 'x');
 
-/** @type {Array<[string, Parameters<typeof decide>[0], 'true' | 'false']>} */
+/** One commit giving a file's row in the table a different answer. @param {string} file @param {boolean} mac */
+const reclassify = (file, mac) =>
+  (/** @type {(...a: string[]) => string} */ git, /** @type {(f: string, s: string) => void} */ write) => {
+    const rows = JSON.parse(read(TABLE)).filter((/** @type {any} */ r) => r.path !== file);
+    write(TABLE, JSON.stringify([...rows, { path: file, mac, why: 'said by the change under test' }]));
+    git('add', '-A');
+    git('commit', '-qm', `${file} in the table`);
+  };
+/** One commit adding a line of code to the script a Linux machine runs at its first boot. */
+const vmJoin = editLine('install/fleetwright-vm-join', first(/^set -[a-z]/), (l) => `${l}\n: a line of code`);
+
+/**
+ * Each case, the answer, and for a "false" which of the two reasons the
+ * summary gives: only comments changed (the default), no Mac reads the files,
+ * or both.
+ * @type {Array<[string, Parameters<typeof decide>[0], 'true' | 'false', ('no Mac' | 'both')?]>}
+ */
 const CASES = [
+  // THE ONE THAT WAS NEVER GIVEN A MAC: #2190, whose files were these seven.
+  ['install/fleetwright-vm-join with docs, a script and a test, as #2190 changed it', {
+    event: 'pull_request',
+    change: (git, write) => {
+      for (const f of ['docs/ci.md', 'docs/hypervisors.md', 'docs/proxmox.md', 'docs/security.md', 'scripts/lasting-smoke.mjs', 'test/lasting-host.test.js']) write(f, 'changed\n');
+      git('add', '-A');
+      vmJoin(git, write);
+    },
+  }, 'false', 'no Mac'],
+  ['a file no Mac reads and a code line in install.sh', {
+    change: (git, write) => {
+      vmJoin(git, write);
+      editLine('install/install.sh', first(/^set -[a-z]/), (l) => l.replace(/^set -/, 'set -x'))(git, write);
+    },
+  }, 'true'],
+  ['a file no Mac reads and a comment in install.sh', {
+    change: (git, write) => {
+      vmJoin(git, write);
+      editLine('install/install.sh', first(/^# renovate: /), oneChar)(git, write);
+    },
+  }, 'false', 'both'],
+  // Generated by the dozen, so the directory has the row and a new one is covered.
+  ['a new file among the generated Proxmox configurations', {
+    change: (git, write) => { write('install/pve-edge/edge-o9c9.xml', '<opnsense/>\n'); git('add', '-A'); git('commit', '-qm', 'add'); },
+  }, 'false', 'no Mac'],
+  // THE TABLE HAS TO HAVE SAID SO AT THE BASE TOO, or a change could move a
+  // file out of the Macs' sight and edit it in one go.
+  ['a file moved to "no Mac reads it" by the change that edits it', {
+    change: (git, write) => {
+      reclassify('install/fleetwright.plist', false)(git, write);
+      edit('install/fleetwright.plist', '<!-- a comment -->', '<key>RunAtLoad</key>')(git, write);
+    },
+  }, 'true'],
+  ['a file added together with its row', {
+    change: (git, write) => {
+      write('install/fleetwright-new.service', '[Unit]\n');
+      reclassify('install/fleetwright-new.service', false)(git, write);
+    },
+  }, 'true'],
+  // This is the change that brings the table: nothing before it agreed.
+  ['a file no Mac reads, compared with a commit from before the table', {
+    table: false,
+    change: (git, write) => { write(TABLE, read(TABLE)); git('add', '-A'); vmJoin(git, write); },
+  }, 'true'],
+  ['a file no Mac reads when the table cannot be read', {
+    change: (git, write) => { write(TABLE, '[{ "path": '); git('add', '-A'); vmJoin(git, write); },
+  }, 'true'],
+
   // THE ONE THAT WAITED HOURS: #1952, one `# renovate:` comment in the installer.
   ['a `# renovate:` comment in install.sh, as #1952 changed it',
     { change: editLine('install/install.sh', first(/^# renovate: /), oneChar) }, 'false'],
@@ -331,15 +453,25 @@ const CASES = [
   ['a scheduled run', { event: 'schedule', change: edit('install/fixture.sh', '# What this script is for.', '# What it is for.') }, 'true'],
 ];
 
-for (const [name, setup, want] of CASES) {
+for (const [name, setup, want, why] of CASES) {
   test(`changes on ${name}: code=${want}`, () => {
     assert.ok(STEP, 'mac-host.yml has no `changes` job with a `what` step');
     const { code, summary, log } = decide(setup);
     assert.equal(code, want, `${name}\n${log}`);
     // The reason is on the run's summary page, not only in a log.
     if (want === 'false') {
-      assert.match(summary, /^macOS tests skipped: since .+, every line that changed in .+ is a comment or blank/m, summary);
-      assert.match(log, /^::notice title=macOS tests skipped::every changed line in .+ is a comment or blank$/m, log);
+      const [said, notice] = {
+        comments: [/^macOS tests skipped: since .+, every line that changed in .+ is a comment or blank, so a Mac would install and run the same code/m,
+          /^::notice title=macOS tests skipped::every changed line in .+ is a comment or blank$/m],
+        'no Mac': [/^macOS tests skipped: since .+, no Mac reads what changed \(install\/\S+; scripts\/mac-reads\.json has the reason for each\), so a Mac would install and run the same code/m,
+          /^::notice title=macOS tests skipped::no Mac reads install\/\S+$/m],
+        both: [/^macOS tests skipped: since .+, no Mac reads install\/fleetwright-vm-join \(.+\), and every line that changed in install\/install\.sh is a comment or blank, so a Mac would/m,
+          /^::notice title=macOS tests skipped::no Mac reads install\/fleetwright-vm-join, and every changed line in install\/install\.sh is a comment or blank$/m],
+      }[why ?? 'comments'];
+      assert.match(summary, said, summary);
+      assert.match(log, notice, log);
+      // And for each file no Mac reads, the row's reason.
+      if (why) assert.match(summary, /^- install\/\S+: no Mac reads it\. \S/m, summary);
     } else {
       assert.match(summary, /^The macOS jobs run: /m, summary);
       assert.doesNotMatch(log, /::notice title=macOS tests skipped/, log);

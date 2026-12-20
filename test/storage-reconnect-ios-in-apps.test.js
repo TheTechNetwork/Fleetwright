@@ -143,7 +143,8 @@ test('iOS: a storage-lost push is answered as a pool-lost one, and storage-back 
   // storage page's button is, so an older machine is refused rather than
   // reconnecting the servers alone.
   assert.match(answers, /static func forStorage\(_ kind: String\) -> Bool \{ kind == "storage-lost" \}/);
-  assert.match(bare(read('apps/ios/Fleetwright/FleetwrightApp.swift')), /PoolAsk\(address: address, reconnect: true, via: host\.isEmpty \? nil : host, storage: storage\)/);
+  // That the press opens the reconnect for storage is run, by
+  // NotificationRouteTests (a storage-lost push under Reconnect).
   assert.match(bare(read('apps/ios/Fleetwright/MachinesView.swift')), /AddHypervisorView\(settings: settings, reconnectFor: ask\.address, via: ask\.via, storage: ask\.storage\)/);
   // The coordinator sends the same category for it, once it sends it.
   const core = read('src/fleet/coordinator/core.js');

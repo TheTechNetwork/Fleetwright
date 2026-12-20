@@ -805,10 +805,9 @@ test('a notification about an approval opens Approvals, and one about a budget o
   assert.match(CORE, /kind: 'budget', [^\n]*member: \w+\.id \}/, 'the fleet no longer sends a budget’s notification as kind budget with its member');
 
   // iOS: each kind names a page under You, and You opens that page.
-  const iApprovals = named(IOS, /if kind == "approval" \{ return (\w+)\(\) \}/, 'iOS does not open anything for an approval’s notification');
-  const iPage = named(bodyOf(IOS, iApprovals), /userInfo: \["you": (\w+)\]/, 'iOS’s approval notification does not open a page under You');
+  const iPage = named(IOS, /if kind == "approval" \{ return \.you\((\w+)\) \}/, 'iOS’s approval notification does not open a page under You');
   assert.match(IOS, new RegExp(`\\} else if \\w+ == ${iPage} \\{\\s*(\\w+)\\(settings: settings\\)`), 'iOS’s You does not open Approvals for it');
-  assert.match(IOS, /if kind == "budget", let (\w+) = info\["member"\] as\? String, (\w+)\((\w+) \+ \1\) != nil \{\s*return \w+\((?:\w+: )?\1\)/, 'iOS does not open a member’s page for a budget’s notification, or opens one by an id it did not check');
+  assert.match(IOS, /if kind == "budget", let (\w+) = info\["member"\] as\? String, (\w+)\((\w+) \+ \1\) != nil \{\s*return \.you\(\3 \+ \1\)/, 'iOS does not open a member’s page for a budget’s notification, or opens one by an id it did not check');
   const iMember = named(IOS, /if kind == "budget", let \w+ = info\["member"\] as\? String, (\w+)\(/, 'iOS does not check a member’s id from a notification');
   assert.match(IOS, new RegExp(`\\} else if let (\\w+) = ${iMember}\\(\\w+\\) \\{\\s*\\w+\\(settings: settings, id: \\1\\)`), 'iOS’s You does not open the member’s page for it');
   // The id is held to what a member's id is made of, and to its length.

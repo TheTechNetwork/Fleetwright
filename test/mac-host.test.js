@@ -7,7 +7,7 @@
 // `platform` block, and `platform` as the reason it runs no sandbox — and has
 // the installer's root half and the update watchdog run there. What only a Mac
 // can prove is .github/workflows/mac-host.yml's: it installs with the phone's
-// line, updates from the app and watches the watchdog revert, on a macos-26
+// line, updates from the app and watches the watchdog revert, on an xcode-27
 // runner. What is proved here is everything that does not need one: the block
 // on both operating systems, the reason and the /sandbox refusal through the
 // hub a Mac runs, the shape the sidecar holds the block to, the Darwin branch

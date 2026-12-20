@@ -204,8 +204,11 @@ final class EgressScreensTests: XCTestCase {
 /// with the text size and the theme set as a person sets them (the window's
 /// traits, which the system's own dialogs inherit too). Tall enough that a
 /// list lays out every row, so nothing has to be scrolled to.
+///
+/// NOT PRIVATE TO THIS FILE: TappedNotificationScreenTests hosts the whole
+/// app with it, and reads the same tree.
 @MainActor
-private final class Screen {
+final class Screen {
     struct Element {
         let label: String
         let frame: CGRect
@@ -218,7 +221,12 @@ private final class Screen {
 
     /// `tall` lays a long page out whole; a screen's own height is what the
     /// pixels are read from, which is what a window off the screen may not draw.
-    init<V: View>(_ view: V, size: UIContentSizeCategory, style: UIUserInterfaceStyle, tall: Bool = true) async throws {
+    ///
+    /// A PAGE IS HOSTED IN A STACK, as the app pushes it. `whole` is the app
+    /// from its root, which brings its own tabs and stacks, at a phone's
+    /// width whichever simulator this is: unfolded, a Duo would put the list
+    /// and its page side by side in a window too narrow for both.
+    init<V: View>(_ view: V, size: UIContentSizeCategory, style: UIUserInterfaceStyle, tall: Bool = true, whole: Bool = false) async throws {
         _ = Accessibility.on
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first,
                                   "the app these tests run in has no scene")
@@ -226,7 +234,8 @@ private final class Screen {
         window.frame = CGRect(x: 0, y: 0, width: 390, height: tall ? 5000 : 844)
         window.traitOverrides.preferredContentSizeCategory = size
         window.traitOverrides.userInterfaceStyle = style
-        window.rootViewController = UIHostingController(rootView: NavigationStack { view })
+        if whole { window.traitOverrides.horizontalSizeClass = .compact }
+        window.rootViewController = UIHostingController(rootView: whole ? AnyView(view) : AnyView(NavigationStack { view }))
         window.makeKeyAndVisible()
         await settle()
     }
