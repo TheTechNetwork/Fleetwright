@@ -1163,7 +1163,9 @@ export class McpServer {
     // placed by one (fleet_engine_signin) went on beside the intent and was
     // read by nothing. It is a parameter the tool does not take, and is said
     // to be one.
-    const unknown = [...Object.keys(params), ...(tag !== undefined && !('tag' in declared) ? ['tag'] : [])].filter((k) => !(k in declared));
+    // OWN PROPERTIES ONLY: `in` also finds what every object inherits, so an
+    // argument named `constructor` or `toString` passed as declared.
+    const unknown = [...Object.keys(params), ...(tag !== undefined && !Object.hasOwn(declared, 'tag') ? ['tag'] : [])].filter((k) => !Object.hasOwn(declared, k));
     if (unknown.length) {
       const near = (/** @type {string} */ bad) => {
         // Name the likely intent rather than only the mistake. `session` and

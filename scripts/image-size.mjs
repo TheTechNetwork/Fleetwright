@@ -91,12 +91,13 @@ export const IMAGES = {
     touches: /^sandbox\/egress\//,
   },
   // The Worker's bundle, which is what worker.yml's `changes` filter names:
-  // worker/ and the three directories of src/ the bundle imports from.
+  // worker/, the three directories of src/ the bundle imports from, and the
+  // one file of sandbox/ it imports, which the Containerfile copies alone.
   coordinator: {
     label: 'Coordinator container',
     file: 'worker/Containerfile',
     context: '.',
-    touches: /^(worker\/|src\/(fleet|core|mcp)\/|openapi\.json$|package(-lock)?\.json$)/,
+    touches: /^(worker\/|src\/(fleet|core|mcp)\/|sandbox\/mcp-wire\.mjs$|openapi\.json$|package(-lock)?\.json$)/,
   },
   // A MACHINE IS BUILT FROM A RELEASE, which is what a packaged box builds it
   // from: the tarball tools/build-host-package.mjs makes, laid out by the
