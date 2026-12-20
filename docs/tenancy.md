@@ -442,6 +442,13 @@ What would make it stronger, none of it built:
 5. **Self-hosting**, which remains the answer for anybody who will not trust
    the operator.
 
+**Zero knowledge for hosted fleets** goes further than items 1, 2 and 4:
+what a hosted fleet's people and sessions write sealed on their phones and
+machines, keys vouched for by the fleet's own admins instead of the minter,
+and the operator left with routing metadata. It is designed in
+[`zero-knowledge.md`](./zero-knowledge.md), which the owner adopted on 20
+December 2026. It is not built, and until it ships no second fleet is made.
+
 **Shared between fleets, by design or not yet split:**
 
 - **Each fleet has its own organization tree.** The minter keeps who

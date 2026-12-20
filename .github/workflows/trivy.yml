@@ -1,0 +1,330 @@
+name: Trivy
+
+# WHICH OF WHAT IS HERE NOW HAS A KNOWN PROBLEM. Asked for in so many words:
+# "We should use trivy side by side with renovate". Renovate moves versions
+# forward and says nothing about the ones it has not moved; this says which
+# package in a lockfile or an image has a published vulnerability, which
+# Containerfile is written a way Trivy's checks object to, and whether
+# anybody committed a secret. scripts/trivy.mjs is what runs and says what
+# fails and why; this file is when, on what, and with which permissions.
+#
+# WHAT IS SCANNED
+#
+#   repository   the three npm lockfiles (the root's, worker/, push-relay/),
+#                development dependencies included, since they build what
+#                ships; the four Containerfiles, by Trivy's Dockerfile checks;
+#                every tracked file, for a secret
+#   image        what is installed in each image this repository builds: the
+#                session image (the variant with a browser and both engines,
+#                which holds everything the other three do), the egress
+#                proxy, the coordinator's container and the machine image,
+#                base image and operating-system packages included
+#
+# AND WHAT IS NOT, because Trivy has nothing to read: the Android app's
+# Gradle dependencies (there is no gradle.lockfile) and the iOS app's Swift
+# packages (Package.resolved is generated with the Xcode project and not
+# committed); the edge router's disk image, which is FreeBSD; and the
+# workflows themselves, which Trivy has no checks for and CodeQL's `actions`
+# analysis reads (codeql.yml). docs/ci.md, "Trivy", says what would bring
+# each of the first two in.
+#
+# WHEN
+#
+#   pull request   the repository, at the commit the pull request is merged
+#                  onto and again with it, and the job fails for a critical
+#                  or high finding with a fix that only the second scan has.
+#                  The images the pull request's files go into are built and
+#                  scanned too, and fail nothing.
+#   merge queue    the repository, the same comparison, so `Trivy passed`
+#                  can be required without a queue waiting on it for ever.
+#   push to main   the repository, so every commit on main has an analysis
+#                  for a pull request's alerts to be compared with.
+#   every day      everything, against main: a CVE is published without any
+#                  commit here. The session image is the one a box pulls,
+#                  from GHCR, and not a fresh build, because the question
+#                  is what the image already out there holds. Fails for no
+#                  finding; the findings are under Security, Code scanning.
+#
+# NO PATHS FILTER AT THE TRIGGER, for the reason codeql.yml gives: a workflow
+# that does not trigger reports nothing, and a check that reports nothing
+# cannot be required. The repository's two scans take seconds.
+#
+# LINUX ONLY. Nothing here needs a Mac, and the Macs are the scarce kind
+# (docs/ci.md).
+#
+# HOW TRIVY GETS HERE, after March 2026. That month the tags of
+# aquasecurity/trivy-action and aquasecurity/setup-trivy were moved to
+# commits that stole the secrets of every workflow that used them, and a
+# malicious Trivy v0.69.4 was published as a release, with packages and
+# images, for about three hours (GHSA-69fq-xp46-6x23, CVE-2026-33634). So:
+#
+#   * No action of Aqua's. `scripts/trivy.mjs install` downloads one file
+#     by version and refuses it unless its SHA-256 is the one pinned beside
+#     the version, before anything is unpacked. Renovate moves the version
+#     once a release is three days old and scripts/pin-trivy.mjs writes the
+#     digest (renovate-pin.yml); test/trivy.test.js fails a version without
+#     its digest.
+#   * Every action here is GitHub's own and is named by commit, with the
+#     version beside it for Renovate and for a reader. The rest of the
+#     repository pins by tag; this is the workflow where a moved tag has
+#     already happened to the tool it runs.
+#   * NO JOB THAT RUNS TRIVY CAN WRITE ANYTHING, and none is given a token:
+#     `contents: read` and nothing else, the checkout keeps no credentials,
+#     and trivy.mjs strips GITHUB_TOKEN from Trivy's environment. The upload
+#     to code scanning is a job of its own that never has the binary.
+#   * `pull_request`, never `pull_request_target`, and no secret is read
+#     anywhere in this file, so a fork's pull request runs it as it is. The
+#     one thing a fork does not get is the upload, which its token cannot
+#     make; its findings are in the job's log and summary.
+#
+# THE DATABASE comes from Google's mirror of it, then GitHub's registry
+# (trivy.mjs, DB_REPOSITORIES), two gigabytes unpacked and rebuilt upstream
+# every six hours. The daily run saves it to the Actions cache under the
+# day's name; every other run restores the newest and Trivy itself fetches
+# a new one only when the copy is past the day it says it is good for. A
+# pull request never writes a cache: its copy would be scoped to it, one
+# for every pull request, and would push out the caches sandbox.yml builds
+# from. `prune` keeps one.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  schedule:
+    # 08:23 UTC: after the database's 07:00 build, before anybody reads. And
+    # hours after sandbox.yml's weekly rebuild of the session image (Monday,
+    # 03:47 UTC), so Monday's scan is of the image that run published and
+    # not the one it replaced; test/sandbox-args.test.js holds the two apart.
+    - cron: '23 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # As codeql.yml: a pull request's new push replaces its last run, and a run
+  # on main gets a group of its own, since a pending run is cancelled by the
+  # next one in its group whatever `cancel-in-progress` says.
+  group: trivy-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Which images this run scans: on a pull request the ones its files go
+  # into, on the daily run and by hand all of them, otherwise none.
+  plan:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      images: ${{ steps.which.outputs.images }}
+      targets: ${{ steps.which.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request is checked out as its merge with the base, so its
+          # first parent is the base and one commit back is enough.
+          fetch-depth: 2
+          persist-credentials: false
+      - id: which
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -eu
+          case "$EVENT" in
+            pull_request) images=$(node scripts/trivy.mjs which HEAD^1 HEAD) ;;
+            schedule|workflow_dispatch) images=$(node scripts/trivy.mjs which --all) ;;
+            *) images='[]' ;;
+          esac
+          echo "images: $images"
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+          echo "targets=$(jq -cn --argjson images "$images" '["repository"] + $images')" >> "$GITHUB_OUTPUT"
+
+  # The lockfiles, the Containerfiles and the secrets, and the one job here
+  # that can fail for a finding.
+  repository:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history in a merge queue, whose base is not one commit
+          # back when other pull requests are queued ahead.
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
+          persist-credentials: false
+      - name: Trivy, the pinned release, checked before it is unpacked
+        run: |
+          set -eu
+          node scripts/trivy.mjs install "$RUNNER_TEMP/trivy"
+          echo "$RUNNER_TEMP/trivy" >> "$GITHUB_PATH"
+      - id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - name: The database, from the cache the daily run saves
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/trivy/db
+          key: trivy-db-${{ steps.day.outputs.day }}
+          restore-keys: trivy-db-
+      - name: The tree this change is compared with
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          EVENT: ${{ github.event_name }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -eu
+          if [ "$EVENT" = merge_group ]; then base=$QUEUE_BASE; else base=$(git rev-parse HEAD^1); fi
+          git worktree add -q --detach "$RUNNER_TEMP/base" "$base"
+          echo "compared with $base"
+          echo "BASE_TREE=$RUNNER_TEMP/base" >> "$GITHUB_ENV"
+      - name: Scan, and fail only for what this change brings
+        run: node scripts/trivy.mjs repository "$RUNNER_TEMP/out"
+      # Kept when the step above failed too: the failing finding is in it.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-repository
+          path: ${{ runner.temp }}/out/
+          retention-days: 7
+      - name: Today's database, for every run until tomorrow's
+        if: github.event_name == 'schedule'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/trivy/db
+          key: trivy-db-${{ steps.day.outputs.day }}
+
+  # One job to an image. Reports, and fails for nothing it finds; it is red
+  # only when the image did not build or could not be read, which is "cannot
+  # tell" and not "nothing found" (C-5 in CLAUDE.md).
+  image:
+    needs: plan
+    if: needs.plan.outputs.images != '[]'
+    name: image (${{ matrix.image }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.images) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The machine image is built from a release, which the packager makes,
+      # for the Node that makes it (image-size.mjs, IMAGES.machine).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
+      - name: Trivy, the pinned release, checked before it is unpacked
+        run: |
+          set -eu
+          node scripts/trivy.mjs install "$RUNNER_TEMP/trivy"
+          echo "$RUNNER_TEMP/trivy" >> "$GITHUB_PATH"
+      - id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - name: The database, from the cache the daily run saves
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/trivy/db
+          key: trivy-db-${{ steps.day.outputs.day }}
+          restore-keys: trivy-db-
+      - name: Build it, or pull the one a box pulls, and scan what is in it
+        env:
+          IMAGE: ${{ matrix.image }}
+          # The published image on the daily run and by hand, where there is
+          # one (the session image); a pull request's is built from its tree.
+          PUBLISHED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        run: node scripts/trivy.mjs image "$IMAGE" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-${{ matrix.image }}
+          path: ${{ runner.temp }}/out/
+          retention-days: 7
+
+  # TO CODE SCANNING, each scan under a category of its own beside CodeQL's
+  # (`trivy-repository`, `trivy-session`, ...), so an alert that one scan
+  # stops reporting is closed by that scan and no other.
+  #
+  # The one job with `security-events: write`, and it never has Trivy: it
+  # downloads what the jobs above wrote and hands it to GitHub's own action.
+  # Not from a fork's pull request, whose token cannot upload, and not in a
+  # merge queue, whose branch is gone in minutes.
+  #
+  # A PULL REQUEST THAT TOUCHES NO IMAGE UPLOADS NO IMAGE'S SCAN, and code
+  # scanning then notes on it that a configuration on main was not found.
+  # That is the same note CodeQL's Swift leaves on every pull request here,
+  # and it is true: the image was not rebuilt, so nothing new is known of it.
+  report:
+    needs: [plan, repository, image]
+    if: >
+      !cancelled() && needs.plan.result == 'success' && github.event_name != 'merge_group' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    name: report (${{ matrix.target }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    steps:
+      # The files the findings are in, which the upload reads to tell an
+      # alert that moved down a file from a new one.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trivy-${{ matrix.target }}
+          path: ${{ runner.temp }}/trivy
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/trivy/${{ matrix.target }}.sarif
+          category: trivy-${{ matrix.target }}
+
+  # One copy of the database in the cache, the one just saved. Each is some
+  # two hundred megabytes of the ten gigabytes every cache in this
+  # repository shares, and a week of them would cost sandbox.yml its layers.
+  # `actions: write` is what deleting a cache takes; nothing else runs here.
+  prune:
+    needs: repository
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete every saved database but the newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          gh api "repos/$REPO/actions/caches?key=trivy-db-&sort=created_at&direction=desc&per_page=100" \
+            --jq '.actions_caches[1:][] | "\(.id) \(.key)"' | while read -r id key; do
+            echo "deleting $key"
+            gh api -X DELETE "repos/$REPO/actions/caches/$id" > /dev/null
+          done
+
+  # A NAME THAT DOES NOT MOVE, for the reason `CI passed` exists (docs/ci.md,
+  # "The merge gate"): a ruleset can require this one check whatever the
+  # jobs above come to be called. `if: always()`, skipped counts as passed,
+  # and a failed or cancelled job does not.
+  gate:
+    name: Trivy passed
+    needs: [plan, repository, image, report, prune]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job above either passed or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -eu
+          echo "results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in
+              success|skipped) ;;
+              *) echo "::error::a job this gate depends on reported '$r'"; exit 1 ;;
+            esac
+          done
