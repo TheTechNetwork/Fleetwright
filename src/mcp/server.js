@@ -1235,9 +1235,25 @@ export class McpServer {
     // (scheduler.js mayActOn) and this tool's description promised it. The
     // coordinator stays the authority: it narrows a send to the sender's
     // sessions whatever this says.
+    //
+    // A NAME ON TWO BOXES IS NOT SOMEBODY ELSE'S. The fleet answers the
+    // question about it with `ambiguous_session`, and that was read as "not
+    // yours", so an agent was told its own session belonged to somebody who
+    // was probably still using it. Not known either way, it is said as not
+    // known (C-5), in the fleet's own words, which name the boxes and the way
+    // out. The box the caller named goes with the question, as it goes with
+    // the verb.
     if (tool.verb === 'stop' || tool.verb === 'forget' || tool.verb === 'send') {
       const named = String(params.name || '');
-      if (!this.started.has(named) && !(await this.#createdByMe(named, { startedToo: tool.verb === 'send' }))) {
+      const mine = this.started.has(named) ? { yes: true } : await this.#createdByMe(named, { startedToo: tool.verb === 'send', host: host ? String(host) : null });
+      if (mine.ambiguous !== undefined) {
+        return this.#text(
+          `${named} is the name of a session on more than one box, so whether it is yours could not be told, and nothing was ` +
+            `${tool.verb === 'send' ? 'sent' : tool.verb === 'stop' ? 'stopped' : 'forgotten'}. The fleet says: ${mine.ambiguous}`,
+          true,
+        );
+      }
+      if (!mine.yes) {
         return this.#text(
           `${named || 'that session'} was not started in this conversation, and the fleet does not record it ` +
             `as yours, so it is not yours to ${tool.verb === 'send' ? 'send a message to' : tool.verb}. It belongs to somebody who is probably still using it.`,
@@ -1627,26 +1643,36 @@ export class McpServer {
    * nobody. Only for a session that has a member, as the coordinator's own
    * rule reads it (scheduler.js mayActOn).
    *
+   * `host` is the box the caller named, asked about as the verb will be.
+   * When the fleet still cannot say which session the name means
+   * (`ambiguous_session`), the answer is neither yes nor no: `ambiguous`
+   * carries the fleet's own sentence, for the caller to be told.
+   *
    * @param {string} name
-   * @param {{ startedToo?: boolean }} [how]
+   * @param {{ startedToo?: boolean, host?: string|null }} [how]
+   * @returns {Promise<{ yes: boolean, ambiguous?: undefined } | { ambiguous: string, yes?: undefined }>}
    */
-  async #createdByMe(name, { startedToo = false } = {}) {
-    if (!name) return false;
+  async #createdByMe(name, { startedToo = false, host = null } = {}) {
+    const no = { yes: false };
+    if (!name) return no;
     const me = await this.#whoAmI();
-    if (!me?.email) return false;
+    if (!me?.email) return no;
     /** @type {any} */
     let reply;
     try {
-      reply = await this.#intent('status', { name }, null);
+      reply = await this.#intent('status', { name }, host);
     } catch {
-      return false;
+      return no;
     }
-    if (!reply || reply.ok === false) return false;
+    if (reply?.ok === false && reply.error?.code === 'ambiguous_session') {
+      return { ambiguous: String(reply.text || `More than one box has a session called "${name}".`) };
+    }
+    if (!reply || reply.ok === false) return no;
     const session = sessionFrom(reply, name);
     const creator = String(session?.createdBy ?? '').toLowerCase();
-    if (creator === `fleet:${me.email}` || creator === me.email) return true;
-    if (!startedToo || typeof session?.member !== 'string' || !session.member) return false;
-    return String(session.startedBy ?? '').toLowerCase() === `fleet:${me.email}`;
+    if (creator === `fleet:${me.email}` || creator === me.email) return { yes: true };
+    if (!startedToo || typeof session?.member !== 'string' || !session.member) return no;
+    return { yes: String(session.startedBy ?? '').toLowerCase() === `fleet:${me.email}` };
   }
 
   /**
