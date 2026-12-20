@@ -81,11 +81,17 @@ class CheckpointScreenTest(private val theme: String) {
     }
 
     /** The section holding its own choices, as New session does, at twice the text in [theme]. */
-    private fun show(offer: Checkpoints.Offer = Checkpoints.Offer.Drawn, every: Int = 0, branch: String = "", allowPublic: Boolean = false) {
+    private fun show(
+        offer: Checkpoints.Offer = Checkpoints.Offer.Drawn,
+        every: Int = 0,
+        branch: String = "",
+        allowPublic: Boolean = false,
+        fontScale: Float = 2f,
+    ) {
         // One screen at a time: a second show replaces the first.
         scenario?.close()
         RuntimeEnvironment.setQualifiers("+$theme")
-        RuntimeEnvironment.setFontScale(2f)
+        RuntimeEnvironment.setFontScale(fontScale)
         scenario = ActivityScenario.launch(ComponentActivity::class.java).onActivity {
             it.setContent { FleetwrightTheme { Held(offer, every, branch, allowPublic) } }
         }
@@ -172,6 +178,23 @@ class CheckpointScreenTest(private val theme: String) {
         words(CheckpointWords.PUBLIC_OFF).assertWhole()
         words(CheckpointWords.WHAT).assertWhole()
         compose.onNode(hasText(CheckpointWords.PUBLIC_ON)).assertDoesNotExist()
+    }
+
+    /**
+     * AT THE DEFAULT TEXT TOO, where a control is at its smallest: the iPhone's
+     * Branch field was 22pt tall there in a row that was 44, which only its
+     * test at the default size found. Here the field is Material's outlined
+     * one, 56dp at any text size, and the switch is a row of its own held to
+     * 48dp; both are measured where a finger lands, with every interval.
+     */
+    @Test
+    fun atTheDefaultTextTheFieldTheSwitchAndEveryChoiceAreStillBigEnough() {
+        show(every = 15, fontScale = 1f)
+        compose.onNode(hasSetTextAction() and hasText(CheckpointWords.BRANCH_LABEL)).performScrollTo().assertIsDisplayed().assertTarget()
+        switch().performScrollTo().assertIsDisplayed().assertTarget()
+        button(CheckpointWords.OFF).performScrollTo().assertTarget()
+        button("${CheckpointWords.every(15)} \u2713").performScrollTo().assertTarget()
+        for (n in Checkpoints.EVERY_CHOICES.filter { it != 15 }) button(CheckpointWords.every(n)).performScrollTo().assertTarget()
     }
 
     /** Turning the switch on changes the sentence to who can read it; naming a branch takes the asking away. */
