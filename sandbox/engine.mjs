@@ -783,7 +783,10 @@ export function ask(socketPath, pathname, timeoutMs) {
   /** @type {import('node:http').ClientRequest|null} */
   let req = null;
   const answered = /** @type {Promise<any> & { abort: () => void }} */ (new Promise((resolve) => {
-    req = request({ socketPath, path: pathname, method: 'GET', timeout: timeoutMs }, (res) => {
+    // A connection of its own, closed with the answer: one kept alive from
+    // ask to ask would hold the box's socket open for as long as this
+    // session lives, and a hub being stopped waits for every connection.
+    req = request({ socketPath, path: pathname, method: 'GET', timeout: timeoutMs, agent: false, headers: { connection: 'close' } }, (res) => {
       let text = '';
       res.on('data', (c) => (text += c));
       res.on('end', () => {
