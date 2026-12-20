@@ -220,6 +220,33 @@ test('an MCP task past its time ends, saying so, rather than being unknown', asy
   assert.match(r.result.result.content[0].text, new RegExp(`^This MCP task stopped following ${id} after three hours`));
 });
 
+test('an MCP task that has ended says the same from then on, whatever the job does after', async (t) => {
+  // Its answer was worked out again on every poll from the job as it then
+  // was: one still running three hours on ended saying this stopped
+  // following it, and when the job then finished, the same handle said
+  // "Finished", a second end. The first end is kept in the job's file, as a
+  // cancel's mark is, and answered as it was (SEP-2663: an end is final).
+  const s = await server();
+  t.after(s.close);
+  const dir = path.join(path.dirname(s.work), 'home', '.reverse-api', 'fleetwright-jobs');
+  const { appendFileSync, mkdirSync } = await import('node:fs');
+  mkdirSync(dir, { recursive: true });
+  const id = 'job-00000000-0000-4000-8000-000000000002';
+  // Started four hours ago, and its process is still there (this one's).
+  writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, kind: 'capture', pid: process.pid, started: new Date(Date.now() - 4 * 3_600_000).toISOString(), goal: 'prices' }));
+  writeFileSync(path.join(dir, `${id}.ndjson`), '{"event":"run_started","run_id":"r9"}\n');
+  const get = async () => /** @type {any} */ (await s.rpc('tasks/get', { taskId: id, _meta: TASKS_META })).result;
+  const first = await get();
+  assert.equal(first?.status, 'completed', JSON.stringify(first).slice(0, 300));
+  assert.match(first.result.content[0].text, new RegExp(`^This MCP task stopped following ${id} after three hours`));
+  // The job finishes after all.
+  appendFileSync(path.join(dir, `${id}.ndjson`), '{"event":"result","status":"ok","run_id":"r9","script_path":"/root/.reverse-api/runs/scripts/r9/api_client.py"}\n');
+  assert.match((await s.tool('reverse_api_status', { job: id })).content[0].text, /Finished\./);
+  const later = await get();
+  assert.equal(later.result.content[0].text, first.result.content[0].text);
+  assert.deepEqual(later, first);
+});
+
 test('earlier runs are read through the CLI\'s own JSON', async (t) => {
   const s = await server();
   t.after(s.close);

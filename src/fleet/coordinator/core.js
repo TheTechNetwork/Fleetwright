@@ -38,7 +38,7 @@ import { PendingAuthorizations, authorizeUrl, relayAuthorizeUrl, exchangeCode, c
 import { checkPublicKey, openWith } from '../push-crypto.js';
 import { PROMPT_CATEGORY } from '../push.js';
 import { Authorizations } from '../../mcp/oauth.js';
-import { McpTasks, MCP_TASK_KINDS, MESSAGE_ID_RE, NO_SUCH_MCP_TASK, runOutcome, delegateOutcome, describeStillness, howLong, pollIntervalOf } from './mcp-tasks.js';
+import { McpTasks, MCP_TASK_KINDS, MESSAGE_ID_RE, NO_SUCH_MCP_TASK, runOutcome, delegateOutcome, describeStillness, goneWords, howLong, pollIntervalOf } from './mcp-tasks.js';
 import { buildConfigFrame } from '../protocol/config-frame.js';
 import { HEARTBEAT_PONG } from '../protocol/heartbeat.js';
 import { RunnerTickets, randomHex, hashSecret, constantTimeEqual, TICKETS_FULL } from './runner-tickets.js';
@@ -6123,6 +6123,14 @@ export class CoordinatorCore {
       if (answer?.ok !== false && Array.isArray(answer?.sessions)) {
         this.registry.noteSessions(placement.host?.hostId || '', answer.sessions);
       }
+      // WHOM A MESSAGE WAS SENT FOR, by the id its box gave it (protocol
+      // 36): the intent's actor, which the box records as its sender. A
+      // send's MCP task is made for that person and nobody else
+      // (mcpTaskCreate).
+      const sentFor = spec.verb === 'send' ? actorEmail(spec.actor) : null;
+      if (sentFor && answer?.ok !== false && typeof answer?.messageId === 'string' && MESSAGE_ID_RE.test(answer.messageId) && typeof spec.params?.name === 'string') {
+        this.mcpTasks.noteSent(placement.host?.hostId || '', answer.messageId, spec.params.name, sentFor);
+      }
       // WHERE A TREE'S FIRST SESSION IS, for You › Delegations to name its
       // grant by (org-spawning.js). A display field only.
       const headed = spec.verb === 'start' && typeof spec.params?.tree === 'string' && !spec.spawnGrant && answer?.ok !== false
@@ -7510,11 +7518,26 @@ export class CoordinatorCore {
    * session only that role opens is answered by fleet_await's own loop, as
    * before.
    *
-   * @param {{ email?: string|null, admin?: boolean }} requester @param {string} session @param {string} hostId
+   * A SEND IS NARROWER: the members they may start as (#followsAs), and
+   * only for the person the coordinator sent that message for (mcpTaskCreate).
+   *
+   * @param {{ email?: string|null, admin?: boolean }} requester @param {string} session @param {string} hostId @param {string} kind
    */
-  #mayFollowFromNow(requester, session, hostId) {
-    const asker = { email: requester.email, members: this.#actsFor({ email: requester.email }) };
+  #mayFollowFromNow(requester, session, hostId, kind) {
+    const asker = { email: requester.email, members: this.#followsAs(String(requester.email ?? ''), kind) };
     return this.registry.findSessions(session).some((c) => c.host?.hostId === hostId && mayActOn(c, asker));
+  }
+
+  /**
+   * The members whose sessions a person's MCP task of this kind follows:
+   * for a message, the ones they may start as, the rule `send` itself and a
+   * drop's push are held to (#startsAs, #toldOfDrop); for anything else, the
+   * ones they act for. From the address alone, for the reason above.
+   *
+   * @param {string} email @param {string} kind
+   */
+  #followsAs(email, kind) {
+    return kind === 'send' ? this.#startsAs({ email }) : this.#actsFor({ email });
   }
 
   /**
@@ -7525,32 +7548,75 @@ export class CoordinatorCore {
    * ONLY FOR THE PEOPLE WHO MAY ACT ON THAT SESSION, as the registry has it
    * when the event arrives: the claim on this box, the one #mayPush reads,
    * and mayActOn, the rule every pinned verb applies. An MCP task's person
-   * who may not act on it is told nothing, and a session the registry does
-   * not list on this box tells nobody anything; the next poll asks the box,
-   * as the person (#reconcileMcpTask).
+   * who may not act on it is told nothing.
+   *
+   * A SESSION THE REGISTRY NO LONGER LISTS ON THIS BOX is told its end, and
+   * nothing else. A session stopped, or a box that restarted, leaves the
+   * list on the next health, and the box says afterwards that the session
+   * ended or that a message waiting for it was dropped (watcher.js says a
+   * drop again after a restart, as the one thing the restart did). Nobody
+   * else's claim is listed, and whose the MCP task is was settled when it
+   * was made (mcpTaskCreate), so its person is told: refused, the MCP task
+   * waited a day for news that had come. A question is somebody's words,
+   * and a session nobody holds tells nobody one.
+   *
+   * A MESSAGE IS ITS SENDER'S. Its MCP task is told only a box's word that
+   * names its person as the sender, on a session they may send to; a word
+   * that names nobody, only where they are the session's own person. That
+   * is who a drop's push tells (#toldOfDrop), and who the MCP task was made
+   * for (mcpTaskCreate). It was "may act on the session", which a member's
+   * manager may, of somebody else's message.
    *
    * @param {string} hostId @param {{ event: string, name: string, text: string|null }} event @param {any} msg
    */
   #onMcpTaskEvent(hostId, event, msg) {
     const claim = this.registry.findSessions(event.name).find((c) => c.host?.hostId === hostId) ?? null;
-    /** @type {Map<string, boolean>} */
-    const asked = new Map();
-    const mayFollow = (/** @type {string} */ owner) => {
-      if (!claim) return false;
-      if (!asked.has(owner)) asked.set(owner, mayActOn(claim, { email: owner, members: this.#actsFor({ email: owner }) }));
-      return /** @type {boolean} */ (asked.get(owner));
-    };
+    const ends = MCP_TASK_ENDS.includes(event.event);
     if (MESSAGE_EVENTS.includes(event.event)) {
       // WHICH MESSAGE, only from a box that says it (protocol 36), and held
       // to the shape of an id. A box under 36 says no id, and its messages'
       // MCP tasks are never made (mcpTaskCreate), so there is nothing to tell.
       const speaks = Number(this.registry.get(hostId)?.health?.protocol);
       const id = speaks >= MESSAGE_ID_PROTOCOL && typeof msg?.messageId === 'string' && MESSAGE_ID_RE.test(msg.messageId) ? msg.messageId : null;
-      return id ? this.mcpTasks.onMessage(hostId, event.name, event.event, id, String(event.text ?? ''), mayFollow) : false;
+      if (!id) return false;
+      const sender = senderAddress(msg?.by);
+      // The session's own person, as a drop's push has it (#toldOfDrop): its
+      // starter for a session that runs as a member, else its creator.
+      const held = /** @type {any} */ (claim);
+      const person = held ? senderAddress(typeof held.member === 'string' && held.member ? held.startedBy : held.createdBy) : null;
+      const mayFollow = (/** @type {string} */ owner) => {
+        if (sender !== null && sender !== owner) return false;
+        if (!claim) return sender === owner && ends;
+        if (sender === null) return person === owner;
+        return mayActOn(claim, { email: owner, members: this.#followsAs(owner, 'send') });
+      };
+      return this.mcpTasks.onMessage(hostId, event.name, event.event, id, String(event.text ?? ''), sender, mayFollow);
     }
+    /** @type {Map<string, boolean>} */
+    const asked = new Map();
+    const mayFollow = (/** @type {string} */ owner) => {
+      if (!claim) return ends;
+      if (!asked.has(owner)) asked.set(owner, mayActOn(claim, { email: owner, members: this.#followsAs(owner, 'run') }));
+      return /** @type {boolean} */ (asked.get(owner));
+    };
     // The question as the box read it, held to one line (askingFrom's rule).
     const asking = typeof msg?.prompt?.question === 'string' ? oneLine(msg.prompt.question, 300) : '';
     return this.mcpTasks.onSession(hostId, event.name, event.event, asking, mayFollow);
+  }
+
+  /**
+   * Is this session gone from its box, by the box's own word? Its box is
+   * connected, its last health listed what it holds (not `null`, cannot
+   * tell), and neither that list, its bin nor its resumable names have it.
+   * The registry notes a start's session from its reply, before any MCP
+   * task over it is made, so a list without it came after.
+   *
+   * @param {string} session @param {string} hostId
+   */
+  #goneFromBox(session, hostId) {
+    const host = this.registry.get(hostId);
+    if (!host?.connected || !Array.isArray(host.health?.sessions)) return false;
+    return !this.registry.findSessions(session).some((c) => c.host?.hostId === hostId);
   }
 
   /**
@@ -7588,7 +7654,10 @@ export class CoordinatorCore {
     if (kind === 'delegate' && (!fleetTask || this.taskFor(requester, fleetTask).ok !== true)) return { ok: false, error: { code: 'not_found' }, text: 'That fleet task is not one you can see.' };
     // ONE SENTENCE FOR A NAME NOBODY HOLDS AND ONE SOMEBODY ELSE DOES, so a
     // refusal says nothing about which sessions a box holds.
-    if (kind !== 'delegate' && !this.#mayFollowFromNow(requester, session, hostId)) return { ok: false, error: { code: 'not_found' }, text: `No session named ${session} on ${hostId} is yours to follow.` };
+    // AND A MESSAGE ONLY BY ITS SENDER, as the coordinator sent it: the
+    // intent's actor, which is who the box records as having sent it.
+    const refused = kind !== 'delegate' && (!this.#mayFollowFromNow(requester, session, hostId, kind) || (kind === 'send' && this.mcpTasks.sentBy(hostId, String(messageId), session) !== owner));
+    if (refused) return { ok: false, error: { code: 'not_found' }, text: `No session named ${session} on ${hostId} is yours to follow.` };
     // fleet_await follows the record a start made rather than a second one.
     const already = kind === 'run' ? this.mcpTasks.openRun(owner, hostId, session) : null;
     if (already) return { ok: true, task: this.mcpTasks.view(already) };
@@ -7659,6 +7728,13 @@ export class CoordinatorCore {
         const lock = got.task.lock;
         this.mcpTasks.progress(rec, `${rec.fleetTask} is being worked on${lock?.session ? ` by ${lock.session} on ${lock.hostId}` : ''}, ${howLong(now - rec.createdAt)} so far.`);
       }
+      return;
+    }
+    // GONE FROM ITS BOX, by the box's own list: ended, which is what that
+    // list says, and nothing about how. Asked, `status` is refused by the
+    // registry before the box hears it, and the MCP task waited a day.
+    if (this.#goneFromBox(rec.session, rec.hostId)) {
+      this.mcpTasks.complete(rec, goneWords(rec.session, rec.hostId), false);
       return;
     }
     /** @type {any} */
@@ -14353,6 +14429,14 @@ export function checkpointEventText(msg) {
 
 /** What a box may report about a message sent to one of its sessions (protocol 34). */
 export const MESSAGE_EVENTS = Object.freeze(['session.message-queued', 'session.message-delivered', 'session.message-dropped']);
+
+/**
+ * What a box may say of a session the registry no longer lists on it, to an
+ * MCP task following that session or a message to it (#onMcpTaskEvent):
+ * its end, and a message's end. Not a question, which is somebody's words,
+ * and not "back at its prompt", which a session that is not there is not.
+ */
+const MCP_TASK_ENDS = Object.freeze(['session.ended', 'session.error', 'session.message-delivered', 'session.message-dropped']);
 
 /**
  * Why a waiting message was never typed, as a box may say it, and what the

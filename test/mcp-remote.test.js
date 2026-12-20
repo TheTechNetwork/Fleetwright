@@ -1324,6 +1324,12 @@ test('a modern request over HTTP is held to its headers, and answered with the s
   const future = { ...MODERN_META, 'io.modelcontextprotocol/protocolVersion': '2099-01-01' };
   const unsupported = await post({ jsonrpc: '2.0', id: 5, method: 'tools/list', params: { _meta: future } }, { 'MCP-Protocol-Version': '2099-01-01', 'Mcp-Method': 'tools/list' });
   assert.deepEqual([unsupported.status, unsupported.json.error.code, unsupported.json.error.data.supported], [400, -32022, ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']]);
+  // An MCP task method from a client that did not declare the extension:
+  // -32021, which the revision says is 400 on HTTP, as the other
+  // refusals of a request that could not be served as sent are.
+  const undeclared = { ...MODERN_META, 'io.modelcontextprotocol/clientCapabilities': {} };
+  const missing = await post({ jsonrpc: '2.0', id: 6, method: 'tasks/get', params: { taskId: 'mcpt_aaaaaaaaaaaaaaaaaaaaaaaaaa', _meta: undeclared } }, { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tasks/get', 'Mcp-Name': 'mcpt_aaaaaaaaaaaaaaaaaaaaaaaaaa' });
+  assert.deepEqual([missing.status, missing.json.error.code, missing.json.error.data?.requiredCapabilities], [400, -32021, { extensions: { 'io.modelcontextprotocol/tasks': {} } }]);
   const batch = await post([list], right);
   assert.deepEqual([batch.status, batch.json.error.code], [400, -32600]);
   // A legacy batch from a client that agreed 2025-06-18 or later is refused
@@ -1372,24 +1378,39 @@ test('Anthropic’s own clients may say where they come from, and a look-alike m
 
 });
 
-test('an encoded Mcp-Name is held to the name it encodes', async (t) => {
+test('an Mcp-Name is read the one way the revision writes one, so what reads the header and what reads the body agree', async (t) => {
   const post = await modernPost(t);
-  // AN ENCODED Mcp-Name is the name it encodes (SEP-2243): a value a header
-  // cannot carry as it is arrives as `=?base64?…?=`, and a client may
-  // percent-encode one. Compared as it came, a name it encoded right was
-  // refused as a mismatch.
+  // SEP-2243 gives a header value two forms: as it is, when every character
+  // is one a header carries, or `=?base64?…?=`, lower case, with the UTF-8
+  // in base64. A name it encodes right is the name it encodes. And nothing
+  // else: this also read a percent-escape, and the markers in any case, so
+  // a gateway that refuses `fleet_stop` by its header let `fleet_sto%70`
+  // through to a server that read it as `fleet_stop` (SEP-2243, "Server
+  // Validation", which exists to stop exactly that split).
   const named = (/** @type {string} */ name, /** @type {string} */ header) => post(
     { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name, arguments: {}, _meta: MODERN_META } },
     { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': header },
   );
   const tool = 'fleet_list_ü';
-  for (const header of [`=?base64?${Buffer.from(tool).toString('base64')}?=`, encodeURIComponent(tool)]) {
-    const r = await named(tool, header);
-    assert.equal(r.status, 200, `${header}: ${JSON.stringify(r.json).slice(0, 200)}`);
-    assert.notEqual(r.json.error?.code, -32020, header);
+  const encoded = await named(tool, `=?base64?${Buffer.from(tool).toString('base64')}?=`);
+  assert.equal(encoded.status, 200, JSON.stringify(encoded.json).slice(0, 200));
+  assert.notEqual(encoded.json.error?.code, -32020);
+  for (const [name, header] of /** @type {Array<[string, string]>} */ ([
+    // Another name, encoded right.
+    [tool, `=?base64?${Buffer.from('fleet_stop').toString('base64')}?=`],
+    // Percent-escapes, which the revision does not define.
+    ['fleet_stop', 'fleet_sto%70'],
+    [tool, encodeURIComponent(tool)],
+    // The markers in another case, which the revision does not define.
+    ['fleet_stop', `=?BASE64?${Buffer.from('fleet_stop').toString('base64')}?=`],
+    // A character a header does not carry as it is, sent as it is.
+    [tool, tool],
+    // A wrapper that is not base64 of UTF-8.
+    ['fleet_stop', '=?base64?/w==?='],
+  ])) {
+    const r = await named(name, header);
+    assert.deepEqual([r.status, r.json?.error?.code], [400, -32020], `${JSON.stringify(header)} for ${name}`);
   }
-  const lie = await named(tool, `=?base64?${Buffer.from('fleet_stop').toString('base64')}?=`);
-  assert.deepEqual([lie.status, lie.json.error.code], [400, -32020]);
 });
 
 test('a modern client over HTTP is given an MCP task, and polls it past the 25 seconds one request is allowed', async (t) => {
