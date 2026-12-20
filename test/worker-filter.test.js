@@ -91,6 +91,14 @@ test('the workflow on disk passes its own rules', () => {
   assert.match(wf, /src\/mcp\/\*/, 'the changes job must gate on it too');
 });
 
+/**
+ * A build stage in #2221's layout: the context copied into /src, then the
+ * bundle made in /src/worker.
+ *
+ * @param {...string} copies
+ */
+const stage = (...copies) => ['FROM n AS build', 'WORKDIR /src', ...copies, 'WORKDIR /src/worker', 'RUN ./node_modules/.bin/esbuild src/worker.js --bundle'].join('\n');
+
 test('the container build stage is read for what it copies, and only from the context', () => {
   const copies = buildStageCopies([
     'FROM node AS build',
@@ -99,6 +107,9 @@ test('the container build stage is read for what it copies, and only from the co
     'COPY src ./src',
     '# a comment \\',
     'COPY worker/src ./worker/src',
+    'WORKDIR worker',
+    'RUN ./node_modules/.bin/esbuild src/worker.js --bundle \\',
+    '      --outfile=dist/worker.mjs',
     'FROM debian',
     'COPY --from=build /src/worker/dist/worker.mjs /opt/x/',
   ].join('\n'));
@@ -112,20 +123,46 @@ test('the container build stage is read for what it copies, and only from the co
 
 test('the real bug: sandbox/mcp-wire.mjs in the bundle and not copied into the image', () => {
   // worker/Containerfile as #2223 first had it, and what src/mcp imports.
-  const before = buildStageCopies('FROM n\nWORKDIR /src\nCOPY src ./src\nCOPY openapi.json ./\nCOPY worker/src ./worker/src\n');
+  const before = buildStageCopies(stage('COPY src ./src', 'COPY openapi.json ./', 'COPY worker/src ./worker/src'));
   const bundled = ['worker/src/worker.js', 'src/mcp/server.js', 'sandbox/mcp-wire.mjs', 'openapi.json'];
   assert.deepEqual(notCopied(before, bundled), ['sandbox/mcp-wire.mjs']);
   // The fix copies that one file, and the directory it is in stays out.
-  const after = buildStageCopies('FROM n\nWORKDIR /src\nCOPY src ./src\nCOPY sandbox/mcp-wire.mjs ./sandbox/\nCOPY openapi.json ./\nCOPY worker/src ./worker/src\n');
+  const after = buildStageCopies(stage('COPY src ./src', 'COPY sandbox/mcp-wire.mjs ./sandbox/', 'COPY openapi.json ./', 'COPY worker/src ./worker/src'));
   assert.deepEqual(notCopied(after, bundled), []);
   assert.deepEqual(notCopied(after, ['sandbox/hook.mjs']), ['sandbox/hook.mjs']);
 });
 
+test('where a COPY lands follows WORKDIR, and the bundle is made from the repository’s worker/', () => {
+  // #2221 moved the esbuild step into `WORKDIR /src/worker`, and this read
+  // any WORKDIR but /src as a layout it could not follow, which failed every
+  // deploy. Both layouts are the same tree.
+  const files = ['COPY src ./src', 'COPY sandbox/mcp-wire.mjs ./sandbox/', 'COPY worker/src ./worker/src'];
+  const before2221 = buildStageCopies(['FROM n', 'WORKDIR /src', ...files, 'RUN cd worker && ./node_modules/.bin/esbuild src/worker.js --bundle'].join('\n'));
+  assert.deepEqual(buildStageCopies(stage(...files)), before2221);
+  // The repository can be anywhere, so long as everything lands under it.
+  assert.deepEqual(buildStageCopies(['FROM n', 'WORKDIR /app', ...files, 'WORKDIR worker', 'RUN esbuild src/worker.js'].join('\n')), before2221);
+  // A destination is resolved against the WORKDIR in force AT ITS LINE: the
+  // same COPY after the move lands in /src/worker/sandbox, where
+  // `../../sandbox/mcp-wire.mjs` from /src/src/mcp does not look.
+  assert.throws(
+    () => buildStageCopies(['FROM n', 'WORKDIR /src', 'COPY src ./src', 'WORKDIR /src/worker', 'COPY sandbox/mcp-wire.mjs ./sandbox/', 'RUN esbuild src/worker.js'].join('\n')),
+    /puts sandbox\/mcp-wire\.mjs at \/src\/worker\/sandbox\/mcp-wire\.mjs, and the repository is at \/src/,
+  );
+  // An absolute destination is followed too, and a directory's contents land
+  // in the destination itself.
+  assert.deepEqual(buildStageCopies(stage('COPY src /src/src', 'COPY worker/src /src/worker/src')), [{ source: 'src', dir: true }, { source: 'worker/src', dir: true }]);
+  assert.throws(() => buildStageCopies(stage('COPY src ./')), /puts src at \/src, and the repository is at \/src/);
+  // Bundled anywhere but worker/, whose files the check's list is of.
+  assert.throws(() => buildStageCopies(['FROM n', 'WORKDIR /src', ...files, 'RUN esbuild src/worker.js'].join('\n')), /bundles in \/src, and the repository's worker\/ is at \/src\/worker/);
+  assert.throws(() => buildStageCopies(['FROM n', 'WORKDIR /src', ...files].join('\n')), /no esbuild of src\/worker\.js/);
+});
+
 test('a COPY it cannot reason about throws instead of guessing', () => {
-  assert.throws(() => buildStageCopies('FROM n\nWORKDIR /src\nCOPY src/*.js ./src/\n'), /cannot reason about/);
-  assert.throws(() => buildStageCopies('FROM n\nWORKDIR /src\nCOPY sandbox/mcp-wire.mjs ./lib/\n'), /where the bundle/);
-  assert.throws(() => buildStageCopies('FROM n\nWORKDIR /app\nCOPY src ./src\n'), /assumes \/src/);
-  assert.throws(() => buildStageCopies('FROM n\nWORKDIR /src\n'), /no COPY/);
+  assert.throws(() => buildStageCopies(stage('COPY src/*.js ./src/')), /cannot reason about/);
+  assert.throws(() => buildStageCopies(stage('COPY sandbox/mcp-wire.mjs ./lib/')), /relative imports look for it at \/src\/sandbox\/mcp-wire\.mjs/);
+  assert.throws(() => buildStageCopies(stage('COPY ../x ./x')), /cannot reason about/);
+  assert.throws(() => buildStageCopies('FROM n\nWORKDIR $HOME\nCOPY src ./src\n'), /a WORKDIR this check cannot reason about/);
+  assert.throws(() => buildStageCopies(stage()), /no COPY/);
 });
 
 test('worker/Containerfile on disk copies sandbox/mcp-wire.mjs and nothing else of sandbox/', () => {
