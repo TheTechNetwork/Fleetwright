@@ -392,6 +392,22 @@ jobs:
         timeout-minutes: 12
         run: node scripts/claude-send-check.mjs
 
+      # AND TOLD WHEN WHAT IT ASKED FOR HAS FINISHED (docs/mcp.md, "MCP
+      # tasks"). The fleet's MCP server answers a send that has to wait, or a
+      # start that went to work, with an MCP task, and whether the result then
+      # reaches the model is a fact about one release of the client. This runs
+      # the pinned release against the real bin/fleetwright-mcp and the real
+      # coordinator core on loopback: once with `-p`, which declares no MCP
+      # tasks and is answered as it always was, and once in tmux, where it
+      # does, and fails unless the stub model is sent a turn of its own, with
+      # nobody typing, saying the message was typed and the session came back
+      # to its prompt, and never the message's words. About seventy seconds,
+      # most of them the CLI's own polling. The same stub, the same network
+      # namespace and nothing to bill; the release fetched a third time.
+      - name: Pinned Claude Code is told when an MCP task finishes
+        timeout-minutes: 10
+        run: node scripts/claude-mcp-tasks-check.mjs
+
       # AND THE DIALOGS NOBODY LISTED, read by the decision model
       # (docs/decide.md). Advisory: warning annotations and a job summary, never
       # a red build, because a model's label is a claim. Not a PR comment: this
