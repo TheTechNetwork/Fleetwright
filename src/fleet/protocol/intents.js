@@ -843,6 +843,21 @@ export function runnerImageProblem(platform, image) {
 /** For byte bounds: present in every runtime this module loads in, unlike Node's Buffer. */
 const UTF8 = new TextEncoder();
 
+/**
+ * A byte bound as a refusal says it: "256KB" where it is a whole number of
+ * them, and otherwise the bytes themselves, "8,000 bytes". It was always KB,
+ * rounded, so a message one byte over its 8,000 was told it was larger than
+ * "8KB", which is 8,192, and a 64-byte list larger than "0KB". Every bound
+ * here is counted in UTF-8 bytes, and the phones say so in the same words
+ * (SendWords: "more than 8,000 bytes").
+ *
+ * @param {number} max
+ */
+function bytesSaid(max) {
+  if (max >= 1024 && max % 1024 === 0) return `${max / 1024}KB`;
+  return `${String(max).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} bytes`;
+}
+
 // THE FLOOR: the oldest protocol this host's code still reads correctly, and the
 // change that stops a routine feature bump stranding a host. See
 // docs/protocol-negotiation.md for the argument in full.
@@ -2147,7 +2162,8 @@ export const VERBS = Object.freeze({
         since: 34,
         typed: true,
         describe:
-          'The message: words and line breaks, at most 8000 bytes. No tabs or other control characters, and ' +
+          'The message: words and line breaks, at most 8,000 bytes counted as UTF-8, which is fewer than 8,000 ' +
+          'characters when any is outside ASCII. No tabs or other control characters, and ' +
           'not starting with / or !, which Claude Code reads as its own commands and not as words.',
       },
       // AN OPT-IN IS AN ENUM OF ONE HERE, as `update.restart` and
@@ -2175,8 +2191,8 @@ export const VERBS = Object.freeze({
       'happened in `sent`: `delivered` (typed, and the session confirmed it took it), `typed` (the keys went in ' +
       'at its resting prompt and nothing has confirmed it yet, which is not a failure and is never retried), or ' +
       '`queued` with its place in line in `position`. A queued message that is never typed, because the session ' +
-      'was stopped, its machine restarted or a day passed, is reported in the fleet\u2019s events as dropped and is ' +
-      'not typed late. `interrupt: yes` presses Esc first, which stops what the session is doing, a running tool ' +
+      'was stopped, its machine restarted, a day passed or it was handed to an engine that would not read the ' +
+      'message as words, is reported in the fleet\u2019s events as dropped and is not typed late. `interrupt: yes` presses Esc first, which stops what the session is doing, a running tool ' +
       'included: leave it out unless what it is doing is wrong. Only the session\u2019s own person may send, or a ' +
       'connection they allowed to.',
   },
@@ -3523,7 +3539,7 @@ function checkParam(verb, key, ps, value) {
     // ReferenceError and came back as a 500 from the coordinator. TextEncoder
     // is in workerd, Node and browsers alike, and counts the same UTF-8 bytes.
     if (UTF8.encode(value).length > (ps.max ?? 256 * 1024)) {
-      return bad(`${verb}.${key} is larger than ${Math.round((ps.max ?? 262144) / 1024)}KB`);
+      return bad(`${verb}.${key} is larger than ${bytesSaid(ps.max ?? 256 * 1024)}`);
     }
     if (value.includes('\0')) return bad(`${verb}.${key} contains a null byte`);
     // WORDS THAT WILL BE TYPED (protocol 34): no character that is a key.

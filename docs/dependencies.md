@@ -272,6 +272,7 @@ pins itself*).
 | reverse-api-engineer, on the browser image | `ARG REVERSE_API_VERSION` in `sandbox/Containerfile` | pypi | none: the Playwright MCP it starts is the version it pins, read from it when the image is built. Its Python dependencies are what pip resolves for that version that day, as the engines' npm dependencies are |
 | Sentry for iOS | `packages:` in `apps/ios/project.yml` | GitHub releases | none |
 | Gradle | `distributionUrl` in `apps/android/gradle/wrapper/gradle-wrapper.properties` | gradle-wrapper | `node scripts/pin-gradle-wrapper.mjs`: `distributionSha256Sum`, from Gradle's own `.sha256` for that distribution. Renovate writes it only where its host lets it run the wrapper task, which the hosted app does not and `renovate.json` cannot change (#2087 arrived with the old checksum); until the pin is there the Android build is red, because the wrapper refuses the download |
+| Trivy, which CI scans the lockfiles and images with | `TRIVY_VERSION` in `scripts/trivy.mjs` | GitHub releases; never automerged | `node scripts/pin-trivy.mjs`: `TRIVY_SHA256`, the archive's SHA-256 from the release's own checksum file, once the release and both files are three days old and GitHub's own digest of the archive agrees. Not through Aqua's actions, whose tags were moved to malicious commits in March 2026 (docs/ci.md, *Trivy, beside Renovate*) |
 
 **The soak, where a source has no dates.** A directory listing and git-refs
 carry no release dates, and Renovate holds an update with none back for good

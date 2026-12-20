@@ -310,7 +310,7 @@ dependencies {
   // The empty activity the Compose rule hosts a screen in, in the DEBUG
   // manifest only: a release build has no such activity.
   debugImplementation("androidx.compose.ui:ui-test-manifest")
-  implementation("androidx.core:core-ktx:1.19.1")
+  implementation("androidx.core:core-ktx:1.20.0")
   implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
   implementation("androidx.activity:activity-compose:1.13.0")
   implementation(platform("androidx.compose:compose-bom:2026.12.00"))
@@ -320,7 +320,7 @@ dependencies {
   // Error reporting. Pinned like everything else here — a range is a build that
   // changes without a commit. The version is the one Maven Central actually
   // publishes; the first attempt at this line invented a number.
-  implementation("io.sentry:sentry-android:8.68.0")
+  implementation("io.sentry:sentry-android:8.69.0")
 
   // Firebase Cloud Messaging. The BOM pins every Firebase artifact to one
   // release train, which is the only way a set of libraries that ship
@@ -343,7 +343,7 @@ dependencies {
   // so it should raise the floor for whoever does pull it in rather than
   // claiming to depend on it.
   constraints {
-    implementation("androidx.fragment:fragment:1.9.1") {
+    implementation("androidx.fragment:fragment:1.9.2") {
       because("Firebase brings 1.1.0; registerForActivityResult requires >= 1.3.0")
     }
   }
