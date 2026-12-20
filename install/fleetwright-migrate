@@ -316,6 +316,10 @@ if [ -z "${FLEETWRIGHT_NODE_BIN:-}" ] && [ -x /usr/lib/fleetwright/node/bin/node
   export FLEETWRIGHT_NODE_BIN=/usr/lib/fleetwright/node/bin/node
 fi
 
+# EVERY WAY OUT OF THIS FILE IS `exit`, NEVER `exec`. An exec replaces this
+# shell and the trap goes with it, so $WORK — the release tarball, the tree
+# unpacked from it, smoke.err — stays in /tmp as root's, once per run. See
+# the last line.
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
@@ -514,6 +518,11 @@ say "laid out $BASE/releases/$VERSION"
 # heals a box anyway — a release has to carry a correct installer now, and CI
 # runs it (test/packaged-installer.test.js) so one that does not never ships.
 say "running the installer from the verified release"
-# Not exec'd on a Mac, for run_installer's reason; Linux's line is as it was.
-[ "$IS_MAC" = 1 ] && { run_installer --upgrade; exit $?; }
-FLEETWRIGHT_PAYLOAD="$BASE/current" exec bash "$WORK/release/install/install.sh" --upgrade
+# NOT EXEC'D, ON EITHER PLATFORM. A Mac never was, for run_installer's reason.
+# Linux's line was an exec, and an exec takes the EXIT trap with it: every
+# conversion left $WORK behind, and the machine that runs the test suite
+# filled its disk twice with ~867 of them. Run as a child, the installer
+# writes to the same stdout and stderr, `exit $?` hands back its status,
+# and the trap then runs — what the helper prints and returns is unchanged.
+run_installer --upgrade
+exit $?
