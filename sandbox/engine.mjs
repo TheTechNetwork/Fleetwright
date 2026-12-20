@@ -570,6 +570,24 @@ export function codexAdapter(peer, { engine = 'codex', model = null, cwd, mode, 
       const settled = reason === 'error' && lifts ? 'limit' : reason;
       return ended(engine, settled, { ...extra, detail: error?.message, resetsAt: settled === 'limit' ? lifts : null });
     },
+
+    /**
+     * Stop the turn in flight, because its person sent a message with an
+     * interrupt (`send`, protocol 34). The app server ends the turn as
+     * `interrupted`, which `turn` above reports as `cancelled`. With no turn
+     * in flight there is nothing to stop and nothing is sent.
+     *
+     * A turn whose id is not known yet (the answer to turn/start has not
+     * been read) is stopped as soon as it is: asked for now, it would name
+     * no turn.
+     */
+    async interrupt() {
+      if (!turn) return false;
+      for (let waited = 0; turn && !turn.id && waited < 2_000; waited += 20) await new Promise((r) => setTimeout(r, 20));
+      if (!turn?.id) return false;
+      await peer.request('turn/interrupt', { threadId, turnId: turn.id }).catch(() => {});
+      return true;
+    },
   };
 }
 
@@ -619,6 +637,8 @@ const ACP_STOPS = Object.freeze({ end_turn: 'done', refusal: 'refused', cancelle
 export function acpAdapter(peer, { engine, model, cwd, mode, say, note }) {
   let sessionId = '';
   let usage = null;
+  /** Whether a prompt is with the agent now. */
+  let prompting = false;
   const allow = mode === 'dangerous';
 
   peer.onNotification = (method, params) => {
@@ -679,6 +699,7 @@ export function acpAdapter(peer, { engine, model, cwd, mode, say, note }) {
     /** @param {string} prompt */
     async turn(prompt) {
       usage = null;
+      prompting = true;
       try {
         // No deadline: a turn takes as long as the work does. That includes
         // OpenCode's own waiting: it retries a rate limit itself, five
@@ -694,7 +715,21 @@ export function acpAdapter(peer, { engine, model, cwd, mode, say, note }) {
         return ended(engine, reason, { model, usage, detail: reason === 'error' ? `stopped with ${line(answer?.stopReason, 40) ?? 'no reason'}` : null });
       } catch (e) {
         return ended(engine, reasonFromAcpError(e), { model, usage, detail: e?.message });
+      } finally {
+        prompting = false;
       }
+    },
+
+    /**
+     * Stop the prompt in flight (`send` with an interrupt, protocol 34):
+     * ACP's own `session/cancel`, a notification, after which the agent
+     * answers the prompt with the stop reason `cancelled`. With no prompt in
+     * flight nothing is sent.
+     */
+    async interrupt() {
+      if (!prompting || !sessionId) return false;
+      peer.notify('session/cancel', { sessionId });
+      return true;
     },
   };
 }
@@ -722,6 +757,50 @@ export function post(socketPath, pathname, body) {
     req.on('timeout', () => req.destroy());
     req.end(data);
   });
+}
+
+/** Where a runner collects the messages sent to its session (src/core/hook-socket.js MESSAGE_PATH). */
+export const MESSAGE_PATH = '/internal/message';
+/**
+ * How long the box holds one ask for the next message. SHORT, AND NEVER
+ * ABANDONED: an ask given up half way is one the box may answer to nobody,
+ * and what it answers with is a person's message. So the runner asks for two
+ * seconds at a time and always reads the answer, and a line typed at the
+ * pane waits out the ask in flight before it becomes a turn.
+ */
+export const COLLECT_HOLD_MS = 2_000;
+/** How long the box holds one ask of "should this turn stop?". Given up when the turn ends, which loses nothing. */
+export const INTERRUPT_HOLD_MS = 20_000;
+
+/**
+ * GET from this session's own socket. Resolves to the answer, or null when
+ * nothing answered. `abort()` on the promise gives the ask up.
+ *
+ * @param {string} socketPath @param {string} pathname @param {number} timeoutMs
+ * @returns {Promise<any> & { abort: () => void }}
+ */
+export function ask(socketPath, pathname, timeoutMs) {
+  /** @type {import('node:http').ClientRequest|null} */
+  let req = null;
+  const answered = /** @type {Promise<any> & { abort: () => void }} */ (new Promise((resolve) => {
+    req = request({ socketPath, path: pathname, method: 'GET', timeout: timeoutMs }, (res) => {
+      let text = '';
+      res.on('data', (c) => (text += c));
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(text));
+        } catch {
+          resolve(null);
+        }
+      });
+      res.on('error', () => resolve(null));
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => req?.destroy());
+    req.end();
+  }));
+  answered.abort = () => req?.destroy();
+  return answered;
 }
 
 /**
@@ -1155,8 +1234,9 @@ export function parseArgs(argv) {
  * Run one engine in this pane until the session is stopped.
  *
  * @param {{ engine: string, model: string|null, mode: string, prompt: string }} args
- * @param {{ socket?: string, home?: string, cwd?: string, out?: (text: string) => void, err?: (text: string) => void, stdin?: import('node:stream').Readable, spawnEngine?: Function, env?: Record<string, string|undefined>, systemDir?: string, signals?: { once: (name: string, then: () => void) => any }, watchMs?: number }} [io]
- *   `systemDir` is where OpenCode reads its machine's settings; `signals` is what says the session is being stopped; `watchMs` how often a sign-in file is looked at for a renewal
+ * @param {{ socket?: string, home?: string, cwd?: string, out?: (text: string) => void, err?: (text: string) => void, stdin?: import('node:stream').Readable, spawnEngine?: Function, env?: Record<string, string|undefined>, systemDir?: string, signals?: { once: (name: string, then: () => void) => any }, watchMs?: number, collectMs?: number, interruptMs?: number, collectRetryMs?: number }} [io]
+ *   `systemDir` is where OpenCode reads its machine's settings; `signals` is what says the session is being stopped; `watchMs` how often a sign-in file is looked at for a renewal;
+ *   `collectMs` and `interruptMs` how long the box is asked to hold an ask for a message and for a stop, and `collectRetryMs` how long to leave a box that did not answer
  */
 export async function run(args, io = {}) {
   const socket = io.socket ?? SOCKET;
@@ -1368,6 +1448,110 @@ export async function run(args, io = {}) {
   let prompt = args.prompt;
   const typed = createInterface({ input: io.stdin ?? process.stdin });
   const lines = typed[Symbol.asyncIterator]();
+
+  // ── Messages sent to this session (`send`, protocol 34) ──────────────────
+  //
+  // A box that can be asked for them is asked: the runner says so once
+  // (`hello`), and from then the box hands this session its messages whole,
+  // over this socket, and never types one into this pane. Typed into the
+  // pane, a message was one line of at most 4,000 bytes, because what reads
+  // the pane is a line reader on a terminal; and nothing could stop a turn.
+  //
+  // A BOX FROM BEFORE MESSAGES has no such route and answers 404. Then
+  // nothing below runs and the pane's keyboard is the only way in, exactly
+  // as it was.
+  const pause = (/** @type {number} */ ms) => new Promise((r) => {
+    const t = setTimeout(r, ms);
+    t.unref?.();
+  });
+  let collects = (await Promise.race([ask(socket, `${MESSAGE_PATH}?hello=1`, 5_000), stopped]))?.ok === true;
+  /** What is to be a turn next, oldest first: a message collected, a line typed. */
+  const ahead = /** @type {string[]} */ ([]);
+  /** The keyboard's next line, asked for once and kept until it comes. @type {Promise<{ line: IteratorResult<string> }>|null} */
+  let keyboard = null;
+  /**
+   * The next thing to run as a turn: null when the session is ending.
+   *
+   * A message collected goes before a line typed in the same moment: the box
+   * was told the session took it at its prompt, and that is then true.
+   *
+   * @returns {Promise<string|null>}
+   */
+  const nextPrompt = async () => {
+    for (;;) {
+      if (ahead.length) return /** @type {string} */ (ahead.shift());
+      keyboard ??= lines.next().then((line) => ({ line }));
+      if (!collects) {
+        const got = await Promise.race([keyboard, stopped]);
+        if (got === 'stopped' || got.line.done) return null;
+        keyboard = null;
+        return String(got.line.value ?? '');
+      }
+      const asked = ask(socket, `${MESSAGE_PATH}?wait=${io.collectMs ?? COLLECT_HOLD_MS}`, (io.collectMs ?? COLLECT_HOLD_MS) + 5_000).then((answer) => ({ answer }));
+      const first = await Promise.race([keyboard, asked, stopped]);
+      if (first === 'stopped') return null;
+      // Whatever came first, the ask in flight is read to its end.
+      const collected = await Promise.race([asked, stopped]);
+      if (collected === 'stopped') return null;
+      const message = collected.answer?.message;
+      if (message && typeof message.text === 'string' && message.text.trim()) {
+        // Shown as the pane's own line, so the session's log reads as what
+        // happened: this was said, and then this was done.
+        out(`${message.text}\n`);
+        ahead.push(message.text);
+      } else if (collected.answer === null) {
+        // Nothing answered: the box is restarting, or gone. Not asked in a loop.
+        const waited = await Promise.race([pause(io.collectRetryMs ?? 1_000), keyboard, stopped]);
+        if (waited === 'stopped') return null;
+      } else if (collected.answer?.ok !== true) {
+        collects = false;
+      }
+      if ('line' in first) {
+        keyboard = null;
+        if (first.line.done) {
+          // The pane's keyboard closed. What was just collected is still run.
+          if (!ahead.length) return null;
+          keyboard = Promise.resolve(first);
+        } else {
+          ahead.push(String(first.line.value ?? ''));
+        }
+      }
+    }
+  };
+  /**
+   * Run one turn, and stop it if its person sends a message with an
+   * interrupt while it runs. The box is asked "should this turn stop?" and
+   * holds the question; the asking is given up as the turn ends.
+   *
+   * @param {any} engine  the live engine @param {string} text
+   */
+  const turnOf = async (engine, text) => {
+    let over = false;
+    /** @type {{ abort: () => void }|null} */
+    let asking = null;
+    if (collects && typeof engine.adapter.interrupt === 'function') {
+      void (async () => {
+        while (!over && collects) {
+          const question = ask(socket, `${MESSAGE_PATH}?interrupt=${io.interruptMs ?? INTERRUPT_HOLD_MS}`, (io.interruptMs ?? INTERRUPT_HOLD_MS) + 5_000);
+          asking = question;
+          const answer = await question;
+          if (over) return;
+          if (answer?.interrupt === true) {
+            note('Stopping this turn: a message was sent to this session with an interrupt.');
+            await engine.adapter.interrupt();
+            return;
+          }
+          if (answer === null) await pause(io.collectRetryMs ?? 1_000);
+          else if (answer.ok !== true) return;
+        }
+      })();
+    }
+    const turn = await Promise.race([engine.adapter.turn(text), stopped]);
+    over = true;
+    /** @type {{ abort: () => void }|null} */ (asking)?.abort();
+    return turn;
+  };
+
   for (;;) {
     if (prompt.trim()) {
       await post(socket, '/internal/session-event', { event: 'UserPromptSubmit' });
@@ -1387,7 +1571,7 @@ export async function run(args, io = {}) {
         }
       }
       if (live) {
-        let turn = await Promise.race([live.adapter.turn(prompt), stopped]);
+        let turn = await turnOf(live, prompt);
         if (turn === 'stopped') return leave();
         await keep(live);
         if (turn.reason === 'auth' && live.fromHome && await fromVault()) {
@@ -1404,7 +1588,7 @@ export async function run(args, io = {}) {
           else {
             live = opened;
             watch(live);
-            turn = await Promise.race([live.adapter.turn(prompt), stopped]);
+            turn = await turnOf(live, prompt);
             if (turn === 'stopped') return leave();
             await keep(live);
           }
@@ -1423,9 +1607,9 @@ export async function run(args, io = {}) {
     }
     out('\n> ');
     pane.flush();
-    const next = await Promise.race([lines.next(), stopped]);
-    if (next === 'stopped' || next.done) break;
-    prompt = String(next.value ?? '');
+    const next = await nextPrompt();
+    if (next === null) break;
+    prompt = next;
   }
   return leave();
 }
