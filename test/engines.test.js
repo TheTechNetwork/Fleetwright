@@ -396,6 +396,18 @@ test('the note is committed alone, on the task’s own branch and no other, and 
   const refused = inWorkspace(repo, COMMIT_HANDOFF_SCRIPT, ['.', 'task/t12-fix-it'], '# Second\n');
   assert.notEqual(refused.status, 0);
   assert.equal(readFileSync(path.join(repo, 'HANDOFF.md'), 'utf8'), '# Handoff\n');
+
+  // A TAG OF THE SAME NAME, and git's short name for the branch becomes
+  // "heads/task/t12-fix-it". It is still the task's own branch: found, named
+  // as the branch it is, and the note is committed there.
+  git(repo, ['checkout', '-q', 'task/t12-fix-it']);
+  git(repo, ['tag', 'task/t12-fix-it']);
+  const tagged = readCheckoutFacts(inWorkspace(root, CHECKOUT_FACTS_SCRIPT, ['.', 'task/t12-fix-it']).stdout);
+  assert.deepEqual([tagged?.where, tagged?.ref, tagged?.branch], ['app', 'refs/heads/task/t12-fix-it', 'task/t12-fix-it']);
+  const again = inWorkspace(repo, COMMIT_HANDOFF_SCRIPT, ['.', 'task/t12-fix-it'], '# Third\n');
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(git(repo, ['log', '-1', '--format=%s', 'refs/heads/task/t12-fix-it']).stdout.trim(), 'Handoff note: one engine stopped and the next continues');
+  assert.equal(git(repo, ['show', 'refs/heads/task/t12-fix-it:HANDOFF.md']).stdout, '# Third\n');
 });
 
 /** A session manager with one running session that names two engines. */

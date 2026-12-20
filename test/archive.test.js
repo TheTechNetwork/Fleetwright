@@ -17,7 +17,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, utimesS
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { pushArchive, workspacePatch, archiveFiles, archiveSession, branchFor, MAX_PATCH_BYTES, PIECE_BYTES, piecesOf, gitBlobId,
+import { pushArchive, workspacePatch, archiveFiles, archiveSession, archiveRunning, branchFor, MAX_PATCH_BYTES, PIECE_BYTES, piecesOf, gitBlobId,
   splitBase, TRANSCRIPT_SCRIPT, ArchivePacer, updateIndex, indexLine } from '../src/core/archive.js';
 import { symlinkSync, mkdirSync } from 'node:fs';
 import { Registry } from '../src/core/registry.js';
@@ -131,6 +131,7 @@ function scratch(prefix) {
 
 const git = (/** @type {string} */ cwd, /** @type {string[]} */ args) => spawnSync('git', args, { cwd, encoding: 'utf8' });
 const HAVE_GIT = spawnSync('git', ['--version']).status === 0;
+const HAVE_TMUX = spawnSync('tmux', ['-V']).status === 0;
 
 /** A checkout with one commit. */
 function checkout() {
@@ -411,6 +412,64 @@ test('a turn ending is what tells the archive, and only a turn ending', async (t
   sm.recordEvent({ name: 'job', event: 'UserPromptSubmit' });
   assert.equal(sm.recordEvent({ name: 'job', event: 'Stop' }).ok, true);
   assert.deepEqual([paused.length, also], [3, ['job']]);
+});
+
+test('a runner told to stop during the ten-minute pass still archives every session, side by side', { skip: !HAVE_TMUX && 'needs tmux: a running session is one that tmux holds' }, async (t) => {
+  const dir = scratch('archive-shutdown-');
+  const cfg = /** @type {any} */ ({ stateDir: dir, hostname: 'deb14', sandbox: false, stateFile: path.join(dir, 'state.json'), spoolFile: path.join(dir, 'spool') });
+  const registry = new Registry({ stateFile: cfg.stateFile, spoolFile: cfg.spoolFile });
+  applyVault({ stateDir: dir }, { accounts: [{ email: 'eli@example.com', items: [{ name: 'github', value: 'ghu_eli', expiresAt: Date.now() + 3_600_000 }] }] });
+  const id = `archstop${process.pid}`;
+  // Each session archives to a repository of its own, so what GitHub is
+  // asked says which session asked it.
+  for (const k of ['one', 'two']) {
+    const n = `${id}-${k}`;
+    assert.equal(spawnSync('tmux', ['new-session', '-d', '-s', n, 'sleep 120']).status, 0, `tmux could not start ${n}`);
+    t.after(() => spawnSync('tmux', ['kill-session', '-t', `=${n}`]));
+    registry.upsert(n, { status: 'running', cwd: scratch('archive-cwd-'), archive: `eli/${k}`, createdBy: 'fleet:eli@example.com' });
+  }
+  // GITHUB, SLOW: each question is held until two sessions are being asked
+  // about at once, or for 10 seconds. A last pass that waits for the
+  // ten-minute one to finish never has two at once, and takes the 10 seconds.
+  let inFlight = 0;
+  let most = 0;
+  /** @type {Record<string, number>} */ const asked = { one: 0, two: 0 };
+  /** @type {Record<string, number>} */ const now = { one: 0, two: 0 };
+  /** @type {Record<string, number>} */ const overlapped = { one: 0, two: 0 };
+  /** @type {() => void} */ let open = () => {};
+  const both = new Promise((resolve) => { open = () => resolve(undefined); });
+  const slow = /** @type {any} */ (async (/** @type {string} */ url) => {
+    const k = new URL(url).pathname.split('/')[3];
+    asked[k]++;
+    now[k]++;
+    overlapped[k] = Math.max(overlapped[k], now[k]);
+    inFlight++;
+    most = Math.max(most, inFlight);
+    if (inFlight >= 2) open();
+    await Promise.race([both, new Promise((r) => setTimeout(r, 10_000))]);
+    inFlight--;
+    now[k]--;
+    return json(503, {});
+  });
+
+  // The ten-minute pass is under way, asking GitHub about the first session.
+  const pass = archiveRunning({ cfg, registry, fetchImpl: slow });
+  for (let i = 0; i < 200 && asked.one + asked.two === 0; i++) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(asked.one + asked.two, 1, 'the ten-minute pass never got as far as GitHub');
+  const [first, other] = asked.one ? ['one', 'two'] : ['two', 'one'];
+
+  // The runner is told to stop.
+  const started = Date.now();
+  const tried = await archiveRunning({ cfg, registry, reason: 'shutdown', fetchImpl: slow });
+  const took = Date.now() - started;
+  await pass;
+  assert.equal(tried, 2, 'the last pass was skipped because the ten-minute one was under way');
+  assert.equal(most, 2, 'the last pass waited for the ten-minute one before starting on any other session');
+  assert.ok(took < 5000, `the last pass took ${took}ms: the sessions were taken one after another`);
+  // The session the ten-minute pass was on is pushed again once that push is
+  // over, not beside it; the other is pushed by the last pass at once.
+  assert.ok(asked[first] === 2 && asked[other] >= 1, `a session was not tried by the last pass: ${JSON.stringify(asked)}`);
+  assert.deepEqual(overlapped, { one: 1, two: 1 }, 'two pushes of one session overlapped');
 });
 
 // --- big files ---------------------------------------------------------------

@@ -14,6 +14,8 @@ test('a change is measured on the images it goes into, and only those', () => {
     [['sandbox/machine/Containerfile'], ['machine']],
     [['sandbox/egress/Containerfile'], ['egress']],
     [['src/fleet/coordinator/core.js'], ['coordinator']],
+    // The MCP plumbing is in the session image and the Worker's bundle both.
+    [['sandbox/mcp-wire.mjs'], ['session', 'session-web', 'session-engines', 'session-web-engines', 'coordinator']],
     [['package-lock.json'], ['coordinator', 'machine']],
     // What the session smoke runs is not in the session image.
     [['scripts/opencode-safe-check.mjs', 'docs/ci.md', 'sandbox/README.md'], []],

@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { matchesPattern, uncovered, prefixes } from '../scripts/worker-filter.mjs';
+import { matchesPattern, uncovered, prefixes, buildStageCopies, notCopied } from '../scripts/worker-filter.mjs';
 
 test('dir/** covers everything beneath it, and nothing beside it', () => {
   assert.equal(matchesPattern('src/mcp/**', 'src/mcp/http.js'), true);
@@ -89,4 +89,46 @@ test('the workflow on disk passes its own rules', () => {
   const wf = readFileSync('.github/workflows/worker.yml', 'utf8');
   assert.match(wf, /- 'src\/mcp\/\*\*'/, 'the deploy filter must name src/mcp — six of its files are in the bundle');
   assert.match(wf, /src\/mcp\/\*/, 'the changes job must gate on it too');
+});
+
+test('the container build stage is read for what it copies, and only from the context', () => {
+  const copies = buildStageCopies([
+    'FROM node AS build',
+    'WORKDIR /src',
+    'COPY package.json package-lock.json ./',
+    'COPY src ./src',
+    '# a comment \\',
+    'COPY worker/src ./worker/src',
+    'FROM debian',
+    'COPY --from=build /src/worker/dist/worker.mjs /opt/x/',
+  ].join('\n'));
+  assert.deepEqual(copies, [
+    { source: 'package.json', dir: false },
+    { source: 'package-lock.json', dir: false },
+    { source: 'src', dir: true },
+    { source: 'worker/src', dir: true },
+  ]);
+});
+
+test('the real bug: sandbox/mcp-wire.mjs in the bundle and not copied into the image', () => {
+  // worker/Containerfile as #2223 first had it, and what src/mcp imports.
+  const before = buildStageCopies('FROM n\nWORKDIR /src\nCOPY src ./src\nCOPY openapi.json ./\nCOPY worker/src ./worker/src\n');
+  const bundled = ['worker/src/worker.js', 'src/mcp/server.js', 'sandbox/mcp-wire.mjs', 'openapi.json'];
+  assert.deepEqual(notCopied(before, bundled), ['sandbox/mcp-wire.mjs']);
+  // The fix copies that one file, and the directory it is in stays out.
+  const after = buildStageCopies('FROM n\nWORKDIR /src\nCOPY src ./src\nCOPY sandbox/mcp-wire.mjs ./sandbox/\nCOPY openapi.json ./\nCOPY worker/src ./worker/src\n');
+  assert.deepEqual(notCopied(after, bundled), []);
+  assert.deepEqual(notCopied(after, ['sandbox/hook.mjs']), ['sandbox/hook.mjs']);
+});
+
+test('a COPY it cannot reason about throws instead of guessing', () => {
+  assert.throws(() => buildStageCopies('FROM n\nWORKDIR /src\nCOPY src/*.js ./src/\n'), /cannot reason about/);
+  assert.throws(() => buildStageCopies('FROM n\nWORKDIR /src\nCOPY sandbox/mcp-wire.mjs ./lib/\n'), /where the bundle/);
+  assert.throws(() => buildStageCopies('FROM n\nWORKDIR /app\nCOPY src ./src\n'), /assumes \/src/);
+  assert.throws(() => buildStageCopies('FROM n\nWORKDIR /src\n'), /no COPY/);
+});
+
+test('worker/Containerfile on disk copies sandbox/mcp-wire.mjs and nothing else of sandbox/', () => {
+  const copies = buildStageCopies(readFileSync('worker/Containerfile', 'utf8'));
+  assert.deepEqual(copies.filter((c) => c.source.startsWith('sandbox')), [{ source: 'sandbox/mcp-wire.mjs', dir: false }]);
 });

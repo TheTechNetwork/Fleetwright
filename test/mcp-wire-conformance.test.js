@@ -175,7 +175,20 @@ echo '{"event":"result","status":"ok","run_id":"r9","script_path":"/root/.revers
  * @property {'isError'|number} unknownTool   what an unknown tool is answered with
  * @property {{ name: string, arguments: any }} slow  a call that takes long enough to cancel
  * @property {{ name: string, arguments: any }|null} task  a call answered with an MCP task, where one is
+ * @property {(ask: ReturnType<typeof stdio>['ask'], plain: any) => Promise<void>} [settle]  waits out what the plain call of the task began, where it began something the task call would meet
+ * @property {string} [strictTool]  a tool that refuses an argument it does not declare, for the names below
  */
+
+/**
+ * NAMES EVERY PLAIN OBJECT ALREADY HAS. A method, a tool or an argument named
+ * one of these was looked up on a table that inherits them: `constructor`
+ * reached Object and was called with the client's params, which answered
+ * them back as a result; `hasOwnProperty` and `__proto__` were a -32603; and
+ * an argument called `constructor` passed a schema that does not declare it
+ * (CodeQL, "Unvalidated dynamic method call", sandbox/mcp-wire.mjs). Each is
+ * answered as the unknown name it is.
+ */
+const INHERITED = ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf', '__defineGetter__'];
 
 /** @type {Server[]} */
 const SERVERS = [
@@ -199,6 +212,7 @@ const SERVERS = [
     // A DELIBERATE DEVIATION, recorded in docs/mcp.md: the spec says -32602,
     // and this server answers a tool result that names the lift.
     unknownTool: 'isError',
+    strictTool: 'fleet_status',
     slow: { name: 'fleet_await', arguments: { name: 'probe', seconds: 300 } },
     task: { name: 'fleet_send', arguments: { name: 'probe', text: 'hello' } },
   },
@@ -220,6 +234,7 @@ const SERVERS = [
       };
     },
     unknownTool: -32602,
+    strictTool: 'fleet_session_list',
     slow: { name: 'fleet_session_wait', arguments: { name: 'kid-2', seconds: 600 } },
     task: { name: 'fleet_session_start', arguments: { task: 'write the docs' } },
   },
@@ -246,6 +261,23 @@ const SERVERS = [
           assert.equal(r.result.result.isError, undefined);
         },
       };
+    },
+    // ONE JOB AT A TIME, as before MCP tasks: the plain capture below starts
+    // a job and returns, and the capture as a task is refused while that job
+    // runs. The stand-in's first job ends at once, but "at once" is a process
+    // starting and writing, which a loaded runner can stretch past the next
+    // call. So the plain job is waited out, through the server's own status,
+    // which says Finished exactly when start stops counting the job.
+    settle: async (ask, plain) => {
+      const job = /Started (job-[0-9a-f-]{36})/.exec(plain.result.content[0].text)?.[1];
+      assert.ok(job, JSON.stringify(plain).slice(0, 300));
+      /** @type {any} */
+      let r = null;
+      for (let i = 0; i < 100 && !/\nFinished\./.test(r?.result?.content?.[0]?.text ?? ''); i++) {
+        if (r) await new Promise((resolve) => setTimeout(resolve, 100));
+        r = await ask('tools/call', { name: 'reverse_api_status', arguments: { job }, _meta: meta() });
+      }
+      assert.match(r.result.content[0].text, /\nFinished\./, JSON.stringify(r).slice(0, 300));
     },
     unknownTool: -32602,
     slow: { name: 'reverse_api_runs', arguments: {} },
@@ -284,6 +316,39 @@ for (const s of SERVERS) {
     const tool = await server.ask('tools/call', { name: 'nonesuch_tool', arguments: {}, _meta: meta() });
     if (s.unknownTool === 'isError') assert.equal(tool.result.isError, true);
     else assert.equal(tool.error.code, s.unknownTool);
+  });
+
+  test(`${s.name}: a method, a tool or an argument named for what every object inherits is unknown, in both eras`, async (t) => {
+    const { server } = await s.start(t);
+    await server.ask('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'c', version: '1' } });
+    for (const [era, extra] of /** @type {const} */ ([['legacy', {}], ['modern', { _meta: meta(true) }]])) {
+      for (const name of INHERITED) {
+        const said = `${era} ${name}`;
+        const method = await server.ask(name, { ...extra });
+        assert.equal(method.error?.code, -32601, `${said} as a method: ${JSON.stringify(method).slice(0, 200)}`);
+        assert.ok(method.error.message.includes(name), `${said}: ${method.error.message}`);
+        const tool = await server.ask('tools/call', { name, arguments: {}, ...extra });
+        if (s.unknownTool === 'isError') {
+          assert.equal(tool.result?.isError, true, `${said} as a tool: ${JSON.stringify(tool).slice(0, 200)}`);
+          assert.match(tool.result.content[0].text, new RegExp(`^No such tool: ${name}\\.`), said);
+        } else {
+          assert.equal(tool.error?.code, s.unknownTool, `${said} as a tool: ${JSON.stringify(tool).slice(0, 200)}`);
+        }
+        if (s.strictTool && name !== '__proto__') {
+          // `__proto__` as a key in JSON is an own property, but an object
+          // literal here would set the prototype instead; it is sent as text.
+          const arg = await server.ask('tools/call', { name: s.strictTool, arguments: { [name]: 'x' }, ...extra });
+          assert.equal(arg.result?.isError, true, `${said} as an argument: ${JSON.stringify(arg).slice(0, 200)}`);
+          assert.match(arg.result.content[0].text, new RegExp(`takes no parameter \`${name}\``), said);
+        }
+      }
+      if (s.strictTool) {
+        const id = era === 'legacy' ? 77 : 78;
+        server.send(`{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":{"name":"${s.strictTool}","arguments":{"__proto__":"x"}${era === 'modern' ? `,"_meta":${JSON.stringify(meta(true))}` : ''}}}`);
+        const proto = await server.next((m) => m.id === id);
+        assert.match(proto.result?.content?.[0]?.text ?? '', /takes no parameter `__proto__`/, `${era} __proto__ as an argument: ${JSON.stringify(proto).slice(0, 200)}`);
+      }
+    }
   });
 
   test(`${s.name}: a message with no jsonrpc, a line that is not JSON, and a batch by era`, async (t) => {
@@ -325,6 +390,7 @@ for (const s of SERVERS) {
       const { server, done } = await s.start(t);
       const plain = await server.ask('tools/call', { ...task, _meta: meta(false) });
       assert.equal(plain.result.resultType, 'complete', 'a handle for a request that did not declare MCP tasks');
+      await s.settle?.(server.ask, plain);
       const handle = await server.ask('tools/call', { ...task, _meta: meta(true) });
       assert.equal(handle.result.resultType, 'task', JSON.stringify(handle).slice(0, 300));
       assert.equal(handle.result.status, 'working');
