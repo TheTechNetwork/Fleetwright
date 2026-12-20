@@ -120,13 +120,15 @@ async function sessionSocket(t) {
   const fleetAsks = new FleetAsks({ record: () => ({ tree: 'k3J9-xQ2_mZ8vR4tL7wN1pYb', treeDepth: 0 }) });
   const hooks = new HookSocketServer({ dir, onSessionStart: () => ({ ok: true }), fleetAsks });
   const sock = await hooks.open('root-1');
-  const child = { name: 'kid-2', hostId: 'box-c', depth: 1, title: null, state: 'running' };
+  // `gone`, when a test sets it, leaves the child out of the list, as the
+  // box's list does once a session has been forgotten.
+  const child = { name: 'kid-2', hostId: 'box-c', depth: 1, title: null, state: 'running', gone: false };
   let open = true;
   void (async () => {
     while (open) {
       for (const a of await fleetAsks.collect(200)) {
         if (a.op === 'start') fleetAsks.answer(a.id, { ok: true, text: 'Started kid-2 on box-c.', started: { name: child.name, hostId: child.hostId } });
-        else if (a.op === 'list') fleetAsks.answer(a.id, { ok: true, text: `kid-2 on box-c, ${child.state}.`, sessions: [{ ...child }] });
+        else if (a.op === 'list') fleetAsks.answer(a.id, child.gone ? { ok: true, text: 'Nothing in this tree.', sessions: [] } : { ok: true, text: `kid-2 on box-c, ${child.state}.`, sessions: [{ name: child.name, hostId: child.hostId, depth: child.depth, title: child.title, state: child.state }] });
         else fleetAsks.answer(a.id, { ok: true, text: 'done' });
       }
     }
@@ -198,6 +200,9 @@ const SERVERS = [
       t.after(() => server.close());
       return {
         server,
+        finish: async () => {
+          child.state = 'ready';
+        },
         // The child comes back to its prompt: the next poll says so.
         done: async (ask, said) => {
           child.state = 'ready';
@@ -213,6 +218,33 @@ const SERVERS = [
     task: { name: 'fleet_session_start', arguments: { task: 'write the docs' } },
   },
 ];
+
+test('a session’s tool: a handle it did not make is unknown', async (t) => {
+  // A handle was the child's name, its box and a time, in base64, beside
+  // random bits nothing checked: anybody could write one for any name. Now
+  // the bits are a MAC under a key the server made when it started.
+  const { sock } = await sessionSocket(t);
+  const server = stdio(path.join(root, 'sandbox/session-fleet-mcp.mjs'), { AGENT_SESSION_HOOK_SOCKET: sock });
+  t.after(() => server.close());
+  const facts = Buffer.from(JSON.stringify({ n: 'kid-2', h: 'box-c', t: Date.now() })).toString('base64url');
+  const forged = `fst_${facts}.${'A'.repeat(22)}`;
+  const f = await server.ask('tasks/get', { taskId: forged, _meta: meta(true) });
+  assert.equal(f.error?.code, -32602, `a handle this server did not make: ${JSON.stringify(f).slice(0, 200)}`);
+});
+
+test('a session’s tool: an MCP task whose child has left the list ends, saying it cannot tell how', async (t) => {
+  // It was "no such task", as if the handle had never been made, when what
+  // is true is that the box no longer says (C-5).
+  const { sock, child } = await sessionSocket(t);
+  const server = stdio(path.join(root, 'sandbox/session-fleet-mcp.mjs'), { AGENT_SESSION_HOOK_SOCKET: sock });
+  t.after(() => server.close());
+  const made = await server.ask('tools/call', { name: 'fleet_session_start', arguments: { task: 'write the docs' }, _meta: meta(true) });
+  assert.equal(made.result.resultType, 'task');
+  child.gone = true;
+  const gone = await server.ask('tasks/get', { taskId: made.result.taskId, _meta: meta(true) });
+  assert.equal(gone.result?.status, 'completed', JSON.stringify(gone).slice(0, 300));
+  assert.match(gone.result.result.content[0].text, /^kid-2 on box-c is no longer in this tree’s list, so the fleet cannot tell how it ended\./);
+});
 
 for (const s of SERVERS) {
   test(`${s.name}: the legacy handshake answers a version it supports, never an echo`, async (t) => {
