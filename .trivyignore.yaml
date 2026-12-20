@@ -23,8 +23,43 @@
 #       expired_at: 2027-03-01
 #       statement: Only reached from the test suite; the fix is a major we take in March.
 #
-# Nothing is accepted yet. What the first scan found is listed, with what
-# would fix each, in the pull request that added this file.
+# What the first scan found is listed, with what would fix each, in the pull
+# request that added this file. What is accepted below was accepted in
+# December 2026, when the open Trivy alerts were read one by one.
 vulnerabilities: []
-misconfigurations: []
+misconfigurations:
+  - id: DS-0002
+    paths:
+      - sandbox/Containerfile
+    expired_at: 2027-06-20
+    statement: >-
+      A session is root inside its container on purpose, so it can apt install
+      what a task needs; the launcher runs it with --userns=nomap, so that root
+      is a subordinate uid that owns nothing on the host, and the filesystem is
+      discarded on every stop (the Containerfile says so above IS_SANDBOX).
+  - id: DS-0002
+    paths:
+      - sandbox/machine/Containerfile
+    expired_at: 2027-06-20
+    statement: >-
+      The machine image is a fleet host, whose sessions are panes that run as
+      root in this container exactly as the session image's do, and are told
+      they are contained (IS_SANDBOX) for the same reason.
+  - id: DS-0026
+    paths:
+      - sandbox/Containerfile
+      - sandbox/machine/Containerfile
+    expired_at: 2027-06-20
+    statement: >-
+      Nothing in these images serves a port to probe: a session is a pane the
+      host started and watches itself, and the machine is a sidecar the fleet
+      already sees go silent. A HEALTHCHECK would report what is known.
+  - id: DS-0026
+    paths:
+      - sandbox/egress/Containerfile
+    expired_at: 2027-06-20
+    statement: >-
+      The proxy runs with --restart unless-stopped and is measured by
+      egress-probe.js in CI and on a box that asks; a HEALTHCHECK needs a
+      program to run it with, and the image holds node and the proxy only.
 secrets: []
