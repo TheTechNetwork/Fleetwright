@@ -1816,9 +1816,10 @@ export class SessionManager {
       if (!wrote.ok) log.warn(`engines: ${name}: could not write ${HANDOFF_FILE}: ${wrote.text}`);
       // ON THE TASK'S OWN BRANCH, AND ONLY THERE, it is also committed, as
       // that one file. A checkout on any other branch is somebody's work in
-      // a place this was not told about.
+      // a place this was not told about. Compared as the full ref, so a tag
+      // of the same name does not hide the branch (files.js).
       let committed = false;
-      if (checkout && rec.taskBranch && checkout.branch === rec.taskBranch) {
+      if (checkout && rec.taskBranch && checkout.ref === `refs/heads/${rec.taskBranch}`) {
         const c = commitHandoff(this.cfg, name, checkout.where, rec.taskBranch, note);
         committed = c.ok;
         if (!c.ok) log.warn(`engines: ${name}: ${HANDOFF_FILE} was written and not committed: ${c.text}`);
