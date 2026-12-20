@@ -390,7 +390,7 @@ test('a turn ending is what tells the archive, and only a turn ending', async (t
   const sm = new SessionManager(cfg, new Registry({ stateFile: cfg.stateFile, spoolFile: cfg.spoolFile }), null);
   sm.reconcile = () => false;
   /** @type {string[]} */ const paused = [];
-  sm.onPause = (name) => paused.push(name);
+  sm.pauseListeners.push((name) => paused.push(name));
   sm.recordEvent({ name: 'job', event: 'Stop' });
   assert.deepEqual(paused, [], 'at its prompt without having worked is not a turn');
   sm.recordEvent({ name: 'job', event: 'UserPromptSubmit' });
@@ -402,10 +402,15 @@ test('a turn ending is what tells the archive, and only a turn ending', async (t
   sm.recordEvent({ name: 'job', event: 'PostToolUse', detail: 'Edit' });
   sm.recordEvent({ name: 'job', event: 'PermissionRequest' });
   assert.deepEqual(paused, ['job', 'job'], 'waiting on a person is a pause too');
-  // A handler that throws does not take the hook down with it.
-  sm.onPause = () => { throw new Error('boom'); };
+  // MORE THAN ONE THING IS TOLD (a checkpoint wants to know too): it was one
+  // slot, and the second to take it would have ended the archive's pushes.
+  // And one that throws takes down neither the hook nor the others' turn.
+  /** @type {string[]} */ const also = [];
+  sm.pauseListeners.unshift(() => { throw new Error('boom'); });
+  sm.pauseListeners.push((name) => also.push(name));
   sm.recordEvent({ name: 'job', event: 'UserPromptSubmit' });
   assert.equal(sm.recordEvent({ name: 'job', event: 'Stop' }).ok, true);
+  assert.deepEqual([paused.length, also], [3, ['job']]);
 });
 
 // --- big files ---------------------------------------------------------------

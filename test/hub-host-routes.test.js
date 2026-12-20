@@ -123,6 +123,17 @@ test('a pin from the environment is reported as one, and no sandbox means no san
   assert.equal((await plain.state()).sandbox, null);
 });
 
+test('/api/state says whether this machine can push checkpoints, so the fleet never sends a start with one on a guess', async (t) => {
+  // Protocol 35 (src/core/checkpoint.js): the fleet sends a start with a
+  // checkpoint only to a machine that says `true` here, and refuses one that
+  // says nothing. A machine with git, whether or not its sessions are
+  // contained, can; the reasons it cannot are test/checkpoint-host.test.js's.
+  for (const over of [{}, { sandbox: false }]) {
+    const state = await (await hub(t, over)).state();
+    assert.deepEqual([state.checkpoints, 'checkpointsWhy' in state], [true, false], JSON.stringify(over));
+  }
+});
+
 test('/api/state says whether a session here is contained, and why not when it is not', async (t) => {
   // The coordinator lets a member's session onto a box they do not administer
   // only on `sandboxed: true` (docs/security.md G8), so it is said only when it

@@ -542,6 +542,9 @@ test('volumes and the container are named per session', async () => {
     claude: 'claude-bigjob',
     work: 'work-bigjob',
     container: 'agent-bigjob',
+    // This machine's own, for the session's checkpoints (checkpoint.js):
+    // named with the others so it is removed with them.
+    checkpoint: 'ckpt-bigjob',
   });
 });
 

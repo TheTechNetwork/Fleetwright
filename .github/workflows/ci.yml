@@ -238,6 +238,22 @@ jobs:
           FLEETWRIGHT_PODMAN_BIN: docker
           FLEETWRIGHT_SANDBOX_IMAGE: debian:13-slim
 
+      # A CHECKPOINT, BUILT INSIDE A REAL CONTAINER, against Docker too.
+      #
+      # test/checkpoint-container.test.js is the half of a checkpoint that
+      # reads a session's checkout (src/core/checkpoint-build.js), run where
+      # most sessions are: a throwaway container over the workspace volume.
+      # What can only be wrong there is the container: a mount that is not
+      # read-only, a network, a capability, a `git` the session left on the
+      # image's PATH. The suite runs it under podman, the engine the fleet
+      # uses; this is the same test under the other one, for the reason the
+      # step above gives. It builds the image it needs (debian:13-slim, what
+      # the session image is built from, with git and node).
+      - name: A checkpoint, inside a real container
+        run: node --test test/checkpoint-container.test.js
+        env:
+          FLEETWRIGHT_PODMAN_BIN: docker
+
       # The installer is the thing a new operator runs first, so a syntax error
       # in it is a worse bug than one in the service.
       - run: bash -n install/install.sh

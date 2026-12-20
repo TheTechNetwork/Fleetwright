@@ -16,6 +16,7 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync, appendFileSync, existsSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { log } from '../log.js';
+import { CHECKPOINT_MINUTES } from '../fleet/protocol/checkpoint.js';
 
 /**
  * @typedef {object} SessionRecord
@@ -56,6 +57,17 @@ import { log } from '../log.js';
  * @property {boolean|null} [archiveOk]    whether it landed
  * @property {string|null} [archiveText]   what happened, in a sentence
  * @property {string|null} [archiveCommit] the commit the branch points at after the last push that landed
+ * @property {string|null} [checkpointBranch]  the branch its checkout is committed and pushed to on an interval, when the start named one (src/core/checkpoint.js); fixed at start
+ * @property {number} [checkpointEvery]     minutes between those checkpoints
+ * @property {boolean} [checkpointPublic]   whether the start was signed to let them go to a public repository
+ * @property {string|null} [checkpointRepo]  the one repository they go to, as owner/repo: pinned by the first pass that found a checkout, from its origin, and never changed after
+ * @property {string|null} [checkpointWhere] where in the workspace that checkout was, `.` for its top
+ * @property {number|null} [checkpointAt]    when the last pass ended
+ * @property {boolean|null} [checkpointOk]   `true` pushed or nothing new; `false` could not; null nothing to say yet (no pass, or no checkout yet)
+ * @property {number|null} [checkpointPushedAt]  when a push last landed, kept across later failures
+ * @property {string|null} [checkpointCommit]    the branch's tip after that push
+ * @property {string|null} [checkpointWhy]   why the last pass pushed nothing, from a fixed list (protocol/checkpoint.js CHECKPOINT_WHY), or null
+ * @property {string|null} [checkpointText]  this machine's sentence about the last pass
  * @property {'allowlist'|'observe'|'open'|'none'|null} [egress]  what it was last launched with on the internet (egress.js egressFact), written at every launch; null for a record from before it was
  * @property {string|null} createdBy      e.g. "telegram:12345", "web", "cli"
  * @property {number} createdAt
@@ -203,6 +215,18 @@ export class Registry {
           // `archive` is: dropped on a fresh start, the session would read
           // as one that names no engines, and nothing would be handed on.
           ...(patch.engines ? { engines: patch.engines, engineAt: patch.engineAt ?? 0 } : {}),
+          // The checkpoint setting a start was signed with (checkpoint.js).
+          // Named here for the reason `archive` is: dropped on a fresh start,
+          // the session would run with checkpoints its person asked for and
+          // never take one, and nothing anywhere would say so.
+          ...(patch.checkpointBranch
+            ? {
+                checkpointBranch: patch.checkpointBranch,
+                checkpointEvery: patch.checkpointEvery ?? CHECKPOINT_MINUTES.default,
+                checkpointPublic: patch.checkpointPublic === true,
+                ...(patch.checkpointRepo ? { checkpointRepo: patch.checkpointRepo } : {}),
+              }
+            : {}),
           // Which member it runs as, who asked, and which task it is on, when
           // the fleet's start says (docs/members.md, docs/tasks.md). Named
           // here for the reason `engines` is. They used to arrive in a second

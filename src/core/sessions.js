@@ -26,6 +26,7 @@ import { directConfigDir, ensureDirectConfig, removeDirectConfig } from './direc
 import { noRemoteControl } from './runner-auth-words.js';
 import { onRunner } from './runner-login.js';
 import { ensureSandboxVolumes, removeSandboxVolumes, stopSandboxContainer, retireSandboxContainer, forgetLastOutput } from './podman.js';
+import { forgetCheckpoints } from './checkpoint.js';
 import { ensureEgress, egressFact } from './egress.js';
 import { Profiles } from './profiles.js';
 import { boxSecretsFor } from './secret-store.js';
@@ -86,9 +87,12 @@ export class SessionManager {
     /** @type {number[]} */
     this.launchedAt = [];
     // Told when a session goes from working back to its prompt or to waiting
-    // on a person; index.js pushes its archive then. Null is nobody told.
-    /** @type {((name: string) => void)|null} */
-    this.onPause = null;
+    // on a person: index.js pushes its archive then, and on a runner its
+    // checkpoint. A LIST, because it was one slot and the archive held it:
+    // the second thing that wanted to know would have replaced the first, and
+    // sessions would have stopped being archived without a word.
+    /** @type {Array<(name: string) => void>} */
+    this.pauseListeners = [];
     // Told when a session is forgotten or deleted, so the record of the sites
     // it reached drops its name (http.js, egress-seen.js). Null is nobody.
     /** @type {((name: string) => void)|null} */
@@ -392,7 +396,7 @@ export class SessionManager {
 
   /**
    * Start a brand-new session.
-   * @param {{ name?: string|null, cwd?: string|null, actor?: string|null, skipPermissions?: boolean|null, title?: string|null, brief?: string|null, profile?: string|null, secret?: string|null, task?: string|null, archive?: string|null, boxSecrets?: boolean|null, engines?: Array<{ engine: string, model?: string }>|null, onRecord?: Record<string, string|number|null>|null }} opts
+   * @param {{ name?: string|null, cwd?: string|null, actor?: string|null, skipPermissions?: boolean|null, title?: string|null, brief?: string|null, profile?: string|null, secret?: string|null, task?: string|null, archive?: string|null, boxSecrets?: boolean|null, engines?: Array<{ engine: string, model?: string }>|null, onRecord?: Record<string, string|number|boolean|null>|null }} opts
    *   `task` is the session's first message in words (protocol v7); either it or `profile`
    *   skipPermissions overrides FLEETWRIGHT_SKIP_PERMISSIONS for this session
    *   only, and is remembered so every later resume runs the same way.
@@ -743,7 +747,7 @@ export class SessionManager {
   }
 
   /**
-   * @param {{ name: string, cwd: string, actor: string|null, resumeUuid: string|null, verb: string, choice?: 'summary'|'full'|null, skipPermissions?: boolean|null , title?: string|null, brief?: string|null, prompt?: string|null, profile?: string|null, secret?: string|null, tasked?: boolean, archive?: string|null, boxSecrets?: boolean|null, engines?: Array<{ engine: string, model?: string }>|null, engineAt?: number, handedOn?: boolean, onRecord?: Record<string, string|number|null>|null }} opts
+   * @param {{ name: string, cwd: string, actor: string|null, resumeUuid: string|null, verb: string, choice?: 'summary'|'full'|null, skipPermissions?: boolean|null , title?: string|null, brief?: string|null, prompt?: string|null, profile?: string|null, secret?: string|null, tasked?: boolean, archive?: string|null, boxSecrets?: boolean|null, engines?: Array<{ engine: string, model?: string }>|null, engineAt?: number, handedOn?: boolean, onRecord?: Record<string, string|number|boolean|null>|null }} opts
    *   `engines` and `engineAt` are the member's engines and which one this pane runs (docs/engines.md);
    *   `handedOn` is a launch that takes over from an engine that stopped;
    *   `onRecord` is what a fresh start's caller has for the record (see start)
@@ -1444,7 +1448,7 @@ export class SessionManager {
       forgetLastOutput(this.cfg, name);
       const { removed, failed } = removeSandboxVolumes(this.cfg, name);
       removeDirectConfig(this.cfg, name);
-      if (removed.length) volumes = `\nDeleted ${removed.join(' and ')}.`;
+      if (removed.length) volumes = `\nDeleted ${removed.length > 2 ? `${removed.slice(0, -1).join(', ')} and ${removed.at(-1)}` : removed.join(' and ')}.`;
       // Not fatal, and said out loud rather than swallowed: a volume left
       // behind is disk someone has to reclaim by hand, and silently succeeding
       // is how it goes unnoticed until the box fills up.
@@ -1454,6 +1458,9 @@ export class SessionManager {
     }
 
     this.firstMessages.delete(name);
+    // What this machine kept to build its checkpoints from, where sessions
+    // are not contained (a contained one's went with its volumes above).
+    forgetCheckpoints(this.cfg, name);
     const had = this.registry.remove(name) || this.registry.dropBinned(name);
     if (had) this.onForgotten?.(name);
     return had
@@ -1481,6 +1488,7 @@ export class SessionManager {
     for (const name of expired) {
       if (this.cfg.sandbox) removeSandboxVolumes(this.cfg, name);
       removeDirectConfig(this.cfg, name);
+      forgetCheckpoints(this.cfg, name);
       this.registry.dropBinned(name);
       log.info(`bin: ${name} passed its recovery window and was deleted`);
     }
@@ -1628,10 +1636,13 @@ export class SessionManager {
     // ArchivePacer). From working only: a second Notification while already
     // at the prompt is not another turn.
     if (prev?.phase === 'working' && (phase === 'ready' || phase === 'awaiting')) {
-      try {
-        this.onPause?.(name);
-      } catch (e) {
-        log.warn(`hook: ${name} pause handler failed`, e);
+      // Each on its own: one that throws does not cost the others their turn.
+      for (const told of this.pauseListeners) {
+        try {
+          told(name);
+        } catch (e) {
+          log.warn(`hook: ${name} pause handler failed`, e);
+        }
       }
     }
     this.phases.set(name, advancePhases(this.phases.get(name), phase, at));
