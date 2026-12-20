@@ -1,7 +1,5 @@
-// What a phone says, offers and signs for checkpoint commits (protocol 35,
-// docs/checkpoints.md). THE iOS HALF: this layer adds the iPhone's and the
-// table both phones run; the Android layer after it adds the Android's and
-// holds the two to the same words.
+// What both phones say, offer and sign for checkpoint commits (protocol 35,
+// docs/checkpoints.md).
 //
 //   node --test test/checkpoint-in-apps.test.js
 //
@@ -38,6 +36,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { iosSources } from './helpers/ios-sources.js';
+import { androidSources } from './helpers/android-sources.js';
 import {
   CHECKPOINT_BRANCH_MAX,
   CHECKPOINT_BRANCH_RE,
@@ -50,8 +49,11 @@ import { delegationGap, intentSigningInput } from '../src/fleet/protocol/intent-
 import { HELD_START_KEYS } from '../src/fleet/coordinator/core.js';
 
 const IOS = iosSources();
+const ANDROID = androidSources();
 const IOS_DIR = 'apps/ios/Fleetwright/';
+const ANDROID_DIR = 'apps/android/app/src/main/java/network/thetech/fleetwright/';
 const ios = (/** @type {string} */ f) => readFileSync(IOS_DIR + f, 'utf8');
+const android = (/** @type {string} */ f) => readFileSync(ANDROID_DIR + f, 'utf8');
 const TABLE = JSON.parse(readFileSync('test/fixtures/parity/checkpoint-line.json', 'utf8'));
 const SIGNING = JSON.parse(readFileSync('test/fixtures/parity/intent-signing.json', 'utf8'));
 
@@ -104,7 +106,7 @@ function literals(src) {
   return out;
 }
 
-const SAID = /** @type {const} */ ([['iOS', literals(ios('Checkpoints.swift'))]]);
+const SAID = /** @type {const} */ ([['iOS', literals(ios('Checkpoints.swift'))], ['Android', literals(android('Checkpoints.kt'))]]);
 
 test('every branch in the phones’ table is taken or refused as the fleet and every machine would', () => {
   assert.ok(TABLE.branches.length > 20, 'the table has too few branches to mean anything');
@@ -122,7 +124,7 @@ test('every branch in the phones’ table is taken or refused as the fleet and e
   assert.deepEqual([...kinds].sort((a, b) => String(a).localeCompare(String(b))), ['name-one', 'not-a-name', null], 'the table does not hold all three answers');
 });
 
-test('the phone offers intervals inside the fleet’s limits, from protocol 35', () => {
+test('both phones offer the same intervals, inside the fleet’s limits, from protocol 35', () => {
   /** The numbers in the list after `marker`, Swift's `[…]` or Kotlin's `listOf(…)`. */
   const numbers = (/** @type {string} */ src, /** @type {string} */ marker) => {
     const at = src.indexOf(marker);
@@ -136,17 +138,23 @@ test('the phone offers intervals inside the fleet’s limits, from protocol 35',
     return Number(m[1]);
   };
   const S = ios('Checkpoints.swift');
+  const K = android('Checkpoints.kt');
   const choices = numbers(S, 'static let everyChoices');
+  assert.deepEqual(numbers(K, 'val EVERY_CHOICES'), choices, 'the phones offer different intervals');
   assert.deepEqual(choices, [5, 15, 30, 60]);
   for (const n of choices) {
     assert.equal(checkpointProblem({ checkpointBranch: 'cloud-work', checkpointEvery: n }), null, `the fleet refuses ${n} minutes, which a phone offers`);
   }
   assert.equal(one(S, /static let everyDefault = (\d+)/, 'iOS has no first choice'), CHECKPOINT_MINUTES.default);
+  assert.equal(one(K, /const val EVERY_DEFAULT = (\d+)/, 'Android has no first choice'), CHECKPOINT_MINUTES.default);
   assert.equal(one(S, /static let since = (\d+)/, 'iOS names no protocol'), CHECKPOINT_PROTOCOL);
+  assert.equal(one(K, /const val SINCE = (\d+)/, 'Android names no protocol'), CHECKPOINT_PROTOCOL);
   assert.equal(one(S, /static let branchMax = (\d+)/, 'iOS has no longest branch'), CHECKPOINT_BRANCH_MAX);
-  // Each reason a machine may give for not pushing them has its sentence.
+  assert.equal(one(K, /const val BRANCH_MAX = (\d+)/, 'Android has no longest branch'), CHECKPOINT_BRANCH_MAX);
+  // Each reason a machine may give for not pushing them has its sentence on both.
   for (const why of Object.keys(CHECKPOINT_HOST_WHY)) {
     assert.match(S, new RegExp(`case "${why}": return`), `iOS has no sentence for a machine that says ${why}`);
+    assert.match(K, new RegExp(`"${why}" -> `), `Android has no sentence for a machine that says ${why}`);
   }
 });
 
@@ -187,7 +195,7 @@ const WORDS = [
   '{} days ago',
 ];
 
-test('the phone says every sentence about checkpoints as written here', () => {
+test('both phones say every sentence about checkpoints in the same words', () => {
   for (const words of WORDS) {
     for (const [name, said] of SAID) assert.ok(said.has(words), `${name} does not say "${words}"`);
   }
@@ -201,10 +209,13 @@ test('the phone says every sentence about checkpoints as written here', () => {
 });
 
 test('the grant a phone makes for a held start covers the start it becomes, checkpoint setting and all', () => {
-  // The phone makes the grant over the fields the fleet keeps of a held start.
+  // Both phones make the grant over the fields the fleet keeps of a held start.
   const iKeys = [...String(/static let heldStartKeys = \[([^\]]*)\]/.exec(IOS)?.[1]).matchAll(/"(\w+)"/g)].map((m) => m[1]);
+  const aKeys = [...String(/internal val HELD_START_KEYS = listOf\(([^)]*)\)/.exec(ANDROID)?.[1]).matchAll(/"(\w+)"/g)].map((m) => m[1]);
   assert.deepEqual(iKeys, [...HELD_START_KEYS], 'iOS makes a held start’s grant over other fields than the fleet keeps');
+  assert.deepEqual(aKeys, [...HELD_START_KEYS], 'Android makes a held start’s grant over other fields than the fleet keeps');
   assert.match(IOS, /let kept = start\.filter \{ Self\.heldStartKeys\.contains\(\$0\.key\) && !\$0\.value\.isEmpty \}/);
+  assert.match(ANDROID, /val kept = HELD_START_KEYS\s*\.mapNotNull/);
 
   // The grant as a phone signs it, in the table both phones' signing tests
   // build byte for byte: the interval is the word "15".
@@ -235,6 +246,9 @@ test('the grant a phone makes for a held start covers the start it becomes, chec
   assert.match(signed.input, /"checkpointEvery":15,/);
   assert.match(IOS, /static let numeric: Set<String> = \["checkpointEvery"\]/);
   assert.match(IOS, /intent\("start", params: params, host: host, numeric: Checkpoints\.numeric, spawn: spawn\)/);
+  assert.match(ANDROID, /numeric = if \(checkpoint == null\) emptyMap\(\) else mapOf\(Checkpoints\.EVERY_PARAM to checkpoint\.every\),/);
+  // On Android the number is not also sent as a word under the same name.
+  assert.match(ANDROID, /if \(checkpoint != null\) putAll\(checkpoint\.params - Checkpoints\.EVERY_PARAM\)/);
 });
 
 test('every sender of New session’s start forwards the checkpoint, to a machine there is and to one there is not yet', () => {
@@ -242,15 +256,22 @@ test('every sender of New session’s start forwards the checkpoint, to a machin
   const iCalls = [...IOS.matchAll(/\.start\(\s*name: nil,[\s\S]*?\n\s*\)/g)].map((m) => m[0]).filter((c) => /request\.\w+/.test(c));
   assert.ok(iCalls.length >= 2, `iOS sends a StartRequest from ${iCalls.length} places; New session and a member's page both do`);
   for (const call of iCalls) assert.match(call, /checkpoint: request\.checkpoint,/, `iOS drops the checkpoint New session asked for: ${call.split('\n')[0]}`);
+  // Android the same.
+  const aCalls = [...ANDROID.matchAll(/fleet\.start\(\n[\s\S]*?\n\s*\)/g)].map((m) => m[0]).filter((c) => /request\.\w+/.test(c));
+  assert.ok(aCalls.length >= 1, 'Android sends no StartRequest');
+  for (const call of aCalls) assert.match(call, /checkpoint = request\.checkpoint,/, 'Android drops the checkpoint New session asked for');
   // And beside a new machine, held with the rest of its start.
   assert.match(ios('FleetView.swift'), /if let checkpoint = request\.checkpoint \{ start\.merge\(checkpoint\.params\) \{ _, new in new \} \}/);
+  assert.match(android('MainActivity.kt'), /request\.checkpoint\?\.let \{ putAll\(it\.params\) \}/);
   // The sheet hands it up only while the section is drawn and on, with a
   // branch that can be used; and holds Start while it is on with none.
   assert.match(ios('StartSheet.swift'), /guard checkpointOffer == \.drawn, checkpointEvery > 0, Checkpoints\.branchProblem\(checkpointBranch\) == nil else \{ return nil \}/);
   assert.match(ios('StartSheet.swift'), /\.buttonStyle\(\.fleetPrimary\)[\s\S]{0,400}?\.disabled\(!checkpointStartable\)/);
+  assert.match(android('StartSheet.kt'), /val checkpointOn = checkpointOffer == Checkpoints\.Offer\.Drawn && checkpointEvery > 0/);
+  assert.match(android('StartSheet.kt'), /enabled = settings\.configured && engineProblem == null && checkpointProblem == null,/);
 });
 
-test('each part is in its place, and a missing answer is never read as a failed push', () => {
+test('both phones put each part in the same place, and never read a missing answer as a failed push', () => {
   const after = (/** @type {string} */ src, /** @type {string} */ first, /** @type {string} */ then, /** @type {string} */ what) => {
     const a = src.indexOf(first);
     const b = src.indexOf(then, a);
@@ -258,16 +279,25 @@ test('each part is in its place, and a missing answer is never read as a failed 
   };
   // Checkpoints, after Other sessions on New session.
   after(ios('StartSheet.swift'), '                SessionTreesStartSection(', '                CheckpointStartSection(', 'iOS puts Checkpoints elsewhere than after Other sessions');
+  after(android('StartSheet.kt'), '        SessionTreesStartSection(', '        CheckpointStartSection(', 'Android puts Checkpoints elsewhere than after Other sessions');
   // Offered from what the fleet said it speaks, which a failed read leaves unknown.
   assert.match(ios('StartSheet.swift'), /fleetSpeaks = try\? await fleet\.speaks\(\)/);
+  assert.match(android('StartSheet.kt'), /fleetSpeaks = Fleet\(settings\)\.speaks\(\)\.getOrNull\(\)/);
   // The line on a session's page, under the archive's, in the error colour
   // only for a try that failed, and in words either way.
   after(ios('SessionView.swift'), 'session.archiveLine', 'session.checkpointLine()', 'iOS draws no checkpoint line under the archive’s');
   assert.match(ios('SessionView.swift'), /session\.checkpointOk == false \? Design\.Palette\.bad : Design\.Palette\.inkDim/);
-  // A machine or a session that did not say is nil, never false (C-5).
+  after(android('SessionSheet.kt'), 'session.archiveLine', 'session.checkpointLine()', 'Android draws no checkpoint line under the archive’s');
+  assert.match(android('SessionSheet.kt'), /session\.checkpointOk == false\) Design\.Palette\.bad\.now else Design\.Palette\.inkDim\.now/);
+  // A machine or a session that did not say is null, never false (C-5).
+  // Swift's optionals decode a missing key as nil; Kotlin's optBoolean
+  // reads one as false, so each is asked for first.
+  assert.match(ANDROID, /checkpointOk = if \(o\.has\("checkpointOk"\) && !o\.isNull\("checkpointOk"\)\) o\.optBoolean\("checkpointOk"\) else null,/);
+  assert.match(ANDROID, /checkpoints = health\?\.takeIf \{ it\.has\("checkpoints"\) && !it\.isNull\("checkpoints"\) \}\?\.optBoolean\("checkpoints"\),/);
   assert.match(IOS, /var checkpointOk: Bool\? = nil/);
   assert.match(IOS, /var checkpoints: Bool\? = nil/);
   // Where a machine is ended, the sentence is added only when a session on
   // it pushes checkpoints.
   assert.match(ios('EndRunner.swift'), /Text\(checkpointing \? "\\\(EndRunnerWords\.loss\) \\\(Checkpoints\.endingLoses\)" : EndRunnerWords\.loss\)/);
+  assert.match(android('EndRunner.kt'), /Text\(if \(checkpointing\) "\$\{EndRunnerWords\.LOSS\} \$\{CheckpointWords\.ENDING_LOSES\}" else EndRunnerWords\.LOSS\)/);
 });

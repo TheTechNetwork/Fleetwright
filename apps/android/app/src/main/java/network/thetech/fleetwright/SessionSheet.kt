@@ -281,6 +281,19 @@ fun SessionSheet(
                         )
                     }
                 }
+                // ITS CHECKPOINT COMMITS (protocol 35): where they go and how
+                // the last one went. One that was not pushed is said in words,
+                // the machine's own, and in the error colour, never in colour
+                // alone.
+                session.checkpointLine()?.let { line ->
+                    SelectionContainer {
+                        Text(
+                            line,
+                            style = Design.Style.micro,
+                            color = if (session.checkpointOk == false) Design.Palette.bad.now else Design.Palette.inkDim.now,
+                        )
+                    }
+                }
                 // WHICH SESSION STARTED IT, for one a session started
                 // (protocol 26, docs/session-trees.md). Nothing for any other.
                 SessionTreesWords.startedBy(session.treeParent)?.let {

@@ -20,6 +20,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
+ * What the fleet keeps of a start held until a new machine has joined
+ * (`HELD_START_KEYS` in the coordinator), which is what the grant for that
+ * start is made over. A checkpoint setting is among them: a grant that did
+ * not name it would not cover it, and the machine would refuse the start.
+ * The same list as iOS (Fleet.heldStartKeys).
+ */
+internal val HELD_START_KEYS = listOf("title", "brief", "mode", "task", "checkpointBranch", "checkpointEvery", "checkpointPublic")
+
+/**
  * Talking to the coordinator.
  *
  * Deliberately HttpURLConnection rather than a client library. The whole API is
@@ -130,6 +139,23 @@ class Fleet(
         val archiveOk: Boolean? = null,
         val archiveText: String? = null,
         /**
+         * ITS CHECKPOINT COMMITS (protocol 35, docs/checkpoints.md): the
+         * branch its checkout is pushed to, how often, whether a public
+         * repository is allowed, the repository they go to once the machine
+         * has seen the checkout, and how the last try went. All null for a
+         * session with none and from a machine older than 35, and then
+         * nothing is drawn: no checkpoints is not "none pushed".
+         */
+        val checkpointBranch: String? = null,
+        val checkpointEvery: Int? = null,
+        val checkpointPublic: Boolean? = null,
+        val checkpointRepo: String? = null,
+        val checkpointAt: Long? = null,
+        val checkpointOk: Boolean? = null,
+        val checkpointPushedAt: Long? = null,
+        val checkpointCommit: String? = null,
+        val checkpointText: String? = null,
+        /**
          * THE MEMBER IT WAS STARTED AS, by the name it had at the start
          * (docs/members.md). Null for a session somebody started as
          * themselves and from a host older than protocol 19, and then
@@ -215,6 +241,21 @@ class Fleet(
             if (archiveAt != null) archiveText?.takeIf { it.isNotBlank() }?.let { return it }
             return "Saves to $repo when it stops. Not saved yet."
         }
+
+        /**
+         * The checkpoint line for the session's page, or null when it has
+         * none ([Checkpoints.line]). [now] is this phone's clock, in epoch
+         * milliseconds. Same words as iOS, held equal by
+         * test/fixtures/parity/checkpoint-line.json.
+         */
+        fun checkpointLine(now: Long = System.currentTimeMillis()): String? = Checkpoints.line(
+            Checkpoints.Said(
+                branch = checkpointBranch, every = checkpointEvery, allowPublic = checkpointPublic,
+                repo = checkpointRepo, at = checkpointAt, ok = checkpointOk,
+                pushedAt = checkpointPushedAt, commit = checkpointCommit, text = checkpointText,
+            ),
+            now,
+        )
 
         // Not `Context`: android.content.Context is imported in this file, and a
         // nested class of the same name is a reading trap for whoever is next.
@@ -959,6 +1000,14 @@ class Fleet(
          * or one that cannot read its own setting.
          */
         val spawnEngines: String? = null,
+        /**
+         * Whether this machine can push a session's checkpoints (protocol 35,
+         * docs/checkpoints.md), and when it cannot, why, as a word: `no-git`
+         * or `windows`. NULL IS CANNOT TELL (C-5), a machine older than 35 or
+         * one that has not said, and nothing is offered there.
+         */
+        val checkpoints: Boolean? = null,
+        val checkpointsWhy: String? = null,
         /**
          * What sessions here can reach on the internet, as the machine says
          * (docs/egress.md, [Egress]): `allowlist`, `observe`, `open` or
@@ -1842,10 +1891,17 @@ class Fleet(
         task: String? = null,
         engines: String? = null,
         spawn: SessionTrees.Ask? = null,
+        checkpoint: Checkpoints.Ask? = null,
         member: String? = null,
     ): Reply = intent(
         "start",
         buildMap {
+            // CHECKPOINT COMMITS (protocol 35, docs/checkpoints.md): the
+            // branch and whether a public repository is allowed, as words,
+            // and beside them the minutes as a number (`numeric`, below).
+            // Three parameters signed with the rest, so nothing after this
+            // phone can turn one on.
+            if (checkpoint != null) putAll(checkpoint.params - Checkpoints.EVERY_PARAM)
             if (!name.isNullOrBlank()) put("name", name)
             // AS A MEMBER OF THE ORGANIZATION (docs/members.md): the session
             // runs on that member's sign-ins and opens with its instructions.
@@ -1884,6 +1940,8 @@ class Fleet(
             // refuses a tree with no grant for it.
             if (spawn != null) put("tree", spawn.tree)
         },
+        // The minutes between checkpoints, as the number the protocol types them.
+        numeric = if (checkpoint == null) emptyMap() else mapOf(Checkpoints.EVERY_PARAM to checkpoint.every),
         // A placement PREFERENCE, beside the intent and never inside it —
         // `start` declares no host parameter, and a host receiving one would
         // refuse the whole intent. The coordinator refuses a bad pick by name.
@@ -3434,6 +3492,19 @@ class Fleet(
      * for a choice that costs money.
      */
     data class RunnersNow(val repo: String, val large: Boolean)
+
+    /**
+     * The protocol this fleet says it speaks (`protocol` on `/api/hosts`), or
+     * null from one that did not say. What a newer parameter is offered on:
+     * a fleet older than the parameter would take the request and drop it
+     * ([Checkpoints.offer]).
+     */
+    suspend fun speaks(): Result<Int?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = get("/api/hosts")
+            if (json.has("protocol") && !json.isNull("protocol")) json.optInt("protocol") else null
+        }
+    }
 
     suspend fun runnersNow(): Result<RunnersNow?> = withContext(Dispatchers.IO) {
         runCatching {
@@ -5629,6 +5700,10 @@ class Fleet(
                     // there), where absent and null are cannot tell.
                     startsSessions = health?.takeIf { it.has("startsSessions") && !it.isNull("startsSessions") }?.optBoolean("startsSessions"),
                     spawnEngines = health?.takeIf { it.has("spawnEngines") && !it.isNull("spawnEngines") }?.optString("spawnEngines"),
+                    // `has` first: a machine that did not say is not one that
+                    // said it cannot (C-5).
+                    checkpoints = health?.takeIf { it.has("checkpoints") && !it.isNull("checkpoints") }?.optBoolean("checkpoints"),
+                    checkpointsWhy = health?.optString("checkpointsWhy")?.takeIf { it.isNotBlank() && it != "null" },
                     // EACH HELD TO ITS WORDS, and anything else null, which is
                     // Unknown: `has` first, since optString reads a JSON null
                     // as "null", and a word this phone does not know is not
@@ -5722,7 +5797,8 @@ class Fleet(
         )?.let { made.add(it) }
         val start = extra["start"] as? JSONObject
         if (verb == "provision" && start != null) {
-            val kept = listOf("title", "brief", "mode", "task")
+            // Over what the fleet keeps of it, a checkpoint setting included.
+            val kept = HELD_START_KEYS
                 .mapNotNull { k -> start.optString(k).takeIf { it.isNotEmpty() && start.has(k) }?.let { k to it } }.toMap()
             signing.delegation(listOf("start"), listOf("*"), kept, 3_600_000L)?.let { made.add(it) }
         }
@@ -5887,6 +5963,18 @@ class Fleet(
                 // missing field read as false would be "the push failed".
                 archiveOk = if (o.has("archiveOk") && !o.isNull("archiveOk")) o.optBoolean("archiveOk") else null,
                 archiveText = o.optString("archiveText").takeIf { it.isNotBlank() && it != "null" },
+                // ITS CHECKPOINT COMMITS. `has` first for every one that is
+                // not a word: a missing number is not zero, and a missing
+                // `checkpointOk` is not "the push failed".
+                checkpointBranch = o.optString("checkpointBranch").takeIf { it.isNotBlank() && it != "null" },
+                checkpointEvery = if (o.has("checkpointEvery") && !o.isNull("checkpointEvery")) o.optInt("checkpointEvery") else null,
+                checkpointPublic = if (o.has("checkpointPublic") && !o.isNull("checkpointPublic")) o.optBoolean("checkpointPublic") else null,
+                checkpointRepo = o.optString("checkpointRepo").takeIf { it.isNotBlank() && it != "null" },
+                checkpointAt = o.optLong("checkpointAt").takeIf { it > 0 },
+                checkpointOk = if (o.has("checkpointOk") && !o.isNull("checkpointOk")) o.optBoolean("checkpointOk") else null,
+                checkpointPushedAt = o.optLong("checkpointPushedAt").takeIf { it > 0 },
+                checkpointCommit = o.optString("checkpointCommit").takeIf { it.isNotBlank() && it != "null" },
+                checkpointText = o.optString("checkpointText").takeIf { it.isNotBlank() && it != "null" },
                 memberName = o.optString("memberName").takeIf { it.isNotBlank() && it != "null" },
                 taskId = o.optString("taskId").takeIf { it.isNotBlank() && it != "null" },
                 taskBranch = o.optString("taskBranch").takeIf { it.isNotBlank() && it != "null" },

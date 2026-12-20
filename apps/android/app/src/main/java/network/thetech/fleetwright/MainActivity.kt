@@ -584,6 +584,9 @@ fun FleetScreen(
                 request.brief?.let { put("brief", it) }
                 request.mode?.let { put("mode", it) }
                 request.task?.let { put("task", it) }
+                // ITS CHECKPOINT SETTING, held with the rest and signed into
+                // the grant for the start this becomes (HELD_START_KEYS).
+                request.checkpoint?.let { putAll(it.params) }
             }
             scope.launch {
                 val reply = fleet.provision(platform, minutes = request.minutes, start = start, template = request.template, network = request.network, group = request.group, image = request.runnerImage)
@@ -628,6 +631,7 @@ fun FleetScreen(
                         member = request.member,
                         engines = request.engines,
                         spawn = request.spawn,
+                        checkpoint = request.checkpoint,
                     )
                 }
                 // BY WHAT THE FLEET SAID, not by whether it answered: a refusal
