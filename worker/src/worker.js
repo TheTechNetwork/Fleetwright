@@ -1216,6 +1216,10 @@ const OPENAPI = JSON.stringify({
           "maySend": {
             "type": "boolean",
             "description": "On `GET /api/hosts` (protocol 34): whether the person asking may send this session a message (`send`). The coordinator's own word, never the machine's: true when the session's machine speaks 34 and the session is theirs, or runs as a member they started it as or may act for. False for an admin looking at somebody else's session, and for a machine older than 34. Absent from a coordinator older than 34. An app draws its message field from this and nothing else; the machine still checks whose the session is against its own record."
+          },
+          "interruptible": {
+            "type": "boolean",
+            "description": "Protocol 34, as the session's machine says it: whether a message sent with `interrupt` would stop what the session is doing. True for a Claude Code session; for a session on another engine, true only once its engine runner listens for it, which one in a session image from before messages does not. Absent when the machine did not say, which is cannot tell: an app offers no interrupt then."
           }
         }
       },
