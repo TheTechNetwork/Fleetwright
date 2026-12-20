@@ -77,8 +77,27 @@ const WAITS = 'until [ -e fleetwright-never-made ]; do sleep 1; done';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * The waits a message can ask the model stub for, each by the word that asks
+ * and each a constant here. `SLOW<ms>` in a message's last line names one.
+ *
+ * A TABLE, AND NOT THE NUMBER IN THE MESSAGE. The stub used to read the
+ * digits after SLOW out of the request it was sent and wait that long, which
+ * is a timer whose length a request chooses. It is a stub on loopback that
+ * only this script talks to, and it is still the wrong shape: so the word is
+ * looked up, the wait is this table's own number, and a SLOW word that is
+ * not here waits for nothing and fails the check by name (`unknownWaits`),
+ * because it is a typing mistake in this file.
+ */
+const WAITS_MS = Object.freeze(/** @type {Array<[string, number]>} */ ([
+  ['SLOW5000', 5_000],
+  ['SLOW6000', 6_000],
+  ['SLOW30000', 30_000],
+]));
+
+/**
  * A model that answers by what the person's last line says, and writes down
- * every message a person sent it. `SLOW<ms>` waits that long first;
+ * every message a person sent it. `SLOW<ms>` waits that long first, for the
+ * waits WAITS_MS lists and no other;
  * `TOOLSLEEP` runs a command that waits for a file nobody makes (a plain
  * `sleep 40` is a command the pinned release refuses to run); `ASKPERM` runs a command that needs
  * permission. Anything else, and anything after a tool has answered: "Done."
@@ -86,6 +105,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function startStub() {
   /** What each request's person said, when it is a turn of theirs. @type {Array<{ text: string, bytes: number }>} */
   const heard = [];
+  /** SLOW words a message used that WAITS_MS does not list. @type {string[]} */
+  const unknownWaits = [];
   let requests = 0;
   const server = createServer((req, res) => {
     let body = '';
@@ -121,8 +142,12 @@ async function startStub() {
       const own = !said || /^<tools-used-before-summary>|^<session>|Write the title/.test(said);
       if (!own) heard.push({ text: said, bytes: Buffer.byteLength(said) });
       const lastLine = said.split('\n').at(-1) ?? '';
-      const slow = Number(/SLOW(\d+)/.exec(lastLine)?.[1] ?? 0);
-      if (slow && !own) await sleep(slow);
+      // Which wait was asked for, if any: the word is matched against the
+      // table, and how long to wait is the table's number, never the word's.
+      const asked = /\bSLOW\d+\b/.exec(lastLine)?.[0] ?? null;
+      const wait = WAITS_MS.find(([word]) => word === asked) ?? null;
+      if (asked && !wait && !own) unknownWaits.push(asked);
+      if (wait && !own) await sleep(wait[1]);
       const offered = new Set((ask.tools ?? []).map((/** @type {any} */ t) => t.name));
       /** @type {[string, object]|null} */
       let call = null;
@@ -162,7 +187,7 @@ async function startStub() {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
   const address = /** @type {import('node:net').AddressInfo} */ (server.address());
-  return { port: address.port, heard, requests: () => requests, close: () => server.close() };
+  return { port: address.port, heard, unknownWaits, requests: () => requests, close: () => server.close() };
 }
 
 /**
@@ -499,6 +524,7 @@ async function check(bin, { pinned, network }) {
     if (/** @type {Error} */ (e).message !== 'not up') problems.push(`The check itself failed: ${/** @type {Error} */ (e).stack}`);
   }
 
+  hold('every wait this check asked its model stub for is one the stub has', stub.unknownWaits.length === 0, `not in WAITS_MS: ${stub.unknownWaits.join(', ')}`);
   for (const q of [direct, withHooks]) q.close();
   const requests = stub.requests();
   const cleanup = [await endRun(hooked.dirs), await endRun(plain.dirs)].filter(Boolean);
