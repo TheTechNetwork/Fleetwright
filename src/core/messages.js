@@ -30,7 +30,10 @@
 //     UserPromptSubmit or its screen says it took it. `typed`: the keys went
 //     in at a resting prompt, Enter was pressed, and nothing confirmed it in
 //     ten seconds; said as that, and never retried. `queued`, with a place
-//     in line. A screen may not report a state it does not know (C-5).
+//     in line. A screen may not report a state it does not know (C-5). And
+//     a message not sent is said as that: keys that went in and never
+//     showed are taken back out of the prompt first, and where that cannot
+//     be seen to work, the answer says they may still be there (#takeBack).
 //  3. ONE MESSAGE EACH TIME THE SESSION COMES BACK TO ITS PROMPT, first in
 //     first typed, eight waiting at most. A ninth is refused, not swapped in.
 //  4. AN INTERRUPT IS ESC ONLY WHILE WORKING. At rest Esc opens Claude
@@ -133,7 +136,19 @@ const ANSWERS_KEPT = 128;
  * @property {(name: string) => string} screen   its visible text
  * @property {(name: string) => string} styled   the same with styling kept
  * @property {(name: string, text: string) => Promise<boolean>} type  exact, paced; false when tmux refused
- * @property {(name: string, key: 'Enter'|'Escape') => void} key
+ * @property {(name: string, key: 'Enter'|'Escape'|'C-u'|'BSpace') => void} key
+ *   `C-u` and `BSpace` only to take back words that were never sent (#takeBack)
+ */
+
+/**
+ * How typing a message ended: taken (`hook`, `screen`), Enter pressed and
+ * not confirmed (`none`), or not sent. Not sent three ways: a question came
+ * up or tmux refused the keys (`not-sent`); the words never showed in the
+ * prompt and were taken back out (`not-shown`); they never showed and taking
+ * them back could not be confirmed (`not-cleared`), so they may still be
+ * where Enter would send them.
+ *
+ * @typedef {'hook'|'screen'|'none'|'not-sent'|'not-shown'|'not-cleared'} Typed
  */
 
 const bytesOf = (/** @type {string} */ text) => new TextEncoder().encode(text).length;
@@ -497,7 +512,7 @@ export class Messages {
    * was taken.
    *
    * @param {string} name @param {Waiting} msg @param {boolean} under  the input already holds the interrupted message
-   * @returns {Promise<'hook'|'screen'|'none'|'not-sent'>}
+   * @returns {Promise<Typed>}
    */
   async #type(name, msg, under) {
     const t0 = this.now();
@@ -520,7 +535,14 @@ export class Messages {
       box = inputBox(screen);
       if (box && box.text !== '') break;
     }
-    if (!box || box.text === '') return 'not-sent';
+    // THE WORDS NEVER SHOWED, AND ENTER IS NOT PRESSED; BUT THE KEYS WENT IN.
+    // Left where they are, the CLI draws them late, the prompt reads as
+    // somebody typing, and every later message waits behind them until its
+    // day runs out, while anybody pressing Enter there sends a message this
+    // reported as not sent. So they are taken back out first, and the answer
+    // says whether that could be seen to work. Not under an interrupted
+    // message the CLI put back: clearing would take that too.
+    if (!box || box.text === '') return !under && (await this.#takeBack(name, msg)) ? 'not-shown' : 'not-cleared';
     this.pane.key(name, 'Enter');
     for (let waited = 0; waited < this.confirmMs; waited += 250) {
       await this.sleep(250);
@@ -548,22 +570,57 @@ export class Messages {
   }
 
   /**
+   * Take words that went in and were never sent back out of the prompt:
+   * Ctrl-U a line at a time and Backspace up to the line above, which is
+   * how scripts/claude-send-check.mjs empties a box on the Claude Code this
+   * repository pins. True only once the box is read empty twice, `settleMs`
+   * apart, because words the CLI had not drawn after two seconds may still
+   * be drawn. No key goes into a question or a screen it cannot read: false,
+   * and the answer says the words may still be there.
+   *
+   * @param {string} name @param {Waiting} msg
+   * @returns {Promise<boolean>}
+   */
+  async #takeBack(name, msg) {
+    let empty = false;
+    for (let tries = msg.text.split('\n').length + 4; tries > 0; tries--) {
+      const state = promptState(this.pane.screen(name), this.pane.styled(name));
+      if (state === 'resting') {
+        if (empty) return true;
+        empty = true;
+        await this.sleep(this.settleMs);
+        continue;
+      }
+      if (state !== 'typing') return false;
+      empty = false;
+      this.pane.key(name, 'C-u');
+      this.pane.key(name, 'BSpace');
+      await this.sleep(300);
+    }
+    return false;
+  }
+
+  /**
    * The answer for a message that was typed, or was not.
    *
-   * @param {string} name @param {Waiting} msg @param {'hook'|'screen'|'none'|'not-sent'} how @param {boolean} interrupted
+   * @param {string} name @param {Waiting} msg @param {Typed} how @param {boolean} interrupted
    * @param {string} [note]  said first, when an interrupt found nothing to interrupt
    * @returns {SendResult}
    */
   #finish(name, msg, how, interrupted, note) {
     const waitedMs = this.now() - msg.at;
     const flag = msg.asked ? { interrupted } : {};
-    if (how === 'not-sent') {
-      this.#event('dropped', name, msg, { why: 'not-sent' });
+    if (how === 'not-sent' || how === 'not-shown' || how === 'not-cleared') {
+      this.#event('dropped', name, msg, { why: how === 'not-cleared' ? 'not-cleared' : 'not-sent' });
       return {
         ok: false,
         code: 'not_sent',
         ...flag,
-        message: `"${name}" left its prompt as the message was going in, so Enter was not pressed and it was not sent. Look at it before sending again.`,
+        message: {
+          'not-sent': `"${name}" left its prompt as the message was going in, so Enter was not pressed and it was not sent. Look at it before sending again.`,
+          'not-shown': `"${name}" did not show the message in its prompt as it went in, so Enter was not pressed and it was not sent. What was typed was cleared from its prompt again.`,
+          'not-cleared': `"${name}" did not show the message in its prompt as it went in, so Enter was not pressed and it was not sent, and what was typed could not be cleared from its prompt. It may still be there, where Enter would send it: look at "${name}" before pressing Enter there or sending again.`,
+        }[how],
       };
     }
     this.#event('delivered', name, msg, { waitedMs, interrupted, confirmed: how });
@@ -592,7 +649,7 @@ export class Messages {
     return this.#finish(name, msg, await this.#typeLine(name, msg), false, cannot);
   }
 
-  /** @param {string} name @param {Waiting} msg @returns {Promise<'hook'|'none'|'not-sent'>} */
+  /** @param {string} name @param {Waiting} msg @returns {Promise<Typed>} */
   async #typeLine(name, msg) {
     const t0 = this.now();
     if (!(await this.pane.type(name, msg.text))) return 'not-sent';
@@ -833,9 +890,10 @@ export class Messages {
     return null;
   }
 
-  /** What became of a message typed from the line. @param {string} name @param {Waiting} msg @param {'hook'|'screen'|'none'|'not-sent'} how */
+  /** What became of a message typed from the line. @param {string} name @param {Waiting} msg @param {Typed} how */
   #settle(name, msg, how) {
-    if (how === 'not-sent') this.#event('dropped', name, msg, { why: 'not-sent' });
+    if (how === 'not-cleared') this.#event('dropped', name, msg, { why: 'not-cleared' });
+    else if (how === 'not-sent' || how === 'not-shown') this.#event('dropped', name, msg, { why: 'not-sent' });
     else this.#event('delivered', name, msg, { waitedMs: this.now() - msg.at, interrupted: false, confirmed: how });
     this.log.info(`send: ${name} was typed a message of ${msg.bytes} bytes from ${msg.by} that had waited (${how})`);
   }

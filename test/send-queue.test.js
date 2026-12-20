@@ -36,13 +36,17 @@ const SENDER = 'fleet:e@example.com';
  * queue sleeps, and a session described by a plain object.
  *
  * `takes` is what the pane does with Enter: by default what Claude Code
- * does, the box empties and the words join what was said.
+ * does, the box empties and the words join what was said. `draws` false is
+ * a CLI that has not drawn what it was typed: the words wait in `undrawn`
+ * for a test to draw them. Ctrl-U empties the box's last row and Backspace
+ * takes its last character, which is enough of a box to empty.
  *
- * @param {Partial<{ engine: string, phase: string|null, screen: string, takes: boolean }>} [how]
+ * @param {Partial<{ engine: string, phase: string|null, screen: string, takes: boolean, draws: boolean }>} [how]
  */
-function rig({ engine = 'claude-code', phase = null, screen = screenOf(), takes = true } = {}) {
+function rig({ engine = 'claude-code', phase = null, screen = screenOf(), takes = true, draws = true } = {}) {
   const s = {
-    screen, engine, phase, takes,
+    screen, engine, phase, takes, draws,
+    /** What was typed and not drawn yet. */ undrawn: '',
     running: true, starting: false, choosing: false, gone: false,
     /** @type {number|null} */ submitAt: null,
     /** @type {string[]} */ typed: [],
@@ -59,6 +63,10 @@ function rig({ engine = 'claude-code', phase = null, screen = screenOf(), takes 
       styled: () => s.screen,
       type: async (_n, text) => {
         s.typed.push(text);
+        if (!s.draws) {
+          s.undrawn += text;
+          return true;
+        }
         // Added to what the box already holds, its line breaks shown as the
         // CLI shows a box of several rows.
         if (s.engine === 'claude-code') s.screen = screenOf({ box: `${inputBox(s.screen)?.text ?? ''}${text}`.split('\n').filter(Boolean).join('\n  ') });
@@ -67,6 +75,11 @@ function rig({ engine = 'claude-code', phase = null, screen = screenOf(), takes 
       key: (_n, key) => {
         s.keys.push(key);
         if (key === 'Escape') s.onEscape?.();
+        if ((key === 'C-u' || key === 'BSpace') && s.engine === 'claude-code') {
+          const rows = (inputBox(s.screen)?.text ?? '').split('\n');
+          rows[rows.length - 1] = key === 'C-u' ? '' : rows[rows.length - 1].slice(0, -1);
+          s.screen = screenOf({ box: rows.filter(Boolean).join('\n  ') });
+        }
         if (key === 'Enter' && s.takes && s.engine === 'claude-code') s.screen = screenOf({ above: ['\u276f earlier', '', '\u25cf Done.', '', `\u276f ${s.typed.at(-1)?.trim().split('\n')[0]}`], footer: WORKS });
       },
     },
@@ -222,6 +235,53 @@ test('“delivered” is the session’s own word or its screen; a stale hook an
   const c = await byScreen.queue.send({ name: 'x', text: 'hello', by: SENDER });
   assert.equal(c.sent, 'delivered');
   assert.equal(byScreen.queue.events().at(-1)?.confirmed, 'screen');
+});
+
+test('keys that went in and never showed are taken back out before the message is said not sent; where they cannot be, it says they may still be there', async () => {
+  // THE CLI DRAWS THE WORDS LATE: not in the two seconds before Enter would
+  // be pressed, and then. Enter is not pressed, and what was typed is taken
+  // back out, so the prompt is empty for whoever is next.
+  const late = rig({ phase: 'ready', draws: false });
+  late.s.onSleep = () => {
+    if (late.s.undrawn && late.s.now - 1_800_000_000_000 > 2_100) {
+      late.s.screen = screenOf({ box: late.s.undrawn });
+      late.s.undrawn = '';
+    }
+  };
+  const r = await late.queue.send({ name: 'x', text: 'two lines\nof it', by: SENDER, id: 'late' });
+  assert.deepEqual([r.ok, r.code], [false, 'not_sent'], r.message);
+  assert.ok(!late.s.keys.includes('Enter'), 'Enter was pressed on words that never showed');
+  // The CLI catches up with whatever it had not drawn by now.
+  if (late.s.undrawn) late.s.screen = screenOf({ box: late.s.undrawn });
+  assert.equal(promptState(late.s.screen), 'resting', 'what was typed was left in the prompt');
+  // So the next message is not held behind words nobody is typing.
+  late.s.draws = true;
+  late.s.onSleep = null;
+  assert.equal((await late.queue.send({ name: 'x', text: 'the next one', by: SENDER })).sent, 'delivered');
+  assert.match(r.message, /did not show the message in its prompt as it went in, so Enter was not pressed and it was not sent\. What was typed was cleared from its prompt again\./);
+  assert.deepEqual(late.kinds(), ['dropped:not-sent', 'delivered']);
+
+  // A PROMPT THAT WILL NOT EMPTY: the answer does not say it was cleared,
+  // and the event is the one that says the words may still be there.
+  const stuck = rig({ phase: 'ready', draws: false });
+  stuck.s.onSleep = () => {
+    if (stuck.s.undrawn && stuck.s.now - 1_800_000_000_000 > 2_100) stuck.s.screen = screenOf({ box: stuck.s.undrawn });
+  };
+  const k = await stuck.queue.send({ name: 'x', text: 'stays', by: SENDER, id: 'stuck' });
+  assert.deepEqual([k.ok, k.code], [false, 'not_sent'], k.message);
+  assert.match(k.message, /could not be cleared from its prompt\. It may still be there, where Enter would send it: look at "x" before pressing Enter there or sending again\./);
+  assert.ok(!stuck.s.keys.includes('Enter'));
+  assert.deepEqual(stuck.kinds(), ['dropped:not-cleared']);
+
+  // A message that waited, typed from the line, whose words are never drawn
+  // at all: nothing to take back, and the same answer as the words that were.
+  const waited = rig({ screen: screenOf({ footer: WORKS }), draws: false });
+  await waited.queue.send({ name: 'x', text: 'later', by: SENDER, id: 'w' });
+  waited.s.phase = 'ready';
+  waited.s.screen = screenOf();
+  await waited.queue.drain('x');
+  assert.deepEqual(waited.kinds(), ['queued', 'dropped:not-sent']);
+  assert.deepEqual(waited.s.keys, [], 'a key went into a prompt that was already empty');
 });
 
 // ── the line ──────────────────────────────────────────────────────────────────
