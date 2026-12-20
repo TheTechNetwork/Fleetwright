@@ -72,7 +72,8 @@ COPY worker/workerd.capnp ./worker/
 # the nodejs_als compatibility flag the config names. The conditions are
 # wrangler's, so a package's workerd build is chosen over its Node one
 # (verify.sh says what choosing the other cost).
-RUN cd worker && ./node_modules/.bin/esbuild src/worker.js --bundle --format=esm --platform=neutral \
+WORKDIR /src/worker
+RUN ./node_modules/.bin/esbuild src/worker.js --bundle --format=esm --platform=neutral \
       --conditions=workerd,worker,browser \
       --external:node:* --external:cloudflare:* --outfile=dist/worker.mjs
 
@@ -109,6 +110,20 @@ EXPOSE 8787
 # tenant settings (FLEETWRIGHT_TENANT_DOMAIN and the three LEGACY_ ones) are
 # empty, which is one fleet: a container is somebody's own coordinator, and
 # holding several fleets is our deployment's, set in wrangler.production.toml.
+#
+# SIX ARE NOT LISTED, and are given when the container starts (`-e`,
+# `--env-file`), never at build time: the two client secrets,
+# FLEETWRIGHT_GITHUB_CLIENT_SECRET and FLEETWRIGHT_CLOUDFLARE_CLIENT_SECRET,
+# and the four sign-in settings, FLEETWRIGHT_AUTH_ALLOW, _AUTH_APPLE_SERVICE,
+# _AUTH_AUDIENCES and _AUTH_ISSUERS. workerd.capnp maps them like the rest. An
+# empty one here did nothing an unset one does not: workerd binds an unset
+# variable as null, and every reader goes through `|| ''` or `?? ''`. And a
+# secret named in an image's ENV reads as a slot to fill when building it,
+# which would put it in a layer anybody who pulls the image can read. Trivy's
+# DS-0031 says exactly that of any name with SECRET or AUTH in it, and it was
+# six critical alerts. The four AUTH ones are not secrets, but leaving them
+# out keeps the check on for this file rather than accepting DS-0031 here,
+# which would also have hidden a real secret written into this ENV later.
 ENV FLEETWRIGHT_ACTIONS_AUDIENCE="" \
     FLEETWRIGHT_ACTIONS_REPOS="" \
     FLEETWRIGHT_ACTIONS_WORKFLOW="" \
@@ -116,18 +131,12 @@ ENV FLEETWRIGHT_ACTIONS_AUDIENCE="" \
     FLEETWRIGHT_APNS_SANDBOX="" \
     FLEETWRIGHT_APP_ANDROID="" \
     FLEETWRIGHT_APP_IOS="" \
-    FLEETWRIGHT_AUTH_ALLOW="" \
-    FLEETWRIGHT_AUTH_APPLE_SERVICE="" \
-    FLEETWRIGHT_AUTH_AUDIENCES="" \
-    FLEETWRIGHT_AUTH_ISSUERS="" \
     FLEETWRIGHT_CLOUDFLARE_CLIENT_ID="" \
-    FLEETWRIGHT_CLOUDFLARE_CLIENT_SECRET="" \
     FLEETWRIGHT_CLOUDFLARE_SCOPES="" \
     FLEETWRIGHT_DOCS_URL="" \
     FLEETWRIGHT_FCM_SERVICE_ACCOUNT="" \
     FLEETWRIGHT_FIRST_ADMIN="" \
     FLEETWRIGHT_GITHUB_CLIENT_ID="" \
-    FLEETWRIGHT_GITHUB_CLIENT_SECRET="" \
     FLEETWRIGHT_INSTALL_URL="" \
     FLEETWRIGHT_INVITE_FROM="" \
     FLEETWRIGHT_LEGACY_HOST="" \
