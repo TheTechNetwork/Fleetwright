@@ -726,9 +726,30 @@ test('the token is nowhere a child could read it: no argument, no environment, n
     const bytes = readFileSync(f);
     assert.equal(bytes.includes(TOKEN) || bytes.includes(basic), false, `the token is in ${f}`);
   }
-  // The build's environment is four names of this machine's and git's own; none of the hub's.
-  const parentEnv = calls.split('\n').filter((l) => l.startsWith('PARENT-ENV ')).map((l) => l.slice(11).split('=')[0]);
-  assert.deepEqual([...new Set(parentEnv)].sort(), ['HOME', 'PATH']);
+  // The build's environment is the two names it is given, and none of the
+  // hub's. ONE MORE UNDER COVERAGE, AND ONLY THEN: Node itself hands
+  // NODE_V8_COVERAGE to every child it spawns while it is collecting
+  // coverage, whatever environment the caller passed, so the whole gate
+  // (one run, under coverage) sees it and a machine never does.
+  //
+  // EACH BUILD, BY ITS OWN PARENT: the shim logs a parent once, its command
+  // line and then its environment. The hub asks `git --version` once in its
+  // life, itself, and when this test is the first to run that call is in
+  // the log too, with this process's whole environment as its parent; it is
+  // not a build, and it reads no repository.
+  const given = ['HOME', ...(process.env.NODE_V8_COVERAGE ? ['NODE_V8_COVERAGE'] : []), 'PATH'];
+  // A parent's command line runs over many lines here, because the build's
+  // is the script itself: its block ends where its environment does.
+  let builds = 0;
+  for (const block of calls.split('\nPARENT-ARGV ').slice(1)) {
+    const [argv, ...rest] = block.split('\nPARENT-ENV ');
+    if (!argv.includes('fleetwright-checkpoint-build')) continue;
+    // The last name's line runs on into the next call's own lines.
+    const names = rest.map((l) => l.split('\n')[0].split('=')[0]);
+    assert.deepEqual(names.sort(), given, 'a build was started with more than its two names');
+    builds += 1;
+  }
+  assert.ok(builds >= 2, `the log holds ${builds} builds; two passes ran`);
 });
 
 // --- the parts that read text from a session -------------------------------------------------
