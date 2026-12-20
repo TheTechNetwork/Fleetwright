@@ -167,7 +167,7 @@
   {
     "path": "install/fleetwright-vm-join",
     "mac": false,
-    "why": "What a Linux machine cloned from a Fleetwright image runs at first boot, from cloud-init. install.sh copies it only where `\"$PACKAGED\" = 1` and `\"$PLATFORM\" != macos`, and nothing else a Mac runs names it. #2190 changed this file alone and waited on three Macs."
+    "why": "What a Linux machine cloned from a Fleetwright image runs at first boot, from cloud-init. install.sh copies it only where `\"$PACKAGED\" = 1` and `\"$PLATFORM\" != macos`, and nothing else a Mac runs names it. It was the one file of #2190 in mac-host.yml's paths, and that pull request waited on three Macs."
   },
   {
     "path": "install/fleetwright.env.example",

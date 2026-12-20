@@ -605,7 +605,6 @@ jobs:
           path: ${{ runner.temp }}/out/*
           if-no-files-found: error
 
-  #
   # NODE'S OWN PACKAGE COMES FIRST, ON THE SAME MAC. It is offered, fetched,
   # checked and installed for root on a Mac whose only node is the account's:
   # the runner's /usr/local given to root and emptied of node, as an Apple
