@@ -299,7 +299,7 @@ function splitHeader(out) {
 }
 
 /**
- * @typedef {{ where: string, head: string|null, branch: string|null, origin: string|null }} Checkout
+ * @typedef {{ where: string, head: string|null, ref: string|null, origin: string|null }} Checkout
  */
 
 /**
@@ -453,7 +453,7 @@ async function checkpointOnce({ cfg, registry, rec, name, branch, fetchImpl, now
     .map((/** @type {any} */ c) => ({
       where: c.where,
       head: typeof c.head === 'string' ? c.head : null,
-      branch: typeof c.branch === 'string' ? c.branch : null,
+      ref: typeof c.ref === 'string' ? c.ref : null,
       origin: typeof c.origin === 'string' ? c.origin : null,
     }));
   const pinned = typeof r.checkpointRepo === 'string' && REPO_RE.test(r.checkpointRepo) ? r.checkpointRepo : null;
@@ -478,7 +478,8 @@ async function checkpointOnce({ cfg, registry, rec, name, branch, fetchImpl, now
   }
   const repo = pinned ?? origin.repo;
   if (!pinned || !r.checkpointWhere) registry.upsert(name, { checkpointRepo: repo, checkpointWhere: co.where });
-  if (co.branch === branch) return refused('same-branch', `${branch} is the branch this session is working on. A checkpoint goes to a branch of its own.`);
+  // As the full ref, so a tag of the same name does not hide it (checkpoint-build.js).
+  if (co.ref === `refs/heads/${branch}`) return refused('same-branch', `${branch} is the branch this session is working on. A checkpoint goes to a branch of its own.`);
   // THIS MACHINE'S OWN STATE IS NEVER IN A CHECKPOINT. An uncontained
   // session's directory is the machine owner's to choose (files-direct.js);
   // were it one that holds the state directory, every credential here would
