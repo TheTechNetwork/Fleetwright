@@ -127,7 +127,12 @@ test('a start held for a new machine keeps its checkpoint setting, and starts wi
   assert.equal(core.runnerTickets.serialise().length, 0);
 
   const asked = { title: 'Build it', task: 'Build the app.', mode: 'safe', checkpointBranch: 'cloud-work', checkpointEvery: 30, checkpointPublic: 'yes' };
-  const made = await provision(asked);
+  // AS A PHONE WRITES IT: a held start travels beside the provision as
+  // words, so the interval arrives as digits and is kept as the number the
+  // wire carries. Words that are not whole digits are not an interval.
+  assert.equal((await provision({ ...asked, checkpointEvery: '30m' })).error?.code, 'bad_params');
+  assert.equal(core.runnerTickets.serialise().length, 0);
+  const made = await provision({ ...asked, checkpointEvery: '30' });
   assert.equal(made.ok, true, made.text);
   const ticket = await core.runnerTickets.redeem(sent[0].params.ticket);
   assert.deepEqual(ticket?.start, asked, 'the ticket does not hold the start that was asked for');

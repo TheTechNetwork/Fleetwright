@@ -9306,11 +9306,7 @@ export class CoordinatorCore {
     /** @type {HeldStart|null} */
     let start = null;
     if (startAfter && typeof startAfter === 'object') {
-      /** @type {Record<string, any>} */
-      const wanted = {};
-      for (const k of HELD_START_KEYS) {
-        if (startAfter[k] !== undefined && startAfter[k] !== null) wanted[k] = startAfter[k];
-      }
+      const wanted = heldStartOf(startAfter);
       const checked = checkParams('start', wanted);
       if (checked.ok === false) return { ok: false, error: { code: 'bad_params' }, text: checked.error };
       const wrong = heldStartProblem(checked.params, String(platform));
@@ -11783,11 +11779,7 @@ export class CoordinatorCore {
     /** @type {Record<string, any>|null} */
     let start = null;
     if (spec.startAfter && typeof spec.startAfter === 'object') {
-      /** @type {Record<string, any>} */
-      const wanted = {};
-      for (const k of HELD_START_KEYS) {
-        if (spec.startAfter[k] !== undefined && spec.startAfter[k] !== null) wanted[k] = spec.startAfter[k];
-      }
+      const wanted = heldStartOf(spec.startAfter);
       const checked = checkParams('start', wanted);
       if (checked.ok === false) {
         unhold();
@@ -12087,11 +12079,7 @@ export class CoordinatorCore {
     if (!spec.startAfter || typeof spec.startAfter !== 'object') {
       return { ok: true, vm: hostId, hostId, standby: true, text: `${hostId} was ready and is yours. Another is being made to keep one ready.` };
     }
-    /** @type {Record<string, any>} */
-    const wanted = {};
-    for (const k of HELD_START_KEYS) {
-      if (spec.startAfter[k] !== undefined && spec.startAfter[k] !== null) wanted[k] = spec.startAfter[k];
-    }
+    const wanted = heldStartOf(spec.startAfter);
     const checked = checkParams('start', wanted);
     if (checked.ok === false) return { ok: false, error: { code: 'bad_params' }, text: checked.error };
     const reply = await this.dispatch({
@@ -13233,6 +13221,32 @@ const HOST_EVENT_RE = /^session\.[a-z][a-z-]{0,39}$/;
  * start over the same names (Fleet.swift placedGrants, Fleet.kt).
  */
 export const HELD_START_KEYS = Object.freeze(['title', 'brief', 'mode', 'task', 'checkpointBranch', 'checkpointEvery', 'checkpointPublic']);
+
+/**
+ * What is kept of the start asked for beside a machine, as `start`'s own
+ * rules will then be asked of it: the names above, and nothing else.
+ *
+ * AN INTERVAL WRITTEN AS DIGITS IS READ AS THE NUMBER IT IS. A held start is
+ * not an intent: it arrives beside a provision as an app wrote it, and both
+ * phones carry it as words, the mode and the task among them. On the wire
+ * `checkpointEvery` is an integer, so there is one spelling to sign, and the
+ * start this becomes carries the integer; the grant the phone signs for it
+ * holds either spelling to the same value (intent-signature.js compares a
+ * grant's `match` as text). Anything that is not whole digits is left as it
+ * came, and refused by the parameter's own rule.
+ *
+ * @param {Record<string, any>} startAfter
+ * @returns {Record<string, any>}
+ */
+function heldStartOf(startAfter) {
+  /** @type {Record<string, any>} */
+  const wanted = {};
+  for (const k of HELD_START_KEYS) {
+    if (startAfter[k] !== undefined && startAfter[k] !== null) wanted[k] = startAfter[k];
+  }
+  if (typeof wanted.checkpointEvery === 'string' && /^[0-9]{1,3}$/.test(wanted.checkpointEvery)) wanted.checkpointEvery = Number(wanted.checkpointEvery);
+  return wanted;
+}
 
 /**
  * What is wrong with a held start beyond each parameter's own shape, or null:
