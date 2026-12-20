@@ -113,7 +113,11 @@ export const FLEET_PATH = '/internal/fleet';
  *
  * The session is the socket, as everywhere here: a session asks for ITS OWN
  * next message and can reach nobody else's. What it gains by asking is the
- * words its own person sent it.
+ * words its own person sent it. And only a session whose pane runs an engine
+ * runner asks at all: a Claude Code session is refused all three (403), its
+ * messages typed at its prompt, because what asked from inside its sandbox
+ * would not be Claude Code, and the words it took would be counted as
+ * delivered without ever reaching it.
  */
 export const MESSAGE_PATH = '/internal/message';
 /** The longest one ask is held: under the runner's own timeout, so the runner asks again rather than giving up. */
@@ -591,6 +595,11 @@ export class HookSocketServer {
   async #message(name, req, res) {
     if (!this.messages) return json(res, 404, { ok: false, error: 'not found' });
     if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'GET only' });
+    // ONLY AN ENGINE RUNNER'S SESSION, every one of the three asks. A Claude
+    // Code session's messages are typed at its prompt; code in its sandbox
+    // asking here would take its person's words off the line untyped and
+    // have them logged as delivered (messages.js, takesOverSocket).
+    if (!this.messages.takesOverSocket(name)) return json(res, 403, { ok: false, error: 'this session’s messages are typed at its prompt, and are not collected' });
     // ONE CONNECTION AN ASK. A runner asks every couple of seconds for as
     // long as its session lives, and on a connection kept alive between
     // asks this socket could never be closed: closing waits for every
