@@ -2121,8 +2121,8 @@ export const VERBS = Object.freeze({
       'happened in `sent`: `delivered` (typed, and the session confirmed it took it), `typed` (the keys went in ' +
       'at its resting prompt and nothing has confirmed it yet, which is not a failure and is never retried), or ' +
       '`queued` with its place in line in `position`. A queued message that is never typed, because the session ' +
-      'was stopped, its machine restarted or a day passed, is reported in the fleet\u2019s events as dropped and is ' +
-      'not typed late. `interrupt: yes` presses Esc first, which stops what the session is doing, a running tool ' +
+      'was stopped, its machine restarted, a day passed or it was handed to an engine that would not read the ' +
+      'message as words, is reported in the fleet\u2019s events as dropped and is not typed late. `interrupt: yes` presses Esc first, which stops what the session is doing, a running tool ' +
       'included: leave it out unless what it is doing is wrong. Only the session\u2019s own person may send, or a ' +
       'connection they allowed to.',
   },

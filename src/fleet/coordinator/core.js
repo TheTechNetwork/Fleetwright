@@ -13984,13 +13984,26 @@ export const MESSAGE_EVENTS = Object.freeze(['session.message-queued', 'session.
 /**
  * Why a waiting message was never typed, as a box may say it, and what the
  * feed says for each. One word of these and nothing else is believed.
+ *
+ * `handed-on`: it waited for a session that was then handed to its member's
+ * next engine, which would have read it as something other than the words
+ * that were sent (a `!` run by Claude Code's shell, a line break ending a
+ * line reader's message), so the box would not type it (core/messages.js,
+ * drain).
+ *
+ * `not-cleared` is the one where words may be left behind: they went in,
+ * never showed in the prompt, so Enter was withheld, and taking them back
+ * out could not be confirmed. Said as not sent, and with what to do, rather
+ * than as never typed (messageEventText).
  */
 export const MESSAGE_DROPPED_WHY = Object.freeze({
   stopped: 'the session was stopped first',
   ended: 'the session ended first',
   restart: 'its machine\u2019s session manager restarted, and a waiting message is kept in memory only',
   expired: 'it waited a day without the session coming back to its prompt',
-  'not-sent': 'the session left its prompt as the message was going in, so Enter was not pressed',
+  'not-sent': 'a question came up as it went in, or its words never showed in the prompt, so Enter was not pressed',
+  'handed-on': 'the session was handed to another of its engines, which would not have read it as the words that were sent',
+  'not-cleared': 'its words never showed in the prompt, so Enter was not pressed, and they could not be cleared from it afterwards',
 });
 
 /**
@@ -14065,6 +14078,7 @@ export function messageEventText(kind, msg) {
   if (kind === 'session.message-dropped') {
     const why = typeof msg?.why === 'string' && Object.hasOwn(MESSAGE_DROPPED_WHY, msg.why) ? MESSAGE_DROPPED_WHY[/** @type {keyof typeof MESSAGE_DROPPED_WHY} */ (msg.why)] : null;
     if (!why) return null;
+    if (msg.why === 'not-cleared') return `${from} was not sent: ${why}. They may still be there, where Enter would send them: look at the session before pressing it.`;
     return `${from} was never typed: ${why}. It is not typed late; send it again if it is still wanted.`;
   }
   return null;

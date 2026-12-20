@@ -307,9 +307,17 @@ test('a machine’s report about a message is written in the coordinator’s wor
   assert.equal(feed().length, kept);
   // Every reason a machine may give has its own words, and each is a clause.
   for (const [why, says_] of Object.entries(MESSAGE_DROPPED_WHY)) {
+    if (why === 'not-cleared') continue;
     const line = messageEventText('session.message-dropped', { by, bytes: 5, why });
     assert.equal(line, `A message of 5 bytes from nina@example.test was never typed: ${says_}. It is not typed late; send it again if it is still wanted.`);
   }
+  // EXCEPT WHERE ITS WORDS MAY STILL BE IN THE PROMPT: not "never typed",
+  // and not "not typed late", which anybody pressing Enter there would make
+  // false. Said as not sent, with what to do.
+  assert.equal(
+    messageEventText('session.message-dropped', { by, bytes: 5, why: 'not-cleared' }),
+    'A message of 5 bytes from nina@example.test was not sent: its words never showed in the prompt, so Enter was not pressed, and they could not be cleared from it afterwards. They may still be there, where Enter would send them: look at the session before pressing it.',
+  );
 });
 
 test('a message that was never typed buzzes whoever sent it and the session’s person, nobody else, and one that was queued or typed buzzes nobody', async () => {
