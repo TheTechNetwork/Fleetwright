@@ -52,6 +52,14 @@
 // are keys in any pane are the protocol's (core/text.js messageProblem).
 // What a first character means to ONE engine is here (notAMessage), because
 // `/` and `!` mean something to Claude Code and nothing to Codex.
+//
+// SO THE ENGINE'S RULES ARE ASKED AGAIN AS A WAITING MESSAGE IS TYPED, of
+// the engine its pane is on THEN. A session handed to its member's next
+// engine keeps what waits (sessions.js, newPane), and a `!` sent while Codex
+// worked, words to Codex, would otherwise be typed into Claude Code, whose
+// shell runs it with nobody asked; lines sent while Claude Code worked would
+// be cut by a runner that reads one. One that the new engine would not read
+// as the words sent is dropped, and said to be (`handed-on`), and not typed.
 
 import { messageProblem, MESSAGE_MAX } from './text.js';
 import { DEFAULT_ENGINE, ENGINES } from '../fleet/protocol/engines.js';
@@ -129,6 +137,9 @@ const ANSWERS_KEPT = 128;
  */
 
 const bytesOf = (/** @type {string} */ text) => new TextEncoder().encode(text).length;
+
+/** The engine a session's pane is on, Claude Code for one this file does not know. @param {Seen} seen */
+const engineOf = (seen) => (Object.hasOwn(ENGINES, seen.engine) ? seen.engine : DEFAULT_ENGINE);
 
 /** "next in line", "number 3 in line". @param {number} position */
 const place = (position) => (position === 1 ? 'next in line' : `number ${position} in line`);
@@ -282,17 +293,10 @@ export class Messages {
       if (at >= 0) return this.#queued(name, at + 1, 'working', false);
     }
 
-    const engine = Object.hasOwn(ENGINES, seen.engine) ? seen.engine : DEFAULT_ENGINE;
-    const not = notAMessage(engine, text, name);
-    if (not) return { ok: false, code: 'not_a_message', message: not };
+    const engine = engineOf(seen);
+    const refused = this.#refusal(name, engine, text, bytes);
+    if (refused) return { ok: false, ...refused };
     const lines = engine !== DEFAULT_ENGINE;
-    if (lines && !this.collects.has(name) && (text.includes('\n') || bytes > ONE_LINE_MAX)) {
-      return {
-        ok: false,
-        code: 'one_line',
-        message: `"${name}" runs on ${ENGINES[/** @type {keyof typeof ENGINES} */ (engine)].says} in an image from before it could be sent more than one line: its prompt takes one line of at most 4,000 bytes. Update this machine’s session image, or send one line. Nothing was sent.`,
-      };
-    }
     const queue = this.queues.get(name) ?? [];
     if (queue.length >= QUEUE_MAX) {
       return {
@@ -331,6 +335,28 @@ export class Messages {
     if (result.sent === 'queued') return;
     this.answers.set(id, result);
     while (this.answers.size > ANSWERS_KEPT) this.answers.delete(/** @type {string} */ (this.answers.keys().next().value));
+  }
+
+  /**
+   * Why the pane this session is on now would not take these words as the
+   * message that was sent, or null: what their first and last characters
+   * mean to its engine (notAMessage), and, for a runner that reads its
+   * prompt a line at a time, a line break or more than one line's bytes.
+   * Asked as a message is sent, and again as a waiting one is typed (drain).
+   *
+   * @param {string} name @param {string} engine @param {string} text @param {number} bytes
+   * @returns {{ code: 'not_a_message'|'one_line', message: string }|null}
+   */
+  #refusal(name, engine, text, bytes) {
+    const not = notAMessage(engine, text, name);
+    if (not) return { code: 'not_a_message', message: not };
+    if (engine !== DEFAULT_ENGINE && !this.collects.has(name) && (text.includes('\n') || bytes > ONE_LINE_MAX)) {
+      return {
+        code: 'one_line',
+        message: `"${name}" runs on ${ENGINES[/** @type {keyof typeof ENGINES} */ (engine)].says} in an image from before it could be sent more than one line: its prompt takes one line of at most 4,000 bytes. Update this machine’s session image, or send one line. Nothing was sent.`,
+      };
+    }
+    return null;
   }
 
   /**
@@ -719,37 +745,42 @@ export class Messages {
    * now. One message: each is its own turn, and the next waits for the
    * session to come back from this one.
    *
+   * THE LINE IS READ AFTER THE WAIT, NEVER BEFORE IT. Reading a prompt that
+   * no hook vouches for takes two seconds, and the line moves meanwhile:
+   * `tick` drops what has waited a day, a send puts an interrupt in front.
+   * Taken from the line as it stood before the wait, the message typed was
+   * one that had expired (typed a day late), or the right one shifted off a
+   * line that was no longer the session's, so it was typed and still
+   * waited, to be typed again (#next).
+   *
    * @param {string} name
    * @returns {Promise<void>}
    */
   async drain(name) {
-    const queue = this.queues.get(name);
-    if (!queue?.length || this.delivering.has(name)) return;
+    if (!this.queues.get(name)?.length || this.delivering.has(name)) return;
     const seen = this.look(name);
     if (!seen || !seen.running) {
       this.drop(name, 'ended');
       return;
     }
-    const engine = Object.hasOwn(ENGINES, seen.engine) ? seen.engine : DEFAULT_ENGINE;
+    const engine = engineOf(seen);
     // A runner that collects takes the head itself when it next asks.
     if (engine !== DEFAULT_ENGINE && this.collects.has(name)) return;
     this.delivering.add(name);
     try {
-      /** @type {'hook'|'screen'|'none'|'not-sent'} */
-      let how;
       if (engine === DEFAULT_ENGINE) {
         if ((await this.#claudeState(name)) !== 'resting') return;
-        const msg = /** @type {Waiting} */ (queue.shift());
-        this.#kept(name);
-        how = await this.#type(name, msg, false);
-        this.#settle(name, msg, how);
       } else {
         const ready = !seen.starting && seen.phase !== 'working' && (seen.phase === 'ready' || linePromptState(this.pane.screen(name)) === 'resting');
         if (!ready) return;
-        const msg = /** @type {Waiting} */ (queue.shift());
-        this.#kept(name);
-        this.#settle(name, msg, await this.#typeLine(name, msg));
       }
+      // Still the pane whose prompt was just read: a hand-off finished in
+      // the wait is a new prompt, and a new engine's rules.
+      const now = this.look(name);
+      if (!now || !now.running || now.starting || engineOf(now) !== engine) return;
+      const msg = this.#next(name, engine);
+      if (!msg) return;
+      this.#settle(name, msg, engine === DEFAULT_ENGINE ? await this.#type(name, msg, false) : await this.#typeLine(name, msg));
     } catch (e) {
       this.log.warn(`send: ${name}'s waiting message could not be typed`, e);
     } finally {
@@ -757,6 +788,33 @@ export class Messages {
       if (!this.queues.get(name)?.length) this.queues.delete(name);
       this.#watch();
     }
+  }
+
+  /**
+   * The message to type now, taken off the line as it is NOW: what has
+   * expired goes first, and then any at the head that this engine would not
+   * read as the words that were sent, each dropped and said to be. Null when
+   * nothing is left.
+   *
+   * @param {string} name @param {string} engine
+   * @returns {Waiting|null}
+   */
+  #next(name, engine) {
+    this.#expire(name);
+    const queue = this.queues.get(name);
+    while (queue?.length) {
+      const msg = /** @type {Waiting} */ (queue.shift());
+      const refused = this.#refusal(name, engine, msg.text, msg.bytes);
+      if (!refused) {
+        this.#kept(name);
+        return msg;
+      }
+      this.#event('dropped', name, msg, { why: 'handed-on' });
+      this.interrupted.delete(msg.id);
+      this.log.info(`send: ${name} was not typed a message of ${msg.bytes} bytes from ${msg.by} that its engine now would not read as words (${refused.code})`);
+    }
+    this.#kept(name);
+    return null;
   }
 
   /** What became of a message typed from the line. @param {string} name @param {Waiting} msg @param {'hook'|'screen'|'none'|'not-sent'} how */
@@ -771,17 +829,33 @@ export class Messages {
    * a session that is gone goes, and the rest is tried.
    */
   async tick() {
-    const now = this.now();
-    for (const [name, queue] of [...this.queues]) {
-      const old = queue.filter((m) => now - m.at >= MESSAGE_EXPIRES_MS);
-      if (old.length) {
-        this.queues.set(name, queue.filter((m) => !old.includes(m)));
-        for (const m of old) this.#event('dropped', name, m, { why: 'expired' });
-        this.#kept(name);
-      }
+    for (const name of [...this.queues.keys()]) {
+      this.#expire(name);
       await this.drain(name);
     }
     this.#watch();
+  }
+
+  /**
+   * What has waited a day leaves the line, each said to be dropped. IN
+   * PLACE: the line is one array for as long as it has anything in it, so a
+   * drain that is in the middle of a two-second read and this see the same
+   * line (drain).
+   *
+   * @param {string} name
+   */
+  #expire(name) {
+    const queue = this.queues.get(name);
+    if (!queue) return;
+    const now = this.now();
+    const old = queue.filter((m) => now - m.at >= MESSAGE_EXPIRES_MS);
+    if (!old.length) return;
+    for (const m of old) {
+      queue.splice(queue.indexOf(m), 1);
+      this.interrupted.delete(m.id);
+      this.#event('dropped', name, m, { why: 'expired' });
+    }
+    this.#kept(name);
   }
 
   /** The timer runs only while something waits. */
@@ -803,7 +877,7 @@ export class Messages {
    * stopped, it ended, it was forgotten. Returns how many.
    *
    * @param {string} name
-   * @param {'stopped'|'ended'|'restart'|'expired'|'not-sent'} why
+   * @param {'stopped'|'ended'|'restart'|'expired'|'not-sent'|'not-cleared'|'handed-on'} why
    */
   drop(name, why) {
     const queue = this.queues.get(name) ?? [];
@@ -849,7 +923,8 @@ export class Messages {
   /**
    * The session's pane has a new process in it (it was handed to its next
    * engine): whether that one collects its own messages is for it to say.
-   * What waits, waits for the new prompt.
+   * What waits, waits for the new prompt, and is typed there only if the
+   * new engine would read it as the words that were sent (drain, #next).
    *
    * @param {string} name
    */
