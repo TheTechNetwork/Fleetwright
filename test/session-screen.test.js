@@ -157,7 +157,25 @@ test('the dock\u2019s button reads as a button, in the same colours on both phon
   // Android: the page's one filled button (Screens.kt, PrimaryButton).
   const screens = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/Screens.kt', import.meta.url), 'utf8');
   assert.match(screens, /containerColor = Design\.Palette\.accentDeep\.now,\s*contentColor = Design\.Palette\.onAccent\.now,/);
-  assert.ok(sheet.includes('PrimaryButton("Continue in Remote Control"') && sheet.includes('PrimaryButton("Resume"'), 'Remote Control and Resume, on Android');
+  // The same three as on iOS, each by name, and no fourth: Send where a
+  // message can be sent, Remote Control where one cannot, Resume when it is
+  // stopped. Send is the dock's button here as it is there, and is held to
+  // the measured pair the same way.
+  const ANDROID_DOCK_ACTIONS = {
+    Send: /PrimaryButton\(\s*if \(sending\) SendWords\.SENDING else SendWords\.SEND,/,
+    'Remote Control': /PrimaryButton\("Continue in Remote Control"/,
+    Resume: /PrimaryButton\("Resume"/,
+  };
+  for (const [action, drawn] of Object.entries(ANDROID_DOCK_ACTIONS)) assert.match(sheet, drawn, `${action} is not the dock\u2019s filled button on Android`);
+  assert.equal((sheet.match(/\bPrimaryButton\(/g) ?? []).length, Object.keys(ANDROID_DOCK_ACTIONS).length, 'Send, Remote Control and Resume on Android, and no fourth filled button');
+  // ONE AT A TIME, as on iOS: branches of the dock's one if and else, with
+  // no filled button beside a question.
+  const chain = ['if (prompt != null) {', '} else if (canSend) {', '} else if (session.isRunning && rcUrl != null) {', '} else if (session.resumable) {'].map((branch) => sheet.indexOf(branch, sheet.indexOf('if (hasDock) {')));
+  assert.ok(chain.every((at, i) => at >= 0 && (i === 0 || at > chain[i - 1])), 'the dock\u2019s branches are not one chain on Android, in the order the page says');
+  assert.doesNotMatch(sheet.slice(chain[0], chain[1]), /PrimaryButton\(/, 'a filled button beside a question on Android');
+  for (const [i, action] of /** @type {const} */ ([[1, 'Send'], [2, 'Remote Control'], [3, 'Resume']])) {
+    assert.match(sheet.slice(chain[i], chain[i + 1] ?? sheet.length), ANDROID_DOCK_ACTIONS[action], `${action} is not in its own branch of the dock on Android`);
+  }
 });
 
 test('the new sentences carry no em dash', () => {
