@@ -167,6 +167,22 @@ put your fleet credential in a session unless you mean that session to
 act as you, without limit, for as long as the credential and its grant
 last.
 
+**`fleet_start` takes a `checkpoint`**, the one parameter of any tool that is
+not a verb's own: `{ every: "15m", branch: "cloud-work", public: true }`.
+`start` has three flat parameters for it, `checkpointBranch`,
+`checkpointEvery` and `checkpointPublic`, because a signed parameter is one
+value; the tool leaves those three out and offers the one setting, and the
+server turns it into the three before it sends anything, refusing what would
+not read (`"15 minutes"` and `"1h"` do, `"soon"` does not) with a sentence
+that shows the shape. `branch` is required, `every` is 15 minutes when left
+out, and `public` is false unless it is `true`. The tool's description and
+the server's instructions say what it is for: work on a temporary machine is
+lost with the machine unless it was pushed, and a checkpoint pushes the
+session's checkout to a branch of its own while it runs. They also say that
+with `public: true` anyone can read what is pushed, and that a checkpoint
+never goes to `main` or the default branch. [checkpoints.md](./checkpoints.md)
+has the rest.
+
 `fleet_start` offers `tree`, `treeDepth` and `treeParent` because its
 parameters are made from the verb table. `tree` from an MCP client is
 refused (a session heads a tree only under the grant a phone signs with its

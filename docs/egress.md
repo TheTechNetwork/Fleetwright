@@ -1227,6 +1227,13 @@ credentials as on an open one:
   per request over its own socket, and none is seeded
   ([credential-broker.md](./credential-broker.md)).
 
+**The machine's own pushes do not pass through a session's proxy.** The
+archive and [checkpoint commits](./checkpoints.md) are sent to github.com by
+the hub, with the hub's own connection, so they land on a machine whose
+sessions may not reach github.com at all, and nothing a session's list says
+stops them. The part of a checkpoint that reads the session's files runs in
+a container with no network.
+
 A proxy that keeps credentials out of the session and adds them as a
 request leaves is designed in [trust.md](./trust.md), "Terminating
 credentials at the proxy". It is not built.
