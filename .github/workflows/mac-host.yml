@@ -50,6 +50,19 @@ name: macOS host
 #     starting on the first macOS runner. And a failure in the first would
 #     leave the second a half installed box to explain, or no run at all.
 #
+# ONE ON EACH macOS. The two jobs are on two images, and the images are two
+# systems: `xcode-27` was macOS 27.0.1 in December 2026 and `macos-26` was
+# macOS 26.7.3, alike in everything else these jobs lean on. `phone-path`,
+# the way a Mac is really installed, is on `macos-26`; `install` is on
+# `xcode-27`. So every run that needs Macs proves the installer on both, for
+# the same two Macs. For one commit both were on `xcode-27`, which GitHub ran
+# out of less often that month, and nothing in CI installed on macOS 26; the
+# names do not say that, so each job now says which macOS it is for (`MACOS`),
+# prints what its runner is and warns when the two differ, and
+# test/mac-host-changes.test.js fails when the jobs share an image or a
+# system. The price is one Mac asked of each pool in every run, and it is in
+# docs/ci.md with the numbers.
+#
 # The coordinator is a name that does not resolve, so the sidecar dials, is
 # refused by DNS and retries — which is exactly the state a Mac is in before
 # somebody enrols it, and enough to show the daemon stays up under launchd
@@ -305,6 +318,11 @@ jobs:
       !cancelled() && needs.changes.outputs.code != 'false'
     runs-on: xcode-27
     timeout-minutes: 30
+    env:
+      # The macOS this job is here to prove the installer on, which is what
+      # `xcode-27` is; the other Mac job is for the other one. The header's
+      # "ONE ON EACH macOS" says why.
+      MACOS: '27'
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
@@ -313,16 +331,17 @@ jobs:
       - run: npm ci --omit=dev --no-audit --no-fund
 
       - name: What this Mac is
-        # Printed and never judged. Both Mac jobs were on `macos-26` until
-        # December 2026 and moved to `xcode-27` because GitHub ran out of
-        # those less often. The name hides what moved with them: `xcode-27`
-        # was macOS 27.0.1 that month and `macos-26` was macOS 26.7.3, so
-        # these jobs prove the installer on macOS 27 now, and nothing here
-        # installs on macOS 26 (docs/ci.md, "The week of 13 to 19 December
-        # 2026", has what was compared). What the steps below lean on is the
-        # operating system, its bash, Homebrew, the owner of /usr/local and
-        # the cores and memory the hub counts, so here they are for whoever
-        # next compares two images, or finds this one has moved again.
+        # PRINTED, AND HELD TO ONE THING. An image's name is not its macOS:
+        # `xcode-27` was written up here as macOS 26 with a newer Xcode until
+        # a run printed 27.0.1. So the log of every Mac job starts with what
+        # its runner is: the operating system, its bash, Homebrew, the owner
+        # of /usr/local and the cores and memory the hub counts, for whoever
+        # next compares two images.
+        #
+        # A WARNING, NOT A FAILURE, when the system is not the one this job is
+        # for (`MACOS`): GitHub moves what a name means, the steps below are
+        # as true of the Mac they ran on either way, and the thing to do is a
+        # decision about both jobs, not a fix to the change that met it.
         run: |
           sw_vers
           echo "cores: $(sysctl -n hw.ncpu), memory: $(( $(sysctl -n hw.memsize) / 1024 / 1024 )) MB, $(uname -m)"
@@ -333,6 +352,12 @@ jobs:
           echo "/usr/local: $(stat -f '%Su:%Sg %Lp' /usr/local 2>/dev/null || echo none), /usr/local/bin: $(stat -f '%Su:%Sg %Lp' /usr/local/bin 2>/dev/null || echo none), /usr/local/sbin: $(stat -f '%Su:%Sg %Lp' /usr/local/sbin 2>/dev/null || echo none)"
           echo "in /usr/local/bin: $(ls /usr/local/bin 2>/dev/null | wc -l | tr -d ' ') entries"
           xcode-select -p 2>/dev/null || true
+          is="$(sw_vers -productVersion)"
+          if [ "${is%%.*}" = "$MACOS" ]; then
+            echo "this job is for macOS $MACOS, and this is macOS $is"
+          else
+            echo "::warning title=Not the macOS this job is for::This job is here to prove the installer on macOS $MACOS, and its runner is macOS $is. Its steps ran on that. See that the other Mac job in this workflow is still on a different macOS, then move MACOS and what docs/ci.md says of the two images."
+          fi
 
       - name: The things the installer would fetch from the network
         # tmux comes from Homebrew, through the installer itself, because
@@ -648,15 +673,38 @@ jobs:
     if: >-
       !cancelled() && needs.phone-path-releases.result == 'success'
       && needs.changes.outputs.code != 'false'
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 45
     env:
       MANIFEST_PORT: '8799'
+      # The macOS this job is here to prove the installer on, which is what
+      # `macos-26` is; the `install` job is for the other one.
+      MACOS: '26'
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: '26.15.0'
+
+      - name: What this Mac is
+        # The `install` job's step of this name, and its comment says what it
+        # is for. Before anything below touches /usr/local.
+        run: |
+          sw_vers
+          echo "cores: $(sysctl -n hw.ncpu), memory: $(( $(sysctl -n hw.memsize) / 1024 / 1024 )) MB, $(uname -m)"
+          echo "bash: $(/bin/bash --version | head -1)"
+          echo "bash on PATH: $(command -v bash): $(bash --version | head -1)"
+          echo "Homebrew: $(command -v brew || echo none) $(brew --version 2>/dev/null | head -1)"
+          echo "tmux: $(command -v tmux || echo none), node outside setup-node: $(ls /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | tr '\n' ' ')"
+          echo "/usr/local: $(stat -f '%Su:%Sg %Lp' /usr/local 2>/dev/null || echo none), /usr/local/bin: $(stat -f '%Su:%Sg %Lp' /usr/local/bin 2>/dev/null || echo none), /usr/local/sbin: $(stat -f '%Su:%Sg %Lp' /usr/local/sbin 2>/dev/null || echo none)"
+          echo "in /usr/local/bin: $(ls /usr/local/bin 2>/dev/null | wc -l | tr -d ' ') entries"
+          xcode-select -p 2>/dev/null || true
+          is="$(sw_vers -productVersion)"
+          if [ "${is%%.*}" = "$MACOS" ]; then
+            echo "this job is for macOS $MACOS, and this is macOS $is"
+          else
+            echo "::warning title=Not the macOS this job is for::This job is here to prove the installer on macOS $MACOS, and its runner is macOS $is. Its steps ran on that. See that the other Mac job in this workflow is still on a different macOS, then move MACOS and what docs/ci.md says of the two images."
+          fi
 
       - name: "Node's package: a /usr/local of root's with no node in it, as on an Apple silicon Mac"
         run: |

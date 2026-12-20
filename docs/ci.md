@@ -118,9 +118,10 @@ to that list, or it stays unrun.
 `mac-host.yml`'s first job installs a checkout. A Mac is installed another
 way: the line Add a machine shows, which fetches a release, checks it and
 runs the installer inside it, with the packaged layout, the update helper and
-the watchdog that only a release has. **`phone-path` is that way**, on an
-`xcode-27` runner (macOS 27 in December 2026), with no secrets and nothing
-published.
+the watchdog that only a release has. **`phone-path` is that way**, on a
+`macos-26` runner, with no secrets and nothing published. That is macOS 26,
+and the checkout install is on `xcode-27`, which is macOS 27, so a run
+proves the installer on both ([why](#macos-runners-are-the-scarce-kind)).
 
 What it proves, in order:
 
@@ -273,8 +274,8 @@ at most five macOS jobs at once for an account on Free, Pro or Team (fifty on
 Enterprise), standard and larger runners together
 ([limits](https://docs.github.com/en/actions/reference/limits)), and the
 pool behind them is GitHub's to size. Four workflows ask for one:
-`mac-host.yml` (two jobs, `xcode-27`; three on `macos-26` until December
-2026), `ios.yml` (`build`, `testflight` and the release jobs, `xcode-27`),
+`mac-host.yml` (two jobs, `install` on `xcode-27` and `phone-path` on
+`macos-26`; three, all on `macos-26`, until December 2026), `ios.yml` (`build`, `testflight` and the release jobs, `xcode-27`),
 `codeql.yml`'s Swift analysis (`macos-26`, which it has to stay on: the
 comment on that job says why) and `ephemeral-mac.yml` (`macos-26`, by hand).
 
@@ -349,21 +350,37 @@ it:
   launchd needs already made and owned, which is the very thing that kept
   both daemons from starting on the first macOS runner. A failure in the
   first would leave the second either unrun or on a half installed box.
-- **`xcode-27` for both, which is a trade and not only a move.** The name
-  says Xcode, and the image is also a newer macOS: on 20 December 2026
-  `xcode-27` was macOS 27.0.1 where `macos-26` was macOS 26.7.3. The rest
-  these jobs lean on is the same on both: `/bin/bash` 3.2.57 and no other
-  bash, Homebrew in `/opt/homebrew` with its own node, no tmux, a
+- **One job on each image, because the two images are two systems.** The
+  name `xcode-27` says Xcode, and the image is also a newer macOS: in
+  December 2026 it was macOS 27.0.1 where `macos-26` was macOS 26.7.3. The
+  rest these jobs lean on is the same on both: `/bin/bash` 3.2.57 and no
+  other bash, Homebrew in `/opt/homebrew` with its own node, no tmux, a
   `/usr/local/bin` the runner's account owns, three cores and 7 GB. Both
-  jobs pass on it, and the installer printed the same lines on the two
+  jobs pass on both, and the installer printed the same lines on the two
   images, bar the version of tmux Homebrew had that day and the host's
-  name; so did every step of the phone's path. So these jobs now prove the
-  installer on macOS 27, and nothing in CI installs on macOS 26 any more.
-  It was done because GitHub ran out of `xcode-27` Macs less often (20%
-  against 34% above). Putting `install` back on `macos-26` would test both
-  systems, at the price of asking the pool that ran dry more often for one
-  Mac in every run. The `install` job prints what its Mac is, so the next
-  comparison of two images has something to compare.
+  name; so did every step of the phone's path. So `phone-path`, the way a
+  Mac is really installed, is on `macos-26`, and `install` is on
+  `xcode-27`, and every run that needs Macs proves the installer on macOS
+  26 and on macOS 27 for the same two Macs.
+
+  For one commit both were on `xcode-27`, because GitHub ran out of those
+  less often, and nothing in CI installed on macOS 26. What one of each
+  costs is one Mac asked of each pool in every run. From the rates above
+  for the bad hours (34% of `macos-26` jobs given up on, 20% of
+  `xcode-27`), and if one job's luck said nothing about the other's, a run
+  would lose at least one Mac about 47% of the time with one of each, 36%
+  with both on `xcode-27` and 56% with both on `macos-26`; what was
+  measured for runs that asked `macos-26` for two or three was 53%. Over
+  the whole week the same sum gives 22%, 14% and 29%. So covering both
+  systems costs about ten points of dropped runs when Macs are short, and
+  the automatic re-runs below are what answers those.
+
+  Each Mac job says which macOS it is for (`MACOS` in its `env`), prints
+  what its runner is as its first step of its own (`sw_vers`, the two
+  bashes, Homebrew, the owner of `/usr/local`, cores and memory), and
+  warns, without failing, when the two differ: a name is GitHub's to move.
+  `test/mac-host-changes.test.js` fails when two Mac jobs share an image or
+  a system.
 - **A second automatic re-run**, below.
 
 What still needs a person: a run that is dropped three times; a job that got
