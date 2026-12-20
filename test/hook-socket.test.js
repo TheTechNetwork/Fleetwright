@@ -677,6 +677,41 @@ test('a runner collects its own session’s messages over its socket, is told to
   assert.equal(queue.waiting('neighbour'), 1, 'a hub that stops threw away what waited; its next start reports it');
 });
 
+test('a Claude Code session cannot take its own messages over its socket: refused every ask, and what waits stays to be typed', async (t) => {
+  const { server } = harness(t);
+  let engine = 'claude-code';
+  const queue = new Messages({
+    pane: { screen: () => '', styled: () => '', type: async () => true, key: () => {} },
+    look: () => ({ running: true, engine, phase: 'working', submitAt: null, starting: false, choosing: false }),
+    timers: false,
+  });
+  server.messages = queue;
+  const sock = await server.open('claude');
+  /** @param {string} query */
+  const get = async (query) => {
+    const r = /** @type {any} */ (await rawPost(sock, '', { method: 'GET', path: `${MESSAGE_PATH}?${query}` }));
+    return { status: r.status, body: JSON.parse(r.text) };
+  };
+  assert.equal((await queue.send({ name: 'claude', text: 'the person’s next instructions', by: 'fleet:e@example.com', id: 'cc-0001', interrupt: true })).sent, 'queued');
+
+  // Code in its sandbox says hello, waits and asks to stop: refused each
+  // time, and the message is not handed over or said to be delivered.
+  for (const query of ['hello=1', 'wait=0', 'wait=200', 'interrupt=0', 'interrupt=200']) {
+    const r = await get(query);
+    assert.equal(r.status, 403, query);
+    assert.equal(r.body.ok, false, query);
+  }
+  assert.equal(queue.waiting('claude'), 1);
+  assert.deepEqual(queue.events().map((e) => e.kind), ['queued']);
+  assert.equal(queue.collects.has('claude'), false, 'a hello it was refused still counted');
+
+  // Handed to an engine runner: from then on it is the runner's to collect.
+  engine = 'codex';
+  queue.newPane('claude');
+  assert.equal((await get('hello=1')).status, 200);
+  assert.deepEqual((await get('wait=0')).body.message, { id: 'cc-0001', text: 'the person’s next instructions' });
+});
+
 test('a hub with no queue has no route for a runner’s messages, and the route takes only GET', async (t) => {
   const { server } = harness(t);
   const mine = await server.open('mine');
@@ -687,7 +722,7 @@ test('a hub with no queue has no route for a runner’s messages, and the route 
   };
   // A hub from before messages: what a runner is told when it says hello.
   assert.equal((await get(mine, 'hello=1')).status, 404);
-  server.messages = new Messages({ pane: { screen: () => '', styled: () => '', type: async () => true, key: () => {} }, look: () => null, timers: false });
+  server.messages = new Messages({ pane: { screen: () => '', styled: () => '', type: async () => true, key: () => {} }, look: () => ({ running: true, engine: 'codex', phase: 'ready', submitAt: null, starting: false, choosing: false }), timers: false });
   assert.equal((/** @type {any} */ (await rawPost(mine, '{}', { path: MESSAGE_PATH }))).status, 405);
   assert.equal((await get(mine, 'hello=1')).status, 200);
 });

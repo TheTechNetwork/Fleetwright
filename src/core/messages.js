@@ -259,6 +259,22 @@ export class Messages {
     return engine === DEFAULT_ENGINE || this.collects.has(name);
   }
 
+  /**
+   * Whether this session may take its messages over its socket (hello,
+   * collect, interruptAsked): only while its pane runs an engine runner,
+   * which is the only thing that does. A Claude Code session is typed to
+   * through its pane, always, and anything inside its sandbox that asked
+   * its socket for the next message would take the person's words off the
+   * line untyped and have them counted as delivered, confirmed. Nor for a
+   * name with no record.
+   *
+   * @param {string} name
+   */
+  takesOverSocket(name) {
+    const seen = this.look(name);
+    return seen !== null && engineOf(seen) !== DEFAULT_ENGINE;
+  }
+
   /** Every event still kept, oldest first: what the watcher reads off /api/state. */
   events() {
     return this.log_.map((e) => ({ ...e }));
