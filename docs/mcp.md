@@ -785,10 +785,17 @@ clients may send theirs, and `https://claude.ai`, `https://claude.com` and
 `https://www.claude.com` are allowed by name: a claude.ai connector that said
 where it came from was refused `403`. A look-alike or a subdomain is not on
 the list. A modern request's `MCP-Protocol-Version`, `Mcp-Method` and
-`Mcp-Name` must say what its body says, or it is `400` with `-32020`; an
-`Mcp-Name` sent encoded, as `=?base64?…?=` or percent-encoded, is compared as
-the name it encodes. A method this server does not have is `404`, an
-unsupported version `400`. The SDK client 2.5.0, pinned to the
+`Mcp-Name` must say what its body says, or it is `400` with `-32020`.
+`Mcp-Name` is read only in SEP-2243's two forms: as it is, when every
+character is printable ASCII, a space or a tab, or `=?base64?…?=` with the
+markers in lower case around the name's UTF-8 in base64, which is compared as
+the name it encodes. Nothing else names anything: a percent-escape, the
+markers in another case, or a character a header does not carry as it is.
+Reading more than the revision writes let a gateway that refuses `fleet_stop`
+by its header pass `fleet_sto%70` to a server that read it as `fleet_stop`. A
+method this server does not have is `404`; an unsupported version and a
+missing client capability (`-32021`, an MCP task method from a client that did
+not declare the extension) are `400`. The SDK client 2.5.0, pinned to the
 modern revision, connects, lists and calls through that check
 (`test/mcp-conformance.test.js`). A legacy request is held to none of it.
 
@@ -855,7 +862,9 @@ in the Durable Object), written before the handle is given out. Each ends on
 the event the coordinator already receives (`session.ready`,
 `session.awaiting-input`, `session.ended`, `session.error`,
 `session.message-*`); where none came, a poll asks the box once a poll interval
-with the same `status` fleet_await reads. What cannot be read leaves it
+with the same `status` fleet_await reads. A session its box's own list no
+longer has, on a box that is connected and listing, has ended, and a run's
+poll says so, and nothing about how. What cannot be read leaves it
 working and says so in `statusMessage`, never a guess made final. A box
 can type a waiting message before its MCP task is made; what boxes say of
 messages is kept ten minutes, and an MCP task made after it is told at once.
@@ -864,7 +873,7 @@ messages is kept ten minutes, and an MCP task made after it is told at once.
 |---|---|---|
 | a message | a day, which is as long as one ever waits; then it ends saying the fleet heard nothing of it, never that it is still waiting, and an hour to collect the result | 5 s |
 | a session or a delegation | a day, then it ends saying it has stopped following, and an hour more | 10 s for ten minutes, then 30 s |
-| a session-tree child ([session-trees.md](session-trees.md)) | two hours, then it ends saying so; a child gone from the tree's list ends it, saying the fleet cannot tell how | 5 s |
+| a session-tree child ([session-trees.md](session-trees.md)) | two hours, then it ends saying so, unless the child's own end came first; a child gone from the tree's list ends it, saying the fleet cannot tell how; and an hour to collect the result | 5 s |
 | a reverse API job | three hours, then it ends with the job's result or saying it is still running | 10 s |
 
 **Whose it is.** One is made only over a session the registry lists, on that
@@ -876,6 +885,20 @@ before anybody took it, and be handed the next person's question in the
 result. An admin's role, which opens other people's sessions to reading and
 stopping, does not make one: an admin awaiting somebody else's session is
 answered by `fleet_await`'s own loop.
+
+**A message is its sender's.** A send's MCP task is made only for the person
+the coordinator sent that message for, the intent's actor, which is who the
+box records as its sender; and a box's word ends it only when it names that
+person as the sender, on a session they may send to, or, naming nobody, where
+they are the session's own person. That is who a drop's push tells. Managing
+a member opens its sessions to be read and stopped, and is not enough.
+
+**A session the registry no longer lists is told its end.** A session stopped,
+or a box that restarted, leaves the registry on the box's next health, and the
+box then says the session ended or failed, or that a message waiting for it
+was typed or dropped. Whose the MCP task is was settled when it was made, and
+nobody else's claim is listed, so that end reaches it. A question about a
+session nobody holds reaches nobody.
 
 **Who may poll** is the person the credential acts for, on every request, and
 nobody else: knowing the id is not enough. Whether they can still see the
@@ -894,7 +917,10 @@ rest.
 message that is waiting still waits. The cancel is acknowledged with an empty
 result, as the extension says; `tasks/get` then says `cancelled`, and keeps
 saying it whatever the work does next, on all three servers. One that had
-already ended keeps its result. Ending a session is `fleet_stop`, with its
+already ended keeps its result. **An end is final** on all three: the first
+one an MCP task is seen to reach, its result, a cancel, or its time up, is
+what `tasks/get` answers from then on, the same to the byte, until its
+`ttlMs`, after which it may be unknown and is never a different end. Ending a session is `fleet_stop`, with its
 rule about whose and its warning about the output, and a keypress should not
 lose a container's output.
 

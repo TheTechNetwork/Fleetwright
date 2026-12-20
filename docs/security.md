@@ -1311,18 +1311,22 @@ the person the credential acts for, and nothing else is a key to it.
   that are false. It cannot use one to act: a task is followed, never obeyed.
 - **What a lying box can do:** say of its own session or its own message that
   it came back, ended, or was typed, which ends the MCP tasks that follow that
-  session or that message id **on that box**, and no other box's. A box under
+  session or that message id **on that box**, and no other box's; a
+  message's only where the box names that MCP task's person as its sender. A box under
   36 sends no message id, and no MCP task is made for a message to it. The
   outcome is what the box reported, as `fleet_await` reports it, and the
   coordinator checks the status itself once a poll interval where no event
   came, rather than taking silence as an answer.
-- **Over HTTP**, a browser's `Origin` that is not this coordinator's own, or
-  one of Anthropic's own clients' by exact name (`https://claude.ai`,
-  `https://claude.com`, `https://www.claude.com`), is refused before anything
-  is read, and a modern request whose
+- **Over HTTP**, a request that carries an `Origin` is refused before
+  anything is read unless that `Origin` is this coordinator's own address or
+  exactly one of Anthropic's own clients (`https://claude.ai`,
+  `https://claude.com`, `https://www.claude.com`), which are allowed; a
+  request with no `Origin`, which is every client that is not a browser, is
+  not refused for it. A modern request whose
   `MCP-Protocol-Version`, `Mcp-Method` or `Mcp-Name` disagrees with its body is
   refused, so a page cannot make a logged-in browser's request look like
-  another method.
+  another method; `Mcp-Name` is read only as SEP-2243 writes it, so what reads
+  the header in front of this server and what reads the body cannot disagree.
 
 ### 4.2 Compromised host (root on the box)
 
