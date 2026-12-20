@@ -187,8 +187,12 @@ function sessionFacts(co) {
   const env = baseEnv();
   const dir = path.join(co, '.git');
   const head = hex(run(env, ['--git-dir', dir, 'rev-parse', '-q', '--verify', 'HEAD^{commit}']).out.toString('utf8').trim());
-  const sym = run(env, ['--git-dir', dir, 'symbolic-ref', '-q', '--short', 'HEAD']);
-  const branch = sym.status === 0 ? sym.out.toString('utf8').trim().slice(0, 300) || null : null;
+  // THE FULL REF, never `--short`: with a tag of the same name git shortens
+  // refs/heads/cloud-work to "heads/cloud-work", and a name compared as text
+  // would then not be the session's own branch when it is.
+  const sym = run(env, ['--git-dir', dir, 'symbolic-ref', '-q', 'HEAD']);
+  const full = sym.status === 0 ? sym.out.toString('utf8').trim() : '';
+  const ref = full.startsWith('refs/heads/') && full.length <= 300 ? full : null;
   // AS DATA, out of the one file: no include is followed and no `insteadOf`
   // is applied, so what comes back is what the session wrote there.
   const got = run(env, ['config', '--file', path.join(dir, 'config'), '--get', 'remote.origin.url']);
@@ -197,7 +201,7 @@ function sessionFacts(co) {
   if (exists(path.join(dir, 'rebase-merge')) || exists(path.join(dir, 'rebase-apply'))) state = 'rebase';
   else if (exists(path.join(dir, 'MERGE_HEAD'))) state = 'merge';
   else if (exists(path.join(dir, 'CHERRY_PICK_HEAD'))) state = 'cherry-pick';
-  return { head, branch, origin, state };
+  return { head, ref, origin, state };
 }
 
 /**
@@ -209,11 +213,11 @@ function sessionFacts(co) {
  */
 function facts({ root }) {
   if (run(baseEnv(), ['--version']).status !== 0) return { result: 'no-git' };
-  /** @type {Array<{ where: string, head: string|null, branch: string|null, origin: string|null }>} */
+  /** @type {Array<{ where: string, head: string|null, ref: string|null, origin: string|null }>} */
   const checkouts = [];
   if (isDir(path.join(root, '.git')) && isDir(path.join(root, '.git', 'objects'))) {
     const f = sessionFacts(root);
-    checkouts.push({ where: '.', head: f.head, branch: f.branch, origin: f.origin });
+    checkouts.push({ where: '.', head: f.head, ref: f.ref, origin: f.origin });
   }
   let names = [];
   try {
@@ -227,7 +231,7 @@ function facts({ root }) {
     const d = path.join(root, name);
     if (!isDir(d) || !isDir(path.join(d, '.git')) || !isDir(path.join(d, '.git', 'objects'))) continue;
     const f = sessionFacts(d);
-    checkouts.push({ where: name, head: f.head, branch: f.branch, origin: f.origin });
+    checkouts.push({ where: name, head: f.head, ref: f.ref, origin: f.origin });
   }
   return { result: 'facts', checkouts };
 }
@@ -254,10 +258,10 @@ function build(input) {
 
   const its = sessionFacts(co);
   const { head } = its;
-  const answer = { head, branch: its.branch, origin: its.origin, state: its.state };
+  const answer = { head, ref: its.ref, origin: its.origin, state: its.state };
   // THE SESSION'S OWN BRANCH IS NOT A CHECKPOINT BRANCH: the remote would gain
   // commits the session does not have, and its own next push would be refused.
-  if (its.branch === branch) return { result: 'refused', why: 'same-branch', ...answer };
+  if (its.ref === `refs/heads/${branch}`) return { result: 'refused', why: 'same-branch', ...answer };
 
   // --- the directory this machine owns --------------------------------------
   const plain = baseEnv();
@@ -444,8 +448,8 @@ function build(input) {
     else if (head) parents = [head];
     const from = !head
       ? 'a checkout with no commits yet'
-      : its.branch
-        ? `${head.slice(0, 7)} on ${shown(its.branch, 80)}`
+      : its.ref
+        ? `${head.slice(0, 7)} on ${shown(its.ref.slice('refs/heads/'.length), 80)}`
         : `${head.slice(0, 7)}, a detached HEAD`;
     /** @param {string} what @param {{ count: number, names: string[] }} set */
     const line = (what, set) => (set.count

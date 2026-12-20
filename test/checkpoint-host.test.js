@@ -274,6 +274,64 @@ test('the minute’s look takes a checkpoint of each running session whose inter
   assert.deepEqual(taken(), { due: T0 + 27 * min, early: T0 + 27 * min, tried: T0 + 27 * min, plain: null, gone: null });
 });
 
+test('a runner told to stop during the minute’s look still takes the last checkpoint of every session, side by side and inside the window', { skip: !haveTmux && 'needs tmux: a session is one that tmux holds' }, async (t) => {
+  const dir = scratch('ckpt-shutdown-');
+  const cfg = /** @type {any} */ ({ stateDir: dir, hostname: 'deb14', sandbox: false, stateFile: path.join(dir, 'state.json'), spoolFile: path.join(dir, 'spool') });
+  const registry = new Registry({ stateFile: cfg.stateFile, spoolFile: cfg.spoolFile });
+  applyVault({ stateDir: dir }, { accounts: [{ email: 'eli@example.com', items: [{ name: 'github', value: TOKEN, expiresAt: Date.now() + 3_600_000 }] }] });
+  const id = `ckptstop${process.pid}`;
+  const names = { due: `${id}-due`, later: `${id}-later`, hung: `${id}-hung` };
+  const T0 = Date.UTC(2026, 11, 20, 9, 0, 0);
+  for (const [k, n] of Object.entries(names)) {
+    // A checkout whose origin is on GitHub, so a pass gets as far as asking it.
+    const ws = path.join(dir, n);
+    mkdirSync(ws);
+    git(['init', '-q', ws]);
+    git(['-C', ws, 'remote', 'add', 'origin', `https://github.com/acme/${k}.git`]);
+    assert.equal(spawnSync('tmux', ['new-session', '-d', '-s', n, 'sleep 120']).status, 0, `tmux could not start ${n}`);
+    t.after(() => spawnSync('tmux', ['kill-session', '-t', `=${n}`]));
+    registry.upsert(n, { status: 'running', cwd: ws, createdBy: 'fleet:eli@example.com', checkpointBranch: 'cloud-work', checkpointEvery: k === 'due' ? 5 : 240 });
+    registry.upsert(n, { createdAt: T0 });
+  }
+  // GITHUB, SLOW: each question about acme/due and acme/later is held until
+  // both of those have been asked at once, or for 5 seconds. One pass after
+  // another is never two at once. acme/hung is answered only by the pass's
+  // own timeout, which is longer than the window.
+  let inFlight = 0;
+  let most = 0;
+  /** @type {() => void} */ let open = () => {};
+  const both = new Promise((resolve) => { open = () => resolve(undefined); });
+  const asked = { due: 0, later: 0, hung: 0 };
+  const slow = /** @type {any} */ (async (/** @type {string} */ url, /** @type {any} */ init) => {
+    const k = /** @type {'due'|'later'|'hung'} */ (String(url).split('/').pop());
+    asked[k]++;
+    if (k === 'hung') return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal.reason)));
+    inFlight++;
+    most = Math.max(most, inFlight);
+    if (inFlight >= 2) open();
+    await Promise.race([both, new Promise((r) => setTimeout(r, 5000))]);
+    inFlight--;
+    return new Response('{}', { status: 503 });
+  });
+  const at = () => T0 + 6 * 60_000;
+
+  // The minute's look is under way, asking GitHub about the one session due.
+  const sweep = checkpointRunning({ cfg, registry, now: at, fetchImpl: slow });
+  for (let i = 0; i < 200 && asked.due === 0; i++) await new Promise((r) => setTimeout(r, 25));
+  assert.equal(asked.due, 1, 'the minute’s look never got as far as GitHub');
+
+  // The runner is told to stop: every session, whatever its interval, and
+  // the one that never answers does not hold the rest past the window.
+  const started = Date.now();
+  const tried = await checkpointRunning({ cfg, registry, reason: 'shutdown', all: true, now: at, fetchImpl: slow, budgetMs: 5000 });
+  const took = Date.now() - started;
+  await sweep;
+  assert.equal(tried, 3, 'the last checkpoint was skipped because the minute’s look was under way');
+  assert.equal(most, 2, 'the sessions were taken one after another, so only the first fits in the window');
+  assert.deepEqual(asked, { due: 2, later: 1, hung: 1 }, 'a session was not tried by the last pass, or the minute’s pass and the last one overlapped');
+  assert.ok(took < 5000 + 1500, `the last pass took ${took}ms of a 5000ms window`);
+});
+
 test('what this machine kept to build a session’s checkpoints from goes when the session is deleted', async (t) => {
   const w = await machine(t);
   writeFileSync(path.join(w.cwd, 'app.js'), 'changed\n');
