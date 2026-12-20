@@ -65,12 +65,23 @@ esac
     waiting.set(id, resolve);
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
   });
+  /**
+   * Several requests in ONE write, so the server reads them in one chunk
+   * and begins each before any has finished, as a client's requests can
+   * arrive. @param {Array<{ method: string, params?: any }>} many
+   */
+  const together = (many) => {
+    const ids = many.map(() => next++);
+    const answers = ids.map((id) => new Promise((resolve) => waiting.set(id, resolve)));
+    child.stdin.write(many.map((m, i) => `${JSON.stringify({ jsonrpc: '2.0', id: ids[i], ...m })}\n`).join(''));
+    return Promise.all(answers);
+  };
   /** @param {string} name @param {any} [args] */
   const tool = async (name, args = {}) => /** @type {any} */ (await rpc('tools/call', { name, arguments: args })).result;
   await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
   child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
   const asks = () => readFileSync(asked, 'utf8').trim().split('\n');
-  return { rpc, tool, asks, work, close: () => child.kill() };
+  return { rpc, together, tool, asks, work, close: () => child.kill() };
 }
 
 /** Asks for status until the job has ended, as a session would. @param {any} s */
@@ -157,6 +168,56 @@ test('a job that has written its result is over for every question, while its pr
   // Both stand-ins sleep on after their result: end them rather than leave them.
   await s.tool('reverse_api_stop');
   await s.tool('reverse_api_stop', { job });
+});
+
+/** A modern request's `_meta`, from a client that declared MCP tasks. */
+const TASKS_META = {
+  'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+  'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/tasks': {} } },
+};
+
+test('two captures asked for at once are one job and one MCP task, never two handles for one job', async (t) => {
+  // Which job a capture's MCP task followed was read from a variable the
+  // last start wrote, after the start had been awaited: two captures at
+  // once both read the second job, and both were told they were following
+  // it. And neither start saw the other's job, which is not written until
+  // its process has started, so both ran: two browsers, two models' cost,
+  // which is what one at a time is for.
+  const s = await server({ mode: 'hang' });
+  // Whatever started is stopped, before the server is: the stand-in would
+  // sleep on for a minute. One hook, because hooks run in the order given.
+  t.after(async () => {
+    for (let i = 0; i < 3; i++) await s.tool('reverse_api_stop');
+    s.close();
+  });
+  const both = /** @type {any[]} */ (await s.together([1, 2].map((n) => ({ method: 'tools/call', params: { name: 'reverse_api_capture', arguments: { goal: `prices ${n}` }, _meta: TASKS_META } }))));
+  const handles = both.filter((r) => r.result?.resultType === 'task').map((r) => r.result.taskId);
+  assert.equal(new Set(handles).size, handles.length, `two handles for one job: ${JSON.stringify(handles)}`);
+  for (let i = 0; i < 50 && !existsSync(path.join(path.dirname(s.work), 'asked')); i++) await new Promise((res) => setTimeout(res, 20));
+  await new Promise((res) => setTimeout(res, 200));
+  assert.equal(s.asks().filter((a) => a.startsWith('agent ')).length, 1, 'two captures ran at once');
+  assert.equal(handles.length, 1, JSON.stringify(both).slice(0, 400));
+  const refused = both.find((r) => r.result?.resultType !== 'task');
+  assert.equal(refused.result.isError, true);
+  assert.match(refused.result.content[0].text, new RegExp(`^${handles[0]} is still running`));
+});
+
+test('an MCP task past its time ends, saying so, rather than being unknown', async (t) => {
+  // It was "no such task" three hours on, as if it had never been made.
+  // The job is real and its file is on the session's volume: the MCP task
+  // ends, and says what is known.
+  const s = await server();
+  t.after(s.close);
+  const dir = path.join(path.dirname(s.work), 'home', '.reverse-api', 'fleetwright-jobs');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(dir, { recursive: true });
+  const id = 'job-00000000-0000-4000-8000-000000000001';
+  // Started four hours ago, and its process is still there (this one's).
+  writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, kind: 'capture', pid: process.pid, started: new Date(Date.now() - 4 * 3_600_000).toISOString(), goal: 'prices' }));
+  writeFileSync(path.join(dir, `${id}.ndjson`), '{"event":"run_started","run_id":"r9"}\n');
+  const r = /** @type {any} */ (await s.rpc('tasks/get', { taskId: id, _meta: TASKS_META }));
+  assert.equal(r.result?.status, 'completed', JSON.stringify(r).slice(0, 300));
+  assert.match(r.result.result.content[0].text, new RegExp(`^This MCP task stopped following ${id} after three hours`));
 });
 
 test('earlier runs are read through the CLI\'s own JSON', async (t) => {

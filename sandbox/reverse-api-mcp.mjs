@@ -40,9 +40,9 @@
 // when the job ends, with what `status` would have said. This was already a
 // task in all but name, with its own protocol inside tool results: a job, a
 // file on disk, and a status the model had to poll. The job file is the
-// MCP task's state, so it outlives this server and the container both,
-// because ~/.reverse-api is on the session's volume. A job id is a UUID now,
-// because an MCP task's id is not to be guessable.
+// MCP task's state, a cancel of it included, so it outlives this server and
+// the container both, because ~/.reverse-api is on the session's volume. A
+// job id is a UUID now, because an MCP task's id is not to be guessable.
 //
 // Node's own modules and one file beside this, sandbox/mcp-wire.mjs, the MCP
 // protocol's plumbing the fleet's servers share, for the reason the hook and
@@ -91,7 +91,9 @@ function alive(pid) {
 }
 
 /**
- * @typedef {{ id: string, kind: 'capture'|'engineer', pid: number, started: string, goal: string, url?: string, runId?: string, stopped?: boolean }} Job
+ * @typedef {{ id: string, kind: 'capture'|'engineer', pid: number, started: string, goal: string, url?: string, runId?: string, stopped?: boolean, mcpCancelled?: boolean }} Job
+ *   `mcpCancelled`: a client cancelled the MCP task following this job, which
+ *   then says `cancelled` for good; the job itself is untouched.
  */
 
 /** @returns {Job[]} newest first */
@@ -136,21 +138,39 @@ function isRunning(job, events = eventsOf(job)) {
   return !job.stopped && alive(job.pid) && !events.some((e) => e?.event === 'result');
 }
 
-/** The job the last `start` began, for call() to make its MCP task. @type {Job|null} */
-let started = null;
+/**
+ * The start in progress, so the next waits for it. A job's file is written
+ * once its process has started, so two starts read in one chunk of stdin
+ * both found no job running and both ran: two browsers and two models'
+ * cost, which is what one at a time is for.
+ * @type {Promise<unknown>}
+ */
+let starting = Promise.resolve();
 
 /**
  * Starts the CLI in the background, its NDJSON to one file and its log to
- * another, and returns at once.
+ * another, and returns at once, with the job it began.
+ *
+ * THE JOB IS RETURNED, not left in a variable for the caller to read after
+ * awaiting this: two captures at once both read the second's job there, and
+ * both were handed an MCP task following it.
+ *
  * @param {'capture'|'engineer'} kind
  * @param {string[]} args
  * @param {{ goal: string, url?: string, runId?: string }} about
+ * @returns {Promise<{ result: { content: Array<{ type: string, text: string }>, isError?: boolean }, job: Job|null }>}
  */
 function start(kind, args, about) {
-  started = null;
+  const mine = starting.then(() => startNow(kind, args, about));
+  starting = mine.catch(() => {});
+  return mine;
+}
+
+/** @param {'capture'|'engineer'} kind @param {string[]} args @param {{ goal: string, url?: string, runId?: string }} about */
+async function startNow(kind, args, about) {
   const running = jobs().find((j) => isRunning(j));
   if (running) {
-    return fail(`${running.id} is still running (${running.kind}: ${running.goal}). Ask reverse_api_status for it, or reverse_api_stop to end it, before starting another: a second one repeats the browsing and the model's cost.`);
+    return { result: fail(`${running.id} is still running (${running.kind}: ${running.goal}). Ask reverse_api_status for it, or reverse_api_stop to end it, before starting another: a second one repeats the browsing and the model's cost.`), job: null };
   }
   mkdirSync(jobsDir(), { recursive: true, mode: 0o700 });
   // UNGUESSABLE, because it is an MCP task's id as well as the job's. It was
@@ -171,16 +191,17 @@ function start(kind, args, about) {
     child.once('spawn', () => resolve(null));
     child.once('error', (err) => resolve(err.message));
   }));
-  return spawned.then((error) => {
-    if (error || !child.pid) {
-      return fail(`${CLI} could not be started: ${error ?? 'no process'}. This tool needs the browser image, which carries it.`);
-    }
-    child.unref();
-    const job = { id, kind, pid: child.pid, started: new Date().toISOString(), ...about };
-    save(job);
-    started = job;
-    return ok(`Started ${id}: ${kind === 'capture' ? 'a browser is working through the goal, then a model writes the client' : `the client for ${about.runId} is being written again from its recording`}. It takes minutes. Ask reverse_api_status with this job for how it is going and, when it ends, what it produced.`);
-  });
+  const error = await spawned;
+  if (error || !child.pid) {
+    return { result: fail(`${CLI} could not be started: ${error ?? 'no process'}. This tool needs the browser image, which carries it.`), job: null };
+  }
+  child.unref();
+  const job = { id, kind, pid: child.pid, started: new Date().toISOString(), ...about };
+  save(job);
+  return {
+    result: ok(`Started ${id}: ${kind === 'capture' ? 'a browser is working through the goal, then a model writes the client' : `the client for ${about.runId} is being written again from its recording`}. It takes minutes. Ask reverse_api_status with this job for how it is going and, when it ends, what it produced.`),
+    job,
+  };
 }
 
 /** @param {string} text */
@@ -395,21 +416,50 @@ const TASK_POLL_MS = 10_000;
  * A job as an MCP task, from its file and its output: working while it
  * runs, and once it ends, completed with what `status` says, as a tool error
  * when it ended without a client. Null for a job this session does not
- * have, or one past its time: one answer for both.
+ * have: the one answer an unknown id gets.
  *
- * @param {string} id @param {{ cancelled?: boolean }} [how]
+ * CANCELLED STAYS CANCELLED. A cancel answered "cancelled" and the next
+ * poll said working again, or completed once the job ended; the job's file
+ * now says so (`mcpCancelled`), on the session's volume with the rest, and
+ * nothing the job does after changes it (SEP-2663).
+ *
+ * PAST ITS TIME IT ENDS, SAYING SO. It was "no such task" three hours on,
+ * as if it had never been made, about a job whose file is right there. One
+ * that finished says how; one still running says this stopped following it.
+ *
+ * @param {string} id
  */
-function taskOf(id, { cancelled = false } = {}) {
+function taskOf(id) {
   const job = jobs().find((j) => j.id === id);
-  if (!job || Date.now() - Date.parse(job.started) > TASK_TTL_MS) return null;
+  if (!job) return null;
   const events = eventsOf(job);
   const result = events.findLast((e) => e?.event === 'result');
   const running = isRunning(job, events);
   const said = status(job.id).content[0].text;
   const base = { taskId: job.id, createdAt: job.started, lastUpdatedAt: new Date().toISOString(), ttlMs: TASK_TTL_MS, pollIntervalMs: TASK_POLL_MS };
-  if (cancelled) return { ...base, status: 'cancelled', statusMessage: `Stopped following ${job.id}. The job is untouched: reverse_api_stop ends it.` };
+  if (job.mcpCancelled) return { ...base, status: 'cancelled', statusMessage: `Stopped following ${job.id}. The job is untouched: reverse_api_stop ends it.` };
+  if (running && Date.now() - Date.parse(job.started) > TASK_TTL_MS) {
+    return { ...base, status: 'completed', result: { content: [{ type: 'text', text: `This MCP task stopped following ${job.id} after three hours, while it was still running. reverse_api_status says how it is going; reverse_api_stop ends it.` }] } };
+  }
   if (running) return { ...base, status: 'working', statusMessage: said.split('\n').slice(1).join(' ').slice(0, 300) };
   return { ...base, status: 'completed', result: { content: [{ type: 'text', text: said }], ...(result?.status === 'ok' ? {} : { isError: true }) } };
+}
+
+/**
+ * Stop following a job, for good, unless it has already ended, which a
+ * cancel does not undo. The job is written back with the mark and nothing
+ * else changed. Null for a job this session does not have.
+ *
+ * @param {string} id
+ */
+function cancelTask(id) {
+  const task = taskOf(id);
+  if (!task) return null;
+  if (task.status === 'working') {
+    const job = /** @type {Job} */ (jobs().find((j) => j.id === id));
+    save({ ...job, mcpCancelled: true });
+  }
+  return task;
 }
 
 const TOOL_HINTS = /** @type {Record<string, { readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean }>} */ ({
@@ -433,11 +483,12 @@ const wire = serveMcp({
         'do not also poll reverse_api_status. The skill in this image says how to use what it writes.',
   tools: (era) => (era === 'legacy' ? TOOLS : TOOLS.map((t) => ({ ...t, annotations: TOOL_HINTS[t.name] }))),
   call: async (params, ctx) => {
-    const result = await call(params?.name, params?.arguments ?? {}, ctx.signal);
-    if (!result) throw new McpError(CODES.invalidParams, `no tool called ${params?.name}`);
-    // A JOB THAT STARTED, to a client that takes MCP tasks: its handle.
-    const job = /** @type {Job|null} */ (started);
-    if (ctx.tasks && job && !result.isError && (params?.name === 'reverse_api_capture' || params?.name === 'reverse_api_engineer')) {
+    const answered = await call(params?.name, params?.arguments ?? {}, ctx.signal);
+    if (!answered) throw new McpError(CODES.invalidParams, `no tool called ${params?.name}`);
+    // A JOB THAT STARTED, to a client that takes MCP tasks: its handle, for
+    // the job this call's own start began (start, "the job is returned").
+    const { result, job } = 'result' in answered ? answered : { result: answered, job: null };
+    if (ctx.tasks && job && !result.isError) {
       const task = taskOf(job.id);
       if (task) return { resultType: 'task', ...task };
     }
@@ -447,7 +498,7 @@ const wire = serveMcp({
     get: async (taskId) => taskOf(taskId),
     // THE JOB GOES ON: the MCP task is the session's wait, and ending a job
     // and the browser and model it started is reverse_api_stop's.
-    cancel: async (taskId) => (taskOf(taskId) ? taskOf(taskId, { cancelled: true }) : null),
+    cancel: async (taskId) => cancelTask(taskId),
   },
   unknownMethod: (method) => `no method ${method}`,
 });
