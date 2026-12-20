@@ -92,6 +92,12 @@ function originAllowed(origin, allowed) {
   return allowed.some((a) => a && origin.replace(/\/+$/, '').toLowerCase() === a.replace(/\/+$/, '').toLowerCase());
 }
 
+/** Which field of the body `Mcp-Name` repeats, by method. */
+const NAMED_BY = new Map([
+  ['tools/call', 'name'], ['prompts/get', 'name'], ['resources/read', 'uri'],
+  ['tasks/get', 'taskId'], ['tasks/update', 'taskId'], ['tasks/cancel', 'taskId'],
+]);
+
 /**
  * The headers a modern Streamable HTTP request must carry, held to its body
  * (SEP-2243): `MCP-Protocol-Version` the version its `_meta` names,
@@ -131,7 +137,9 @@ function headerRefusal(body, header) {
   if (said !== version) return mismatch(`Header mismatch: MCP-Protocol-Version is ${said.slice(0, 40)}, and the body names ${String(version).slice(0, 40)}`);
   const method = header('mcp-method');
   if (method !== body.method) return mismatch(`Header mismatch: Mcp-Method is ${method === null ? 'missing' : String(method).slice(0, 60)}, and the body's method is ${String(body.method).slice(0, 60)}`);
-  const field = { 'tools/call': 'name', 'prompts/get': 'name', 'resources/read': 'uri', 'tasks/get': 'taskId', 'tasks/update': 'taskId', 'tasks/cancel': 'taskId' }[String(body.method)];
+  // A Map, because the key is the client's method: on an object literal,
+  // `constructor` would find Object and read the body's params by it.
+  const field = NAMED_BY.get(String(body.method));
   if (field && typeof body.params?.[field] === 'string' && header('mcp-name') !== body.params[field]) {
     return mismatch(`Header mismatch: Mcp-Name does not match the body's ${field}`);
   }
