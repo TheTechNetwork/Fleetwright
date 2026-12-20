@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -147,6 +150,14 @@ fun SessionSheet(
     var busy by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf("") }
     var confirmingForget by remember { mutableStateOf(false) }
+    // What is being written to the session (SendWords, the dock's field).
+    // Kept on the page and nowhere else: not in a draft file, not in the
+    // Outbox. It goes when the fleet takes it, or with the page.
+    var message by remember { mutableStateOf("") }
+    // Whether to stop the session before the message goes in. Off each time.
+    var interruptFirst by remember { mutableStateOf(false) }
+    // A send is on its way, so its button says so.
+    var sending by remember { mutableStateOf(false) }
 
     suspend fun peek() {
         try {
@@ -230,9 +241,54 @@ fun SessionSheet(
     // cannot smart-cast its members and a null check would not carry into a
     // click.
     val rcUrl = session.rcUrl?.takeIf { it.isNotBlank() }
+    // WHETHER A MESSAGE CAN BE SENT FROM HERE, which is whether the field is
+    // drawn at all (C-2). The fleet's word and nothing this phone works out:
+    // `maySend` is true only when the session's machine speaks 34 and the
+    // session is this person's. And never while it asks something: a
+    // question is answered, not typed past, and the machine would only put
+    // the message in line behind it.
+    val canSend = session.isRunning && prompt == null && session.maySend == true
+    // Whether it is mid-turn, as far as this phone was told. Not known is
+    // not working, and then nothing here says it is (C-5).
+    val isWorking = session.midTurn == true && !session.isWaitingOnYou
+    // Whether Send will interrupt: the switch is on, and still applies.
+    val willInterrupt = interruptFirst && isWorking && session.interruptible == true
+    // What is worth saying under the field, each only when it is known.
+    val sendLines = buildList {
+        if (taskBytes(message) > SendWords.MAX_BYTES) add(SendWords.TOO_LONG)
+        if (isWorking) add(if (willInterrupt) SendWords.INTERRUPTING else SendWords.WORKING)
+        SendWords.waiting(session.queuedMessages)?.let { add(it) }
+    }
+
+    /**
+     * Send what is in the field. Cleared only when the fleet took it: a
+     * refusal, or a send that never reached the fleet, leaves the words
+     * where they are to be sent again or changed.
+     */
+    fun send() {
+        val text = message
+        val interrupt = willInterrupt
+        scope.launch {
+            busy = true
+            sending = true
+            val reply = fleet.sendMessage(session.name, text, interrupt, session.hostId)
+            // NO CODE AND NOT OK IS NO ANSWER FROM THE FLEET: it was not
+            // reached, and a message is never held to be sent later.
+            result = if (reply.ok || reply.code != null) reply.text.said() else "${reply.text.said()} ${SendWords.KEPT}".trim()
+            if (reply.ok) {
+                message = ""
+                interruptFirst = false
+            }
+            sending = false
+            busy = false
+            reload()
+            onChanged()
+        }
+    }
+
     // Whether there is anything to reply with: the same cases as the dock
     // below, so the dock is drawn exactly when it has something in it.
-    val hasDock = prompt != null || (session.isRunning && rcUrl != null) || (!session.isRunning && session.resumable)
+    val hasDock = prompt != null || canSend || (session.isRunning && rcUrl != null) || (!session.isRunning && session.resumable)
 
     FullScreen(
         title = session.label,
@@ -509,9 +565,60 @@ fun SessionSheet(
                                     ) { Text("Continue in Remote Control") }
                                 }
                             }
+                        } else if (canSend) {
+                            // A MESSAGE FOR THE SESSION: a labelled field that
+                            // grows to five lines, what Send will do while it
+                            // works, and Send as the dock's one filled button.
+                            // What became of the words is its machine's own
+                            // sentence, shown where every reply on this page is.
+                            OutlinedTextField(
+                                value = message,
+                                onValueChange = { message = it },
+                                label = { Text(SendWords.FIELD) },
+                                placeholder = { Text(SendWords.PLACEHOLDER) },
+                                enabled = !busy,
+                                minLines = 1,
+                                maxLines = 5,
+                                colors = fleetFieldColors(),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            )
+                            // OFFERED ONLY WHERE PRESSING IT DOES SOMETHING
+                            // (C-2): while it works, and only when its machine
+                            // says an interrupt would stop it. The row is the
+                            // control: one target, read with its words.
+                            if (isWorking && session.interruptible == true) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .toggleable(value = interruptFirst, enabled = !busy, role = Role.Switch, onValueChange = { interruptFirst = it }),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(SendWords.INTERRUPT, style = Design.Style.bodySmall, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
+                                    Switch(checked = interruptFirst, enabled = !busy, onCheckedChange = null)
+                                }
+                            }
+                            sendLines.forEach { line ->
+                                Text(line, style = Design.Style.label, color = Design.Palette.inkDim.now)
+                            }
+                            PrimaryButton(
+                                if (sending) SendWords.SENDING else SendWords.SEND,
+                                onClick = { send() },
+                                enabled = !busy && SendWords.sendable(message),
+                            )
+                            // Remote Control stays, quieter: it is still where
+                            // a person reads the whole conversation and answers
+                            // what this app cannot show.
+                            if (rcUrl != null) {
+                                TextButton(
+                                    onClick = { uriHandler.openUri(rcUrl) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) { Text("Continue in Remote Control") }
+                            }
                         } else if (session.isRunning && rcUrl != null) {
                             // THE ONLY WAY TO SAY ANYTHING to a session that is
-                            // not asking a question the option list can carry.
+                            // not asking a question the option list can carry,
+                            // where this person may not send it a message.
                             PrimaryButton("Continue in Remote Control", onClick = { uriHandler.openUri(rcUrl) })
                             Text(
                                 "Opens this session in Claude, where you can type to it.",

@@ -129,6 +129,22 @@ struct Fleet {
         /// unknown" and never what its machine says now (EgressWords). A
         /// `var` with a default, for the reason `tree` is one.
         var egress: String? = nil
+        /// WHETHER YOU MAY SEND THIS SESSION A MESSAGE (`send`, protocol 34),
+        /// as the fleet says it: true when its machine speaks 34 and the
+        /// session is yours, or runs as a member you may start as. The
+        /// fleet's own word, never the machine's. Nil from a fleet older
+        /// than 34 and false for an admin looking at somebody else's: either
+        /// way no message field is drawn (C-2).
+        var maySend: Bool? = nil
+        /// How many messages wait to be typed into it, as its machine counts
+        /// them. Nil is CANNOT TELL (an older machine, or one that did not
+        /// say) and is never drawn as zero.
+        var queuedMessages: Int? = nil
+        /// Whether a message sent with an interrupt would stop what it is
+        /// doing, as its machine says: always for Claude Code, and for
+        /// another engine only in a session image that listens for it. Nil
+        /// is cannot tell, and then no interrupt is offered.
+        var interruptible: Bool? = nil
 
         /// Every field optional, though a machine always sends the engine:
         /// a field the decoder insisted on would fail the whole list over
@@ -1719,6 +1735,24 @@ struct Fleet {
         var params = ["name": name, "option": String(option)]
         if let promptId, !promptId.isEmpty { params["promptId"] = promptId }
         return try await intent("answer", params: params, host: host, numeric: ["option"])
+    }
+
+    /// Type a message into a running session's prompt, as its next
+    /// instructions (`send`, protocol 34).
+    ///
+    /// THE WORDS GO AS THEY WERE WRITTEN, line breaks and all, signed by this
+    /// phone for the session's machine like any request that names one. With
+    /// `interrupt` the session is stopped first, which only its machine can
+    /// say whether it did (the reply's `interrupted`).
+    ///
+    /// NEVER HELD FOR LATER: `send` is not in `Outbox.holdable`, so a send
+    /// that cannot reach the fleet throws, and the caller keeps the words in
+    /// its field. Sent an hour late, a message would be typed into whatever
+    /// the session was doing by then.
+    func sendMessage(_ name: String, text: String, interrupt: Bool = false, host: String? = nil) async throws -> Reply {
+        var params = ["name": name, "text": text]
+        if interrupt { params["interrupt"] = "yes" }
+        return try await intent("send", params: params, host: host)
     }
 
     /// What a box kept of the Proxmox VE machines it made, as they booted.
@@ -3899,19 +3933,41 @@ struct Fleet {
     /// Let an MCP client act as you, on any box, for `days`. `members` are
     /// the members it may start sessions as, by id: none unless the person
     /// chose them, and then they are in what this phone signs.
-    func allowMCP(days: Int, members: [String] = []) async throws -> Reply {
-        let made = await signingFleets(for: ["*"]).compactMap {
+    ///
+    /// `send` IS ITS OWN GRANT, AND ONLY WHEN ASKED FOR. Typing words into a
+    /// running session is not among `mcpVerbs`, so the grant above never
+    /// covers it; with `send` true a second grant is signed that names that
+    /// one verb and nothing else, for the same time and the same members.
+    /// It is kept after the first, and a refusal of it is what is answered.
+    func allowMCP(days: Int, members: [String] = [], send: Bool = false) async throws -> Reply {
+        let fleets = await signingFleets(for: ["*"])
+        let lifetime = TimeInterval(days) * 24 * 3600
+        let made = fleets.compactMap {
             DeviceSigning(settings: settings, fleet: $0).delegation(
-                verbs: Self.mcpVerbs, hosts: ["*"], match: [:], lifetime: TimeInterval(days) * 24 * 3600, members: members,
+                verbs: Self.mcpVerbs, hosts: ["*"], match: [:], lifetime: lifetime, members: members,
             )
         }
         guard let d = made.first else {
             return Reply(ok: false, text: SessionTrees.notListed, sessions: nil)
         }
         // The one asked for first, and the other way beside it after.
-        return try await Self.keepAskedFirst([d], beside: Array(made.dropFirst()), keep: keepGrant)
+        let allowed = try await Self.keepAskedFirst([d], beside: Array(made.dropFirst()), keep: keepGrant)
             ?? Reply(ok: false, text: nil, sessions: nil)
+        guard send, allowed.ok == true else { return allowed }
+        let sending = fleets.compactMap {
+            DeviceSigning(settings: settings, fleet: $0).delegation(
+                verbs: Self.mcpSendVerbs, hosts: ["*"], match: [:], lifetime: lifetime, members: members,
+            )
+        }
+        guard let s = sending.first else { return allowed }
+        let kept = try await Self.keepAskedFirst([s], beside: Array(sending.dropFirst()), keep: keepGrant)
+        return kept?.ok == true ? allowed : (kept ?? allowed)
     }
+
+    /// The one verb the grant behind "Send messages to my sessions" names
+    /// (src/fleet/protocol/intent-signature.js, MCP_OWN_GRANT_VERBS). Kept
+    /// apart from `mcpVerbs` so that no grant covers it by accident.
+    static let mcpSendVerbs = ["send"]
 
     /// What sessions started by sessions run on, as the fleet's admins set
     /// it (protocol 26, `GET /api/spawning`): an engines line, or nil for
@@ -5237,6 +5293,7 @@ struct Fleet {
         case "restore": return "Restoring \(name)"
         case "purge": return "Purging \(name)"
         case "answer": return "Answering \(name)"
+        case "send": return "Sending \(name) a message"
         case "provision":
             if params["platform"] == "lab" { return "Asking your hypervisor for a machine in a lab" }
             return params["platform"] == "vm" ? "Asking your hypervisor for a machine" : "Asking for a \(params["platform"] ?? "temporary") machine"

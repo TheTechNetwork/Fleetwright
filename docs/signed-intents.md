@@ -1047,6 +1047,24 @@ yet:
 - a removal's hand-back to a box leaving the fleet (`stop`, `unlink`), which
   that box's owner could ignore anyway.
 
+### The grant for sending a message
+
+`send` (protocol 34) is a session verb and is signed as one: carried under a
+plain start's rule, so a box that takes only signed work takes a send only
+signed or delegated, and one that takes unsigned work takes it from the
+session's own person.
+
+It is in no standing grant. The grant a phone keeps for an MCP client names
+the verbs an MCP client offers and not this one (`MCP_OWN_GRANT_VERBS`). A
+grant for sending names `send` and nothing else, with `hosts: ["*"]` and the
+members whose sessions it reaches, and is signed only with its switch on,
+beside the usual one. The coordinator keeps it as a grant of its own, so the
+two do not replace each other, and carries it with a send and with no other
+verb. A box checks the cover itself, as for any delegation.
+
+A signature says who sent a message. It does not say whose session it is:
+that is the box's own record, checked after the signature holds.
+
 ## The browser
 
 `/me` (`member-page.js`) is served by the coordinator, so it cannot keep a key

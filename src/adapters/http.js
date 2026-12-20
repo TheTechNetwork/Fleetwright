@@ -21,7 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { timingSafeEqual } from 'node:crypto';
 
-import { cleanText, TITLE_MAX, BRIEF_MAX, TASK_MAX } from '../core/text.js';
+import { cleanText, messageProblem, TITLE_MAX, BRIEF_MAX, TASK_MAX, MESSAGE_MAX } from '../core/text.js';
 import { engineReport, spawnEnginesSetting } from '../core/engine-box.js';
 import { TREE_ID_RE, TREE_PARENT_RE, SPAWN_MAX_DEPTH } from '../fleet/protocol/spawn.js';
 import { ENGINES_PARAM_RE } from '../fleet/protocol/engines.js';
@@ -404,6 +404,12 @@ export class HttpAdapter {
         // one notice each an hour at most, for the watcher to say to the
         // session's own person. Never in health (sidecar.js factsFrom).
         egressBlocked: this.egressSeen.blocked(),
+        // WHAT BECAME OF EACH MESSAGE SENT TO A SESSION HERE (`send`,
+        // protocol 34): queued, typed or dropped, with who sent it and how
+        // many bytes, and never a word of it (core/messages.js). The watcher
+        // reads this list and tells the fleet what is new, which is how a
+        // send is in the session's events with its sender.
+        messageEvents: this.sessions.messages?.events() ?? [],
         maxSessions: room.limit,
         free: room.free,
         capacity: { ceiling: room.ceiling, bound: room.bound, why: room.why },
@@ -729,6 +735,24 @@ export class HttpAdapter {
         if (body.task.trim()) meta.task = body.task;
       }
 
+      // A MESSAGE FOR A RUNNING SESSION (`send`, protocol 34): the words that
+      // will be TYPED INTO ITS PROMPT, beside the line for the reason a task
+      // is and one more. Anything in `line` is split on spaces, so words there
+      // could become a second flag; and the line is what every surface logs,
+      // where a message has no business being. Held here to the same one
+      // check the protocol ran (core/text.js messageProblem): this door is
+      // reachable by anything holding the hub's token, and a message that
+      // only its usual caller validated is validated only until there are
+      // two. Bounded in bytes, as the terminal will receive it.
+      if (body.message !== undefined && body.message !== null) {
+        if (typeof body.message !== 'string') return json(res, 400, { ok: false, text: 'message must be text' });
+        if (Buffer.byteLength(body.message) > MESSAGE_MAX) return json(res, 400, { ok: false, text: `message is longer than ${MESSAGE_MAX} bytes` });
+        if (body.message.includes('\0')) return json(res, 400, { ok: false, text: 'message contains a null byte' });
+        const problem = messageProblem(body.message);
+        if (problem) return json(res, 400, { ok: false, text: problem });
+        meta.message = body.message;
+      }
+
       // WHICH TASK PROFILE, which is a NAME rather than prose and so does not
       // go through cleanText — that collapses whitespace and strips control
       // characters, which would silently turn a wrong name into a different
@@ -827,6 +851,11 @@ export class HttpAdapter {
         // fleet is judged by them.
         ['tree', TREE_ID_RE],
         ['treeParent', TREE_PARENT_RE],
+        // WHICH SEND A MESSAGE IS (`send`, protocol 34): the intent's own id,
+        // as the protocol shapes one. It is what a retried send is recognised
+        // by, so the same message is answered and never typed twice, and what
+        // its events are numbered by.
+        ['messageId', /^[A-Za-z0-9._:-]{8,128}$/],
       ])) {
         if (body[field] === undefined || body[field] === null) continue;
         if (typeof body[field] !== 'string' || !re.test(body[field])) {
