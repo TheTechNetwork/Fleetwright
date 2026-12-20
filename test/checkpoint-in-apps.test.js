@@ -268,7 +268,8 @@ test('every sender of New session’s start forwards the checkpoint, to a machin
   assert.match(ios('StartSheet.swift'), /guard checkpointOffer == \.drawn, checkpointEvery > 0, Checkpoints\.branchProblem\(checkpointBranch\) == nil else \{ return nil \}/);
   assert.match(ios('StartSheet.swift'), /\.buttonStyle\(\.fleetPrimary\)[\s\S]{0,400}?\.disabled\(!checkpointStartable\)/);
   assert.match(android('StartSheet.kt'), /val checkpointOn = checkpointOffer == Checkpoints\.Offer\.Drawn && checkpointEvery > 0/);
-  assert.match(android('StartSheet.kt'), /enabled = settings\.configured && engineProblem == null && checkpointProblem == null,/);
+  assert.match(android('StartSheet.kt'), /val startHeldBy = engineProblem \?: checkpointProblem\n/);
+  assert.match(android('StartSheet.kt'), /enabled = settings\.configured && startHeldBy == null,/);
 });
 
 test('both phones put each part in the same place, and never read a missing answer as a failed push', () => {

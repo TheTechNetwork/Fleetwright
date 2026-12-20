@@ -466,6 +466,10 @@ fun StartSheet(
     } else {
         null
     }
+    // WHAT HOLDS START: an engine that cannot be sent as it stands, or
+    // checkpoints on with no branch to go to. Each says so in its own
+    // section; either one holds the button.
+    val startHeldBy = engineProblem ?: checkpointProblem
     // The mode the start is sent with, which its sessions take: bypassed only when picked and allowed.
     val modeSent = permission.takeIf { it == "safe" || (it == "dangerous" && bypassAllowed) }
 
@@ -1024,7 +1028,7 @@ fun StartSheet(
         // OpenCode has no model.
         if (engineNotRun == null) PrimaryButton(
             text = "Start",
-            enabled = settings.configured && engineProblem == null && checkpointProblem == null,
+            enabled = settings.configured && startHeldBy == null,
             onClick = {
                 var finalTitle = title.trim()
                 val prefix = kind?.titlePrefix.orEmpty()
