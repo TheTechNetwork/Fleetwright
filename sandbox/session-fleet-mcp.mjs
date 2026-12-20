@@ -249,7 +249,9 @@ async function lookUp(taskId) {
  */
 function invalid(tool, args) {
   const props = /** @type {Record<string, any>} */ (tool.inputSchema.properties);
-  for (const key of Object.keys(args)) if (!(key in props)) return `${tool.name} takes no parameter \`${key}\`. It takes: ${Object.keys(props).join(', ')}.`;
+  // OWN PROPERTIES ONLY: `in` also finds what every object inherits, so an
+  // argument named `constructor` passed as declared and went on to the hub.
+  for (const key of Object.keys(args)) if (!Object.hasOwn(props, key)) return `${tool.name} takes no parameter \`${key}\`. It takes: ${Object.keys(props).join(', ')}.`;
   for (const need of /** @type {string[]} */ (/** @type {any} */ (tool.inputSchema).required ?? [])) {
     if (args[need] === undefined || args[need] === '') return `${tool.name} needs \`${need}\`, and none was given.`;
   }

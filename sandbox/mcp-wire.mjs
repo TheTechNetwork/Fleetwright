@@ -63,6 +63,21 @@
 // caught it). A stream is split into lines here instead, which is all
 // readline was doing.
 
+/**
+ * A function a table holds under that name itself, or null: never one it
+ * inherits from Object.prototype. For every lookup keyed by a name off the
+ * wire, which a client chooses and may choose to be `constructor`.
+ *
+ * @template {Function} F
+ * @param {Record<string, F>|null|undefined} table @param {string} name
+ * @returns {F|null}
+ */
+export function ownFunction(table, name) {
+  if (!table || !Object.hasOwn(table, name)) return null;
+  const it = table[name];
+  return typeof it === 'function' ? it : null;
+}
+
 /** The revision of the protocol this file speaks beside the legacy ones. */
 export const MODERN = '2026-07-28';
 
@@ -313,7 +328,12 @@ export function serveMcp(spec) {
         return result;
       }
       default: {
-        const extra = spec.legacyMethods?.[String(message.method)];
+        // ITS OWN METHODS, NEVER WHAT A TABLE INHERITS. Read as
+        // `legacyMethods[method]`, a client's `constructor` reached Object
+        // and was called with its params, which came back as a result, and
+        // `hasOwnProperty` or `__proto__` was a -32603. A method is one this
+        // server named, as a function, or it is unknown.
+        const extra = ownFunction(spec.legacyMethods, String(message.method));
         if (extra) return extra(params, ctx);
         throw new McpError(CODES.methodNotFound, unknownMethod(String(message.method)));
       }

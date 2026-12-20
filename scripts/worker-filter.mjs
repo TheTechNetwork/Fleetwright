@@ -93,3 +93,78 @@ export function prefixes(patterns) {
   // matchesPattern wants and what a message reading `'src/mcp//**'` does not.
   return patterns.filter((p) => !p.startsWith('!') && p.endsWith('/**')).map((p) => p.slice(0, -3));
 }
+
+/** `./worker/` and `worker` are one place. @param {string} p */
+const tidy = (p) => p.replace(/^(\.\/)+/, '').replace(/\/+$/, '') || '.';
+
+/**
+ * WHAT THE CONTAINER'S BUILD STAGE COPIES, as repository paths.
+ *
+ * worker/Containerfile bundles the same graph in a tree of its own, and that
+ * tree holds only what its COPY lines put there. So it is a third list kept in
+ * step with the import graph by hand, and it fell out of step the way the
+ * filter did: src/mcp began importing sandbox/mcp-wire.mjs, the deploy filter
+ * was told, the Containerfile was not, and the image stopped building with
+ * `Could not resolve "../../sandbox/mcp-wire.mjs"`. Nothing local caught it,
+ * because nothing local builds the image.
+ *
+ * ONLY THE SHAPES THAT FILE USES: in the first stage, `WORKDIR /src`, and
+ * `COPY <sources…> <dest>` from the build context where each source lands at
+ * its own repository path (`COPY src ./src`, `COPY a b ./worker/`). A source
+ * with no extension is a directory and covers what is beneath it. A
+ * `--from=` copy is another stage's, not the context's. Anything else throws,
+ * for the reason matchesPattern gives.
+ *
+ * @param {string} containerfile the text of worker/Containerfile
+ * @returns {Array<{ source: string, dir: boolean }>}
+ */
+export function buildStageCopies(containerfile) {
+  /** @type {string[]} */
+  const lines = [];
+  let pending = '';
+  for (const raw of containerfile.split('\n')) {
+    const line = raw.trim();
+    // A comment never continues, and never interrupts a continuation either.
+    if (line.startsWith('#') || (!line && !pending)) continue;
+    if (line.endsWith('\\')) { pending += `${line.slice(0, -1)} `; continue; }
+    lines.push(pending + line);
+    pending = '';
+  }
+  /** @type {Array<{ source: string, dir: boolean }>} */
+  const copies = [];
+  let stage = 0;
+  for (const line of lines) {
+    const [verb, ...args] = line.split(/\s+/);
+    if (/^FROM$/i.test(verb)) { stage++; continue; }
+    if (stage !== 1) continue;
+    if (/^WORKDIR$/i.test(verb) && args[0] !== '/src') {
+      throw new Error(`worker/Containerfile's build stage works in ${args[0]}, and this check assumes /src`);
+    }
+    if (!/^COPY$/i.test(verb) || args.some((a) => a.startsWith('--from='))) continue;
+    const plain = args.filter((a) => !a.startsWith('--'));
+    const dest = plain.pop();
+    if (!dest || !plain.length || dest.startsWith('/') || plain.some((s) => /[*?[]/.test(s))) {
+      throw new Error(`a COPY this check cannot reason about: ${line}\nTeach scripts/worker-filter.mjs the shape.`);
+    }
+    for (const s of plain) {
+      const source = tidy(s);
+      const into = dest.endsWith('/') || plain.length > 1 ? tidy(`${tidy(dest)}/${source.split('/').pop()}`) : tidy(dest);
+      if (into.replace(/^\.\//, '') !== source) {
+        throw new Error(`a COPY that puts ${source} at ${into}, where the bundle's relative imports will not find it:\n  ${line}`);
+      }
+      copies.push({ source, dir: !/\.[A-Za-z0-9]+$/.test(source) });
+    }
+  }
+  if (!copies.length) throw new Error('no COPY from the build context in the first stage of worker/Containerfile');
+  return copies;
+}
+
+/**
+ * The bundled files the build stage does not copy: the image cannot build.
+ *
+ * @param {Array<{ source: string, dir: boolean }>} copies from buildStageCopies
+ * @param {string[]} files repository-relative paths in the bundle
+ */
+export function notCopied(copies, files) {
+  return files.filter((f) => !copies.some((c) => (c.dir ? f.startsWith(`${c.source}/`) : f === c.source)));
+}
