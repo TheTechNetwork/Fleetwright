@@ -403,6 +403,11 @@ test('an engine runner that collects takes a whole message over its socket: hand
   // Nothing was ever typed into the runner's pane, and no key pressed.
   assert.deepEqual(s.typed, []);
   assert.deepEqual(s.keys, []);
+  // An interrupt can stop Claude Code always, and another engine only once
+  // its runner has said it listens: before that it is a line reader.
+  assert.equal(queue.canInterrupt('x', 'codex'), true);
+  assert.equal(queue.canInterrupt('older-image', 'codex'), false);
+  assert.equal(queue.canInterrupt('older-image', 'claude-code'), true);
   // A collector with nothing to collect is answered null, not left hanging.
   assert.equal(await queue.collect('x', 0), null);
 });

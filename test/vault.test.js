@@ -1752,7 +1752,7 @@ test('a box types a message only into a session its own record says is the sende
 test('what a box says became of a message is the hub’s answer, each field in its own shape and nothing else of it', async (t) => {
   /** @type {any} */
   let answer = null;
-  const { toBox, core } = await sendingFleet(t, { answers: () => answer });
+  const { toBox, core, hub, box } = await sendingFleet(t, { answers: () => answer });
   answer = { ok: true, text: '"elis" is asking a question, so nothing was typed.', sent: 'queued', position: 2, queuedMessages: 2, why: 'asking', interrupted: false, words: 'never carried', message: 'never carried' };
   const queued = (await toBox('elis')).reply;
   assert.deepEqual(
@@ -1769,6 +1769,14 @@ test('what a box says became of a message is the hub’s answer, each field in i
   assert.equal(full.ok, false);
   assert.equal(full.error?.code, 'queue_full');
   assert.match(full.text, /already has 8 messages waiting/);
+  // WHAT THE FLEET IS TOLD OF EACH SESSION: how many wait, and whether an
+  // interrupt would stop it, each only in its own shape. A hub that did not
+  // say is not turned into a no.
+  hub.sessions[0].interruptible = true;
+  hub.sessions[1].interruptible = 'yes';
+  const told = /** @type {any} */ (await box.sidecar.health()).sessions;
+  assert.deepEqual(told.filter((/** @type {any} */ r) => ['elis', 'danas', 'local'].includes(r.name)).map((/** @type {any} */ r) => [r.name, r.queuedMessages, r.interruptible]), [['elis', 2, true], ['danas', null, undefined], ['local', null, undefined]]);
+
   // And all of it is a reply the coordinator takes as it stands.
   answer = { ok: true, text: 'Typed.', sent: 'typed', position: 0, queuedMessages: 1, interrupted: true };
   const through = await core.dispatch({ verb: 'send', params: { name: 'elis', text: 'hello' }, id: 'send-through-0001', actor: ELI, requester: { email: ELI, admin: true }, preferHost: 'ops-box' });

@@ -235,6 +235,19 @@ export class Messages {
     return this.queues.get(name)?.length ?? 0;
   }
 
+  /**
+   * Whether an interrupt sent with a message can stop what this session is
+   * doing: always for Claude Code, whose own Esc does it, and for another
+   * engine only once its runner has said it takes its messages over its
+   * socket (`hello`), because that is also where it is told to stop. One
+   * from an older image is a line reader that Esc means nothing to.
+   *
+   * @param {string} name @param {string} engine  the engine its pane is on now
+   */
+  canInterrupt(name, engine) {
+    return engine === DEFAULT_ENGINE || this.collects.has(name);
+  }
+
   /** Every event still kept, oldest first: what the watcher reads off /api/state. */
   events() {
     return this.log_.map((e) => ({ ...e }));

@@ -408,6 +408,7 @@ test('a send crosses the box as a line that names the session and a field that i
   // session's row counts what waits. Not a word of the message anywhere.
   const state = /** @type {any} */ (await (await fetch(`http://127.0.0.1:${port}/api/state`, { headers: { authorization: `Bearer ${token}` } })).json());
   assert.deepEqual(state.messageEvents.map((/** @type {any} */ e) => [e.key, e.kind, e.name, e.by, e.bytes, e.confirmed]), [['send-door-0001:delivered', 'delivered', 'door', SENDER, Buffer.byteLength(WORDS), 'screen']]);
-  assert.equal(state.sessions.find((/** @type {any} */ r) => r.name === 'door').queuedMessages, 0);
+  const row = state.sessions.find((/** @type {any} */ r) => r.name === 'door');
+  assert.deepEqual([row.queuedMessages, row.interruptible], [0, true]);
   assert.ok(!JSON.stringify(state).includes('xyzzy'), 'the words of a message are in what the hub publishes');
 });
