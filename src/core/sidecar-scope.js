@@ -32,6 +32,9 @@ export const SIDECAR_COMMANDS = Object.freeze([
   'renew', 'provision', 'runnerrepo', 'githubaccess', 'setuptoken',
   'linkrepo', 'endrunner',
   'egressallow', 'egresslan',
+  // A message typed into a running session (protocol 34). The words are a
+  // field beside the line, never on it (sidecar.js toCommandLine).
+  'send',
 ]);
 
 /**

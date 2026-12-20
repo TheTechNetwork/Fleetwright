@@ -15,6 +15,7 @@ import { request as httpRequest } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
+import { Messages } from '../src/core/messages.js';
 import {
   HookSocketServer,
   postSessionStart,
@@ -24,6 +25,7 @@ import {
   CONTAINER_SOCKET_PATH,
   SESSION_EVENT_PATH,
   FLEET_PATH,
+  MESSAGE_PATH,
   FleetAsks,
   probeSaysStale,
 } from '../src/core/hook-socket.js';
@@ -587,4 +589,81 @@ test('an ask still held when its session’s socket closes is answered as not kn
   assert.ok(Date.now() - started < 5_000, 'the close waited on the fleet');
   const r = /** @type {any} */ (await held);
   assert.deepEqual(JSON.parse(r.text), { ok: false, error: { code: 'no_answer' }, text: 'The fleet did not answer in time, so it is not known whether that was done. fleet_session_list shows what this session has started.' });
+});
+
+// AN ENGINE RUNNER COLLECTING ITS MESSAGES (`send`, protocol 34; sandbox/
+// engine.mjs). The socket is the session's identity here as everywhere on it:
+// a runner is answered from its OWN session's line, and a name in the request
+// is not read at all.
+test('a runner collects its own session’s messages over its socket, is told to stop only for its own, and never sees a neighbour’s', async (t) => {
+  const { server } = harness(t);
+  const queue = new Messages({
+    pane: { screen: () => '', styled: () => '', type: async () => true, key: () => {} },
+    look: () => ({ running: true, engine: 'codex', phase: 'working', submitAt: null, starting: false, choosing: false }),
+    timers: false,
+  });
+  server.messages = queue;
+  const mine = await server.open('mine');
+  const theirs = await server.open('neighbour');
+  /** @param {string} sock @param {string} query */
+  const get = async (sock, query) => {
+    const r = /** @type {any} */ (await rawPost(sock, '', { method: 'GET', path: `${MESSAGE_PATH}?${query}` }));
+    return { status: r.status, body: JSON.parse(r.text) };
+  };
+
+  // Hello: from here it takes whole messages, lines and all.
+  assert.deepEqual(await get(mine, 'hello=1'), { status: 200, body: { ok: true } });
+  const words = 'first line\nsecond line; --not-a-flag';
+  assert.equal((await queue.send({ name: 'mine', text: words, by: 'fleet:e@example.com', id: 'sock-0001' })).sent, 'queued');
+
+  // The neighbour asks, naming the other session every way a request can:
+  // answered from its own line, which is empty.
+  assert.deepEqual((await get(theirs, 'wait=0&name=mine&session=mine')).body, { ok: true, message: null });
+  assert.equal(queue.waiting('mine'), 1, 'a neighbour collected somebody else’s message');
+  // Its own runner gets it, whole.
+  assert.deepEqual((await get(mine, 'wait=0')).body, { ok: true, message: { id: 'sock-0001', text: words } });
+
+  // Mid-turn it holds a question open; an interrupt for the NEIGHBOUR does
+  // not answer it, and one for itself does.
+  const stop = get(mine, 'interrupt=3000');
+  await new Promise((r) => setTimeout(r, 50));
+  await queue.send({ name: 'neighbour', text: 'for the other one', by: 'fleet:e@example.com', interrupt: true });
+  queue.interruptMs = 300;
+  const sending = queue.send({ name: 'mine', text: 'stop and do this', by: 'fleet:e@example.com', interrupt: true, id: 'sock-0002' });
+  assert.deepEqual((await stop).body, { ok: true, interrupt: true });
+  assert.deepEqual((await get(mine, 'wait=0')).body.message, { id: 'sock-0002', text: 'stop and do this' });
+  assert.equal((await sending).interrupted, true);
+
+  // A RUNNER THAT STOPPED ASKING (its turn ended, it crashed): its place is
+  // given up as its request closes, so an interrupt sent afterwards is not
+  // answered to a turn that is over, and a message is not handed to nobody.
+  const abandoned = new Promise((resolve) => {
+    const req = httpRequest({ socketPath: mine, method: 'GET', path: `${MESSAGE_PATH}?interrupt=5000`, headers: { host: 'hub' } });
+    req.on('error', () => resolve(null));
+    req.end();
+    setTimeout(() => {
+      req.destroy();
+      resolve(null);
+    }, 80);
+  });
+  await abandoned;
+  const dying = new Promise((resolve) => {
+    const req = httpRequest({ socketPath: mine, method: 'GET', path: `${MESSAGE_PATH}?wait=5000`, headers: { host: 'hub' } });
+    req.on('error', () => resolve(null));
+    req.end();
+    setTimeout(() => {
+      req.destroy();
+      resolve(null);
+    }, 80);
+  });
+  await dying;
+  await new Promise((r) => setTimeout(r, 80));
+  const late = await queue.send({ name: 'mine', text: 'after it stopped asking', by: 'fleet:e@example.com', interrupt: true, id: 'sock-0003' });
+  assert.deepEqual([late.sent, late.interrupted], ['queued', false], late.message);
+  assert.deepEqual((await get(mine, 'wait=0')).body.message, { id: 'sock-0003', text: 'after it stopped asking' });
+
+  // Only GET, and a hub with no queue (one from before messages) has no route.
+  assert.equal((/** @type {any} */ (await rawPost(mine, '{}', { path: MESSAGE_PATH }))).status, 405);
+  server.messages = null;
+  assert.equal((await get(mine, 'wait=0')).status, 404);
 });

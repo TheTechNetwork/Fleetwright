@@ -187,13 +187,13 @@ const STILL_MS = 800;
 /** As many rows as the hub's peek returns to the watcher (src/adapters/http.js). */
 const PEEK_ROWS = 60;
 /** What the session's shell prints when Claude Code ends, so a wait stops there. */
-const EXITED = '[claude-dialog-check: Claude Code exited';
+export const EXITED = '[claude-dialog-check: Claude Code exited';
 
 /** @param {number} ms */
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** @param {string} s */
-const shq = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+export const shq = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** What the worktree session types: the model stub reads the path back out of it. */
 const WORKTREE_ASK = /Use the worktree at (\S+) for this\./;
@@ -271,7 +271,7 @@ async function startStub() {
  *
  * @returns {{ ok: true } | { ok: false, why: string }}
  */
-function canIsolate() {
+export function canIsolate() {
   const r = spawnSync('unshare', ['--user', '--map-root-user', '--net', '--', 'ip', 'link', 'set', 'lo', 'up'], { encoding: 'utf8' });
   if (r.status === 0) return { ok: true };
   const why = (r.error ? r.error.message : r.stderr || `exit ${r.status}`).trim().split('\n')[0];
@@ -283,8 +283,11 @@ function canIsolate() {
  *
  * @param {string} bin
  * @param {number} port
+ * @param {{ settings?: object|null, mode?: string }} [how]  `settings`, the run's
+ *   own settings.json (the send check's hooks); `mode`, the permission mode
+ *   every session of the run starts in
  */
-function makeWorld(bin, port) {
+export function makeWorld(bin, port, { settings = null, mode = 'default' } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'claude-dialogs-run-'));
   const dirs = {
     root,
@@ -346,7 +349,11 @@ function makeWorld(bin, port) {
   };
   const vars = Object.entries(env).map(([k, v]) => `${k}=${shq(v)}`).join(' ');
   // TERM is the one thing taken from the pane, as a session's is.
-  const command = (/** @type {string} */ more = '') => `env -i TERM="$TERM" ${vars} ${shq(bin)} --permission-mode default${more}; echo "${EXITED} with $?]"; sleep 3600`;
+  // SETTINGS OF THE RUN'S OWN, when asked for: the send check registers the
+  // lifecycle hooks a sandboxed session reports through (sandbox/entrypoint.sh)
+  // for one of its sessions, and none for the other, which is a runner's shape.
+  if (settings) writeFileSync(path.join(dirs.config, 'settings.json'), JSON.stringify(settings));
+  const command = (/** @type {string} */ more = '') => `env -i TERM="$TERM" ${vars} ${shq(bin)} --permission-mode ${mode}${more}; echo "${EXITED} with $?]"; sleep 3600`;
   return { dirs, nested, worktree, env, command };
 }
 
@@ -363,7 +370,7 @@ function makeWorld(bin, port) {
  * @param {(screen: string) => string|null} part  what must hold still, or null while it is not there
  * @param {number} ms
  */
-async function waitFor(capture, name, part, ms) {
+export async function waitFor(capture, name, part, ms) {
   let screen = '';
   /** @type {string|null} */
   let held = null;
@@ -404,7 +411,7 @@ const ENDING_MS = 5_000;
  * @param {string} root  the run's directory
  * @returns {number[]}
  */
-function runProcesses(server, root) {
+export function runProcesses(server, root) {
   /** @type {Map<number, number[]>} */
   const children = new Map();
   /** @type {number[]} */
@@ -451,7 +458,7 @@ function runProcesses(server, root) {
  * @param {{ root: string }} dirs
  * @returns {Promise<string|null>}
  */
-async function endRun(dirs) {
+export async function endRun(dirs) {
   const server = Number(tmux(['list-sessions', '-F', '#{pid}']).stdout.split('\n')[0]) || 0;
   tmux(['kill-server']);
   let left = runProcesses(server, dirs.root);
@@ -592,7 +599,7 @@ async function draw(bin, has) {
  *
  * @param {string} bin
  */
-function versionOf(bin) {
+export function versionOf(bin) {
   const home = mkdtempSync(path.join(tmpdir(), 'claude-dialogs-version-'));
   try {
     const r = spawnSync(bin, ['--version'], { cwd: home, encoding: 'utf8', timeout: 60_000, env: { PATH: '/usr/bin:/bin', HOME: home, CLAUDE_CONFIG_DIR: home, TMPDIR: home, DISABLE_AUTOUPDATER: '1', HTTPS_PROXY: 'http://127.0.0.1:9' } });

@@ -57,6 +57,7 @@ import { log } from '../log.js';
  * @property {string|null} [archiveText]   what happened, in a sentence
  * @property {string|null} [archiveCommit] the commit the branch points at after the last push that landed
  * @property {'allowlist'|'observe'|'open'|'none'|null} [egress]  what it was last launched with on the internet (egress.js egressFact), written at every launch; null for a record from before it was
+ * @property {Array<{ id: string, by: string, bytes: number, at: number }>} [queued]  the messages waiting to be typed into it (`send`, protocol 34): who sent each, how big and when, and NEVER the words, which are in the hub's memory only. Here so a hub that restarts can say what it lost (core/messages.js, recover)
  * @property {string|null} createdBy      e.g. "telegram:12345", "web", "cli"
  * @property {number} createdAt
  * @property {number} updatedAt
