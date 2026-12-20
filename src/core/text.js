@@ -52,6 +52,44 @@ export const TITLE_MAX = 60;
 export const BRIEF_MAX = 500;
 /** A task is typed into a session as its first message, so it is bounded like a profile file (profiles.js). */
 export const TASK_MAX = 8000;
+/** A message typed into a running session (`send`, protocol 34) is bounded as its first one was. */
+export const MESSAGE_MAX = TASK_MAX;
+
+/**
+ * Every character that is a KEY and not a letter when it is typed into a
+ * terminal: the C0 controls but LF, DEL, the C1 controls, the two Unicode
+ * line separators, and the bidirectional overrides `cleanText` refuses.
+ * Measured on a real pane before this was written: an ESC or a CSI sequence
+ * inside typed text is swallowed as a key press, and a tab is dropped, so a
+ * message that held one would reach the session as other words than were
+ * sent, and one that held U+0003 would be a Ctrl-C.
+ */
+const KEY_RE = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069\u200E\u200F]/;
+
+/**
+ * Why these words cannot be typed into a session's prompt as a message, or
+ * null when they can (`send`, protocol 34). ONE FUNCTION, TWO CALLERS, for
+ * the reason at the top of this file: the protocol checks a `send` on its
+ * way through an intent, and the hub's HTTP door checks the same field from
+ * anything holding its token. The size is the caller's to check, in bytes,
+ * as a task's is.
+ *
+ * What it refuses is the keys. What a first character means to one engine
+ * and not another (`/` and `!` to Claude Code) is the hub's to say, per
+ * engine, where the engine is known (src/core/messages.js).
+ *
+ * @param {unknown} value
+ * @param {string} [label]
+ * @returns {string|null}
+ */
+export function messageProblem(value, label = 'message') {
+  if (typeof value !== 'string') return `${label} must be text`;
+  if (!value.trim()) return `${label} is empty.`;
+  if (KEY_RE.test(value)) {
+    return `${label} holds a character that is a key and not a letter: a tab, a carriage return or an escape. A message is words and line breaks.`;
+  }
+  return null;
+}
 
 /**
  * Text a BOX wrote, as one line, for a reader who is not the box: control

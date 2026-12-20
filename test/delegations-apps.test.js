@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { iosSources } from './helpers/ios-sources.js';
 import { androidSources } from './helpers/android-sources.js';
 import { VERBS } from '../src/fleet/protocol/intents.js';
-import { DELEGATION_LIMITS, MCP_UNDELEGATED_VERBS, needsSignature } from '../src/fleet/protocol/intent-signature.js';
+import { DELEGATION_LIMITS, MCP_OWN_GRANT_VERBS, MCP_UNDELEGATED_VERBS, needsSignature } from '../src/fleet/protocol/intent-signature.js';
 import { APP_ONLY, COORDINATOR_ONLY, DEFAULT_DENY } from '../src/mcp/tools.js';
 
 /** The quoted strings in the list literal that follows `marker`: Swift's `[…]`, Kotlin's `listOf(…)`. */
@@ -28,9 +28,16 @@ function listAfter(src, marker) {
 // (MCP_UNDELEGATED_VERBS, which the coordinator's refusal reads so it never
 // sends an MCP client to delegate one of them), the same on both phones, and
 // small enough for a box to take.
+//
+// AND LESS WHAT GOES UNDER A GRANT OF ITS OWN (MCP_OWN_GRANT_VERBS, protocol
+// 34): `send` is offered by the server and wants a signature, and is left
+// out of this grant on purpose. In it, a box under 34 would refuse the whole
+// grant as naming a verb it does not know, every other verb with it; and it
+// would be the permission nobody chose that this test exists to stop.
 test('both phones delegate to an MCP client exactly the verbs it offers that a box would want signed', () => {
   const offered = Object.keys(VERBS).filter((v) => !DEFAULT_DENY.includes(v) && !COORDINATOR_ONLY.includes(v) && !APP_ONLY.includes(v) && needsSignature(v));
-  const expected = offered.filter((v) => !MCP_UNDELEGATED_VERBS.includes(v)).sort();
+  const expected = offered.filter((v) => !MCP_UNDELEGATED_VERBS.includes(v) && !MCP_OWN_GRANT_VERBS.includes(v)).sort();
+  assert.ok(MCP_OWN_GRANT_VERBS.every((v) => offered.includes(v)), 'a verb with a grant of its own that the server does not offer, or that no box wants signed');
   const ios = listAfter(iosSources(), 'static let mcpVerbs');
   const android = listAfter(androidSources(), 'internal val MCP_DELEGATED_VERBS');
   assert.deepEqual([...ios].sort(), expected);

@@ -513,7 +513,8 @@ const aliasesFor = (/** @type {number} */ maxWaitSeconds) => [
  * it would be wrong. `omit` takes `tag` too, for a verb that goes to the
  * machine named and is never placed by a tag.
  *
- * @type {Record<string, { name?: string, description?: string, omit?: string[], host?: string }>}
+ * @type {Record<string, { name?: string, description?: string, omit?: string[], host?: string, schema?: Record<string, any> }>}
+ *   `schema`, a parameter this tool types or words differently from the wire; the server maps it back (server.js)
  */
 const OVERRIDE = {
   logs: {
@@ -535,6 +536,25 @@ const OVERRIDE = {
     host:
       'Leave this out. Only when the fleet asks which: the permanent machine with your GitHub connection that cancels the run. ' +
       'Never the runner itself, which is named in `runner`.',
+  },
+  // A MESSAGE'S `interrupt` IS A BOOLEAN HERE and an enum of one on the wire
+  // (intents.js, `send`): it was asked for as "an optional interrupt: true
+  // that sends Esc first", and that is what a model writes. The server turns
+  // `true` into the wire's `yes`, takes `yes` too, and leaves `false` out
+  // (server.js). No `tag`: a message goes to the machine holding the
+  // session, and nothing reads a tag for it (scheduler.js, PINNED).
+  send: {
+    omit: ['tag'],
+    schema: {
+      interrupt: {
+        type: 'boolean',
+        description:
+          'true presses Esc first, which stops what the session is doing, a running tool included, and types this ' +
+          'message ahead of any that are waiting. Only while it is working: a session at its prompt is typed to as ' +
+          'usual, and one asking a question is not interrupted, because Esc there would answer it. Leave it out ' +
+          'unless what the session is doing is wrong.',
+      },
+    },
   },
   // THE ONE TOOL WHOSE NAME IS NOT ITS VERB'S. A verb is one word on the wire
   // (`enginesignin`); a tool is read by an agent choosing among sixty, and
@@ -656,7 +676,9 @@ export function toolsFor({ allow = null, deny = DEFAULT_DENY, budgetMinutes = 15
       const properties = {};
       const required = [];
       for (const [param, spec] of Object.entries(def.params || {})) {
-        properties[param] = schemaFor(param, spec);
+        // A parameter this tool words or types differently from the wire
+        // (OVERRIDE.schema); the server maps it back before it is sent.
+        properties[param] = OVERRIDE[verb]?.schema?.[param] ?? schemaFor(param, spec);
         if (spec.required) required.push(param);
       }
       // `host` is not a protocol parameter — it is placement, carried beside
@@ -690,6 +712,11 @@ export function toolsFor({ allow = null, deny = DEFAULT_DENY, budgetMinutes = 15
         resume: 'Resuming makes the session yours to stop in this conversation, the same as starting one.',
         update: 'Pulls this project\'s code on one host and can restart its services. Sessions SURVIVE that restart — fleetwright keeps the tmux server outside its own cgroup for exactly this reason. Use it when a host refuses a verb because it is behind.',
         forget: 'Only sessions you started here. Recoverable for seven days — `restore` brings one back — which is why this is offered and `purge` is not.',
+        send:
+          'Only sessions you started here, or that the fleet records as started by the person you act for. The words ' +
+          'are its instructions from then on, so write them as you would a task. fleet_await afterwards returns when ' +
+          'it comes back to its prompt again. A machine that checks signatures takes this only once the person has ' +
+          'turned on Send messages to my sessions for an MCP client in the Fleetwright app; the refusal says so.',
         stop: 'Only sessions you started here. Anything else belongs to somebody who is probably still using it. Collect the output with fleet_read_log FIRST — stopping a session throws its console output away.',
         endrunner: 'Collect what you need from its sessions with fleet_read_log BEFORE ending it: every session on it goes with it, and their output with them. A Mac that is only busy is waited out, not ended.',
         peek: 'How you find out whether work is done. There is no completion signal; reading the pane is the signal.',

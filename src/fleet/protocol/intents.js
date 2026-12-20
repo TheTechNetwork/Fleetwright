@@ -52,7 +52,7 @@
 //
 // See docs/intents.md for the wire format and the reasoning in full.
 
-import { cleanText, TITLE_MAX, BRIEF_MAX, TASK_MAX } from '../../core/text.js';
+import { cleanText, messageProblem, TITLE_MAX, BRIEF_MAX, TASK_MAX, MESSAGE_MAX } from '../../core/text.js';
 import { SEAL_KEY_RE } from '../seal.js';
 import { delegationShape } from './intent-signature.js';
 import { MEMBER_ID_RE, MAX_INSTRUCTIONS } from './members.js';
@@ -730,8 +730,33 @@ export const PVESETUP_STEPS = Object.freeze([
 // (SEEN_WHY), and `session.egress-blocked` gains `siteWhy: lan` beside the
 // site. A new verb with a required parameter, so a box under 33 is never
 // sent it (buildIntent refuses) and the coordinator says to update it.
+//
+// v34, 19 Dec 2026: A MESSAGE TYPED INTO A RUNNING SESSION (docs/task-at-start.md).
+// From v3 this protocol carried no words into a session that was already
+// running, and v7's `task` opened one door only, the first message. The
+// owner asked for the second on this date: "Today there's no way to give a
+// running session new instructions. fleet_start takes one task, and answer
+// only picks a numbered option. Add a fleet_send verb (and matching MCP tool)
+// that types a text message into a running session's prompt, as if a person
+// typed it." `send { name, text, interrupt? }` is that verb. Its limits are
+// what make it something other than the `reply { text }` this file refused
+// (see `answer`): only the session's own person may send, or a connection
+// they allowed to under a grant that carries `send` and nothing else
+// (MCP_OWN_GRANT_VERBS), never an admin by role; the box checks whose the
+// session is against its own record, whatever the coordinator said; the
+// words are held to letters and line breaks here (`typed`, messageProblem)
+// and to what the session's engine reads as words by the hub; and they are
+// typed only at a resting prompt, never into a question or a permission
+// dialog. A session that is working is not interrupted unless `interrupt`
+// says so: the message waits in the hub's memory and is typed when the
+// session next comes back to its prompt. A new verb with required
+// parameters, so a box under 34 is never sent it (buildIntent refuses) and
+// the coordinator says, by name, to update it. `answer` stays an ordinal.
 /** @type {number} */
-export const PROTOCOL_VERSION = 33;
+export const PROTOCOL_VERSION = 34;
+
+/** The first protocol whose boxes take `send`, a message typed into a running session. */
+export const SEND_PROTOCOL = 34;
 
 /** The first protocol whose boxes check a signature or a grant made for their fleet, and are told it. */
 export const FLEET_PROTOCOL = 27;
@@ -972,6 +997,11 @@ export const PIN_SENTENCES = Object.freeze({
  * @property {'fleet'} [setBy]  written by the coordinator after the caller
  *   asked, replacing anything sent, and so left out of what a device signs
  *   (intent-signature.js, docs/signed-intents.md)
+ * @property {boolean} [typed]  for 'raw': the value is TYPED INTO A TERMINAL
+ *   as a person's words (`send.text`, protocol 34), so it is held to letters
+ *   and line breaks by the one check the hub's own door runs too
+ *   (src/core/text.js messageProblem). Never rewritten: what a phone signs is
+ *   what a box checks, so a value that fails is refused and not cleaned.
  */
 
 /**
@@ -1155,7 +1185,7 @@ export const VERBS = Object.freeze({
         describe:
           'A task profile ON THAT HOST, by name — its content becomes the session\'s first message, so the ' +
           'session comes up working instead of idle. Ask `profiles` for the list. Without one or a `task` the ' +
-          'session starts idle and a person has to drive it.',
+          'session starts idle, until a `send` or a person gives it something to do.',
       },
       // A SECRET BY REFERENCE, WHICH IS THE WHOLE POINT: A NAME, NEVER A VALUE.
       //
@@ -1357,9 +1387,8 @@ export const VERBS = Object.freeze({
     summary:
       'Start a new session. GIVE IT A `task` OR A `profile` OR IT COMES UP IDLE: a task is the words it ' +
       'starts working on, and a profile is a file on that host whose content does the same (`profiles` ' +
-      'lists them). Without either the session sits at an empty prompt and a person has to drive it — ' +
-      'nothing can hand it work later, because no verb sends text to a running session (`answer` picks a ' +
-      'numbered option and nothing else). ' +
+      'lists them). Without either the session sits at an empty prompt until somebody hands it work: ' +
+      '`send` types a message into a running session (protocol 34), and a person can drive it. ' +
       'There is no path parameter: a session works in a fixed directory, so where it runs is a property of ' +
       'the host rather than something to ask for. Name a `secret` the host holds and the session can fetch ' +
       'its value at runtime; the value never crosses this protocol.',
@@ -2017,6 +2046,69 @@ export const VERBS = Object.freeze({
     },
     mutating: true,
     summary: 'Answer a waiting prompt by selecting one of the options the host published.',
+  },
+  // A MESSAGE, TYPED INTO A SESSION THAT IS ALREADY RUNNING (protocol 34).
+  //
+  // A NEW VERB AND NOT `answer { text }`. A new verb is free on an old host,
+  // which answers `unknown_verb`; a new parameter is not. And `answer` is an
+  // ordinal into a list the host published, which is what makes it safe for a
+  // compromised coordinator to hold: it can pick an option and can never
+  // originate one. That stays true. This verb is the other thing, words a
+  // person wrote, and it is bounded differently: by WHO (the session's own
+  // person, or a connection they allowed to, checked by the coordinator and
+  // again by the box against its own record), by WHEN (a resting prompt,
+  // never a question), and by WHAT (letters and line breaks, here; nothing
+  // the session's engine reads as a command of its own, on the hub).
+  //
+  // THE WORDS ARE A FIELD AND NEVER A WORD ON A LINE. `toCommandLine`
+  // (sidecar.js) writes `/send <name>` and carries `text` beside it, as it
+  // carries `task`, so nothing in a message can be a second flag.
+  send: {
+    params: {
+      name: { type: 'name', required: true, since: 34 },
+      // `raw` AND NOT `text`, as `task` is: a message is often several lines,
+      // and nothing may rewrite what a phone signed. `typed` is what holds it
+      // to letters and line breaks (messageProblem), by refusing and never by
+      // cleaning.
+      text: {
+        type: 'raw',
+        required: true,
+        max: MESSAGE_MAX,
+        since: 34,
+        typed: true,
+        describe:
+          'The message: words and line breaks, at most 8000 bytes. No tabs or other control characters, and ' +
+          'not starting with / or !, which Claude Code reads as its own commands and not as words.',
+      },
+      // AN OPT-IN IS AN ENUM OF ONE HERE, as `update.restart` and
+      // `upgrade.apply` are: a boolean would be a new type for every reader
+      // of this table (the MCP schema, OpenAPI, both phones' signing). The
+      // MCP tool also takes `true` and sends this (src/mcp/server.js).
+      interrupt: {
+        type: 'enum',
+        required: false,
+        values: ['yes'],
+        since: 34,
+        describe:
+          'yes presses Esc first, which stops what the session is doing, a running tool included, and types ' +
+          'this message ahead of any that are waiting. Only while it is working: a session at its prompt is ' +
+          'typed to as usual, and one asking a question is not interrupted, because Esc there would answer it.',
+      },
+    },
+    mutating: true,
+    // SELF-CONTAINED, like `start`'s: this is `fleet_send`'s description.
+    summary:
+      'Type a message into a running session\u2019s prompt, as its own person\u2019s next words: new instructions for ' +
+      'work already under way. A session at its prompt is typed to now. A session that is working is not ' +
+      'interrupted: the message waits in line and is typed when it next comes back to its prompt, one message ' +
+      'each time, and nothing is ever typed into a question or a permission dialog. The reply says which ' +
+      'happened in `sent`: `delivered` (typed, and the session confirmed it took it), `typed` (the keys went in ' +
+      'at its resting prompt and nothing has confirmed it yet, which is not a failure and is never retried), or ' +
+      '`queued` with its place in line in `position`. A queued message that is never typed, because the session ' +
+      'was stopped, its machine restarted or a day passed, is reported in the fleet\u2019s events as dropped and is ' +
+      'not typed late. `interrupt: yes` presses Esc first, which stops what the session is doing, a running tool ' +
+      'included: leave it out unless what it is doing is wrong. Only the session\u2019s own person may send, or a ' +
+      'connection they allowed to.',
   },
   forget: {
     params: { name: { type: 'name', required: true } },
@@ -3364,6 +3456,11 @@ function checkParam(verb, key, ps, value) {
       return bad(`${verb}.${key} is larger than ${Math.round((ps.max ?? 262144) / 1024)}KB`);
     }
     if (value.includes('\0')) return bad(`${verb}.${key} contains a null byte`);
+    // WORDS THAT WILL BE TYPED (protocol 34): no character that is a key.
+    if (ps.typed) {
+      const problem = messageProblem(value, `${verb}.${key}`);
+      if (problem) return bad(problem);
+    }
     // A list that may be empty, which `text` cannot be (boxengines): held to
     // its one shape as a `text` is, and kept as it came.
     if (ps.pattern && !ps.pattern.test(value)) return bad(`${verb}.${key} is not in the form ${ps.shapeName || 'expected'}`);

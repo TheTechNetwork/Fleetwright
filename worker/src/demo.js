@@ -107,6 +107,11 @@ function listEntry(s) {
     resumeOnBoot: false,
     skipPermissions: null,
     rcUrl: null,
+    // A message can be sent to a session that is running (protocol 34): the
+    // demo's sessions are the visitor's own, so each says so, and the apps
+    // draw their message field from this alone.
+    maySend: s.status !== 'stopped',
+    queuedMessages: 0,
   };
 }
 
@@ -253,6 +258,14 @@ function intent(verb, name) {
       return { ok: true, text: `Stopped ${name}. The conversation and workspace are kept.` };
     case 'resume':
       return { ok: true, text: `Resumed ${name} on ${found?.hostId}.` };
+    case 'send':
+      // As a machine answers one: typed now where the session is at its
+      // prompt, and waiting behind the answer where it is asking something.
+      // Nothing is kept: the demo has no session to type into.
+      if (!found || found.status === 'stopped') return { ok: false, error: { code: 'not_running' }, text: `"${name}" is not running, so there is no prompt to type into. Resume it, then send.` };
+      return found.status === 'awaiting-input'
+        ? { ok: true, sent: 'queued', position: 1, queuedMessages: 1, why: 'asking', text: `"${name}" is asking a question, so nothing was typed. Your message is next in line and is typed once it is answered and back at its prompt.` }
+        : { ok: true, sent: 'delivered', position: 0, queuedMessages: 0, text: `Typed into "${name}" at its prompt, and it took it.` };
     default:
       return { ok: false, error: { code: 'unknown_verb' }, text: `No verb called ${verb}.` };
   }

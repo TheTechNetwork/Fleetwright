@@ -146,6 +146,9 @@ test('the verb set is exactly what is documented', () => {
     // only use by guessing is one nobody uses, and a new verb costs an old host
     // nothing but an `unknown_verb`. Names only; the value never crosses.
     'secrets',
+    // A message typed into a running session (v34): words, from the session's
+    // own person. A new verb, so an older box is refused by name.
+    'send',
     // A Claude token for runners, made on a machine with the Claude command on
     // it. A new verb, so an older host answers `unknown_verb`.
     'setuptoken',
@@ -327,6 +330,9 @@ test('only state-changing verbs are marked mutating', () => {
     // enginesignin starts and ends a sign-in on the box and writes how it
     // ended; its `status` reads, and a verb is mutating or it is not. The key
     // is what stops a retried start beginning a second attempt.
+    // send types words into a session's prompt, and the idempotency key is
+    // the whole of why a retry is safe: the box answers a repeated id from
+    // its replay cache and does not type the message twice.
     // endrunner cancels a runner's run; a retry must not come back as "the run
     // had already ended" for the one it just cancelled.
     // boxengines is sandbox's sibling: it writes which engines the next
@@ -340,7 +346,7 @@ test('only state-changing verbs are marked mutating', () => {
     // answer "already allowed" for the change it just made.
     // lasting makes or removes a VM; a retry must not make a second one.
     // egresslan the same, for the machine's own network.
-    ['answer', 'boxengines', 'channel', 'connect', 'copyfile', 'deletefile', 'egressallow', 'egresslan', 'endrunner', 'enginesignin', 'exchange', 'forget', 'forgetfleet', 'forgetperson', 'labels', 'lasting', 'link', 'pinadmin', 'provision', 'purge', 'reboot', 'relocate', 'renew', 'restore', 'resume', 'sandbox', 'setuptoken', 'start', 'stop', 'unlink', 'update', 'upgrade', 'vmctl', 'writefile', 'xoact', 'xosetup'],
+    ['answer', 'boxengines', 'channel', 'connect', 'copyfile', 'deletefile', 'egressallow', 'egresslan', 'endrunner', 'enginesignin', 'exchange', 'forget', 'forgetfleet', 'forgetperson', 'labels', 'lasting', 'link', 'pinadmin', 'provision', 'purge', 'reboot', 'relocate', 'renew', 'restore', 'resume', 'sandbox', 'send', 'setuptoken', 'start', 'stop', 'unlink', 'update', 'upgrade', 'vmctl', 'writefile', 'xoact', 'xosetup'],
   );
   for (const readOnly of ['list', 'status', 'peek', 'health', 'files', 'readfile']) {
     assert.equal(isMutating(readOnly), false, `${readOnly} must not be mutating`);

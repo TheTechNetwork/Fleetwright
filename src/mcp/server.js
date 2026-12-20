@@ -907,8 +907,9 @@ export class McpServer {
       '',
       'A TASK IS THE WORDS, and they are its first message: "build the macOS app in ./app, run its',
       'tests, and report what failed". Say what to do, where, and what to hand back — the session cannot',
-      'ask you anything once it is going, and nothing can send it a second message. A host older than',
-      'protocol 7 refuses a task rather than starting idle, and says so.',
+      'ask you anything once it is going. fleet_send types it a further message: at once if it is at its',
+      'prompt, and otherwise when it next comes back to it. A host older than protocol 7 refuses a task',
+      'rather than starting idle, and says so.',
       '',
       'A PROFILE IS THE SAME THING WRITTEN DOWN ON THE HOST, chosen by name. Call fleet_profiles to see',
       'what a host has; use one when the box\'s owner has written the job you want.',
@@ -931,6 +932,12 @@ export class McpServer {
       '  2. fleet_await — returns when the session comes back to its prompt after working, needs a',
       '     person, ends or errors, or the wait runs out. Do not poll. A session that never started',
       '     working never comes back, so a wait on an idle session runs out the clock and says so.',
+      '  2a. fleet_send when it needs new instructions: a correction, or the next piece of work. The reply',
+      '     says `delivered` (the session took it), `typed` (the keys went in at its prompt and nothing has',
+      '     confirmed it yet; do not send it again) or `queued` with its place in line (it is working, or',
+      '     asking a person something, and the message is typed when it is next back at its prompt). A',
+      '     queued message that is never typed is reported by fleet_events as dropped. Then fleet_await',
+      '     again. `interrupt: true` presses Esc first and stops what it is doing: only when that is wrong.',
       '  3. fleet_read_log to collect what it produced — BEFORE stopping it, because stopping discards',
       '     the container output. A resumed session brings its transcript back; a stopped one does not.',
       '  4. fleet_stop WHEN YOU HAVE WHAT YOU CAME FOR, or when the time above has passed',
@@ -1214,15 +1221,31 @@ export class McpServer {
     // and who am I — and allowed when the two agree. The person's own
     // identity, not their role: an admin's agent is not thereby allowed to
     // stop the org's other work, which is the whole worry this check is for.
-    if (tool.verb === 'stop' || tool.verb === 'forget') {
+    //
+    // AND A MESSAGE (protocol 34), by the same rule and for a sharper reason:
+    // words typed into a session are its instructions from then on. The
+    // fleet refuses a session that is not the person's whoever asks
+    // (scheduler.js, OWNER_ONLY), so this is the nearer of two checks and
+    // exists to say it in this conversation's terms.
+    if (tool.verb === 'stop' || tool.verb === 'forget' || tool.verb === 'send') {
       const named = String(params.name || '');
       if (!this.started.has(named) && !(await this.#createdByMe(named))) {
         return this.#text(
           `${named || 'that session'} was not started in this conversation, and the fleet does not record it ` +
-            `as yours, so it is not yours to ${tool.verb}. It belongs to somebody who is probably still using it.`,
+            `as yours, so it is not yours to ${tool.verb === 'send' ? 'send a message to' : tool.verb}. It belongs to somebody who is probably still using it.`,
           true,
         );
       }
+    }
+    // `interrupt` IS A BOOLEAN TO AN AGENT AND `yes` ON THE WIRE (tools.js,
+    // OVERRIDE.send). `false` is the same as leaving it out; anything that
+    // is neither is said, rather than sent for the fleet to refuse as a
+    // value of an enum the agent was never shown.
+    if (tool.verb === 'send' && 'interrupt' in params) {
+      const { interrupt, ...rest } = params;
+      if (interrupt === true || interrupt === 'yes') params = { ...rest, interrupt: 'yes' };
+      else if (interrupt === false || interrupt === null) params = rest;
+      else return this.#text('fleet_send takes `interrupt` as true or false.', true);
     }
 
     // A MACHINE FROM THIS COMPUTER, with no permanent box, when the person's

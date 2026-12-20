@@ -45,6 +45,21 @@ test('mutating verbs answer plausibly and change nothing', () => {
   assert.equal(JSON.stringify(call('/api/list')), before, 'the demo fleet is a constant, not a state machine');
 });
 
+test('the demo offers a message only where one would be typed, and answers one as a machine does', () => {
+  // The apps draw their message field from `maySend` alone (C-2), so a
+  // reviewer's fleet says it for the sessions that are running and not for
+  // the one that is stopped; and a message sent there gets the three shapes
+  // a real machine answers with, keeping nothing.
+  const sessions = /** @type {any} */ (call('/api/list')).sessions;
+  assert.deepEqual(sessions.map((/** @type {any} */ s) => [s.status, s.maySend]), [['running', true], ['awaiting-input', true], ['stopped', false]]);
+  const send = (/** @type {string} */ name) => /** @type {any} */ (call('/api/intent', 'POST', { verb: 'send', params: { name, text: 'Use the other branch.' } }));
+  assert.deepEqual([send('cc-brave-otter').sent, send('cc-brave-otter').position], ['delivered', 0]);
+  // Nothing is typed into a question: it waits behind the answer.
+  assert.deepEqual([send('cc-merry-grouse').sent, send('cc-merry-grouse').why, send('cc-merry-grouse').position], ['queued', 'asking', 1]);
+  assert.equal(send('cc-quiet-heron').error.code, 'not_running');
+  assert.doesNotMatch(JSON.stringify([call('/api/list'), call('/api/hosts'), call('/api/events')]), /Use the other branch/);
+});
+
 test('a name that is not a name is refused rather than reflected', () => {
   const r = /** @type {any} */ (call('/api/status/' + encodeURIComponent('--dangerous')));
   assert.equal(r.ok, false);

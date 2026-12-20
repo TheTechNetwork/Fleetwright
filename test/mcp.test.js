@@ -101,6 +101,15 @@ test('required stays required, and enums keep their values', () => {
     assert.deepEqual((tool.inputSchema.required || []).sort(), wanted, tool.name);
     for (const [param, spec] of Object.entries(def.params || {})) {
       if (spec.type === 'enum') {
+        // ONE EXEMPTION, AND IT IS NARROW: an opt-in the wire spells as an
+        // enum of exactly `yes` may be a boolean to an agent, which is what
+        // a model writes for one (fleet_send's `interrupt`). The server
+        // turns true into `yes` ("fleet_send types a message…", below). Any
+        // other enum keeps its values, word for word.
+        if (tool.inputSchema.properties[param].type === 'boolean') {
+          assert.deepEqual(spec.values, ['yes'], `${tool.name}.${param} is a boolean for an enum that is not a single yes`);
+          continue;
+        }
         assert.deepEqual(tool.inputSchema.properties[param].enum, spec.values, `${tool.name}.${param}`);
       }
     }
@@ -123,10 +132,18 @@ test('the instructions teach the task, and a machine brought up for a job', asyn
   const text = String(r.result.instructions);
 
   assert.match(text, /GIVE A SESSION A TASK OR IT COMES UP IDLE/);
-  // v7: the words travel, and the instructions say what a good task holds,
-  // because nothing can send the session a second message.
+  // v7: the words travel, and the instructions say what a good task holds.
   assert.match(text, /A TASK IS THE WORDS/);
-  assert.match(text, /nothing can send it a second message/);
+  // v34: a session can be sent a further message, and the instructions said
+  // for twenty-seven protocols that it could not. An agent that still reads
+  // that stops a session and starts another to correct it.
+  assert.doesNotMatch(text, /nothing can send it a second message/);
+  assert.match(text, /fleet_send types it a further message: at once if it is at its\s+prompt, and otherwise when it next comes back to it\./);
+  // And the three answers are named where the lifecycle is taught, `typed`
+  // among them: read as a failure, it gets the message sent twice.
+  assert.match(text, /2a\. fleet_send when it needs new instructions/);
+  assert.match(text, /`typed` \(the keys went in at its prompt and nothing has\s+confirmed it yet; do not send it again\)/);
+  assert.match(text, /`queued` with its place in line/);
   assert.match(text, /fleet_profiles/, 'a profile you can only name by guessing is not a feature');
   // The job a runner exists for, end to end, with no Remote Control in it.
   assert.match(text, /fleet_provision brings up a macOS, Windows, Linux or Android runner/);
@@ -1166,4 +1183,88 @@ test('fleet_status lists the VM images fleet_provision takes, with their ids', a
   const { server, written } = serverWith({ ok: true, text: 'one session' });
   await server.handleLine(rpc(2, 'tools/call', { name: 'fleet_status', arguments: { name: 'mine' } }));
   assert.doesNotMatch(written[0].result.content[0].text, /VM images/);
+});
+
+// ── fleet_send (protocol 34) ─────────────────────────────────────────────────
+
+test('fleet_send says what its three answers mean, and no tool still says a session cannot be sent a message', () => {
+  const tools = toolsFor();
+  const send = tools.find((t) => t.name === 'fleet_send');
+  assert.ok(send, 'fleet_send is not offered');
+  assert.equal(send.verb, 'send');
+  assert.equal(send.mutating, true);
+  // What an agent has to know to read the reply, in the one place it reads.
+  for (const said of [
+    /`delivered` \(typed, and the session confirmed it took it\)/,
+    /`typed` \(the keys went in at its resting prompt and nothing has confirmed it yet, which is not a failure and is never retried\)/,
+    /`queued` with its place in line in `position`/,
+    /nothing is ever typed into a question or a permission dialog/,
+    /is reported in the fleet’s events as dropped and is not typed late/,
+    /Only the session’s own person may send, or a connection they allowed to\./,
+    /turned on Send messages to my sessions for an MCP client in the Fleetwright app/,
+  ]) assert.match(send.description, said);
+  assert.deepEqual(send.inputSchema.required, ['name', 'text']);
+  // The words: bounded, and told what Claude Code would read as a command.
+  assert.equal(send.inputSchema.properties.text.maxLength, 8000);
+  assert.match(send.inputSchema.properties.text.description, /not starting with \/ or !/);
+  // Asked for as "an optional interrupt: true".
+  assert.equal(send.inputSchema.properties.interrupt.type, 'boolean');
+  assert.ok(!('tag' in send.inputSchema.properties), 'a message goes where its session is; a tag would be read by nothing');
+
+  // EVERY SENTENCE THAT SAID IT COULD NOT BE DONE, in what an agent is shown:
+  // fleet_start's description and its `profile`.
+  const start = tools.find((t) => t.name === 'fleet_start');
+  assert.doesNotMatch(start.description, /no verb sends text to a running session|nothing can hand it work later/);
+  assert.match(start.description, /`send` types a message into a running session/);
+  assert.doesNotMatch(start.inputSchema.properties.profile.description, /a person has to drive it\.$/);
+  for (const tool of tools) {
+    assert.doesNotMatch(`${tool.description} ${JSON.stringify(tool.inputSchema)}`, /cannot be sent a (second )?message|nothing can send it/i, tool.name);
+  }
+  // `answer` is still an ordinal, and still not offered unasked.
+  assert.ok(!tools.some((t) => t.name === 'fleet_answer'));
+});
+
+test('fleet_send types a message only into a session that is the caller’s, and sends interrupt: true as the wire’s yes', async () => {
+  const { McpServer } = await import('../src/mcp/server.js');
+  /** @type {any[]} */
+  const intents = [];
+  const creators = /** @type {Record<string, string|null>} */ ({ mine: 'fleet:pat@example.com', theirs: 'fleet:sam@example.com' });
+  const fetch = async (/** @type {any} */ url, /** @type {any} */ init) => {
+    if (String(url).endsWith('/api/me')) return { status: 200, json: async () => ({ ok: true, email: 'pat@example.com', admin: true }) };
+    const body = JSON.parse(String(init?.body || '{}'));
+    if (body.verb === 'send') intents.push(body);
+    if (body.verb === 'status') {
+      const name = String(body.params?.name || '');
+      return { status: 200, json: async () => ({ ok: true, text: 'status', sessions: [{ name, status: 'running', createdBy: creators[name] ?? null }] }) };
+    }
+    return { status: 200, json: async () => ({ ok: true, text: 'Queued. It is working; your message is next in line.', sent: 'queued', position: 1, queuedMessages: 1, why: 'working' }) };
+  };
+  const server = new McpServer({ coordinator: 'https://f.example', credential: 'fwk_a', write: () => {}, watchMs: 0, fetch: /** @type {any} */ (fetch) });
+  /** @param {Record<string, unknown>} args */
+  const call = async (args) => {
+    const r = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'fleet_send', arguments: args } });
+    return { refused: r.result.isError === true, text: String(r.result.content[0].text) };
+  };
+
+  // Recorded as the caller's: sent, with the words whole and `true` as `yes`.
+  const sent = await call({ name: 'mine', text: 'Stop.\nUse the other branch.', interrupt: true });
+  assert.equal(sent.refused, false, sent.text);
+  assert.match(sent.text, /Queued\. It is working; your message is next in line\./);
+  assert.deepEqual(intents.map((i) => i.params), [{ name: 'mine', text: 'Stop.\nUse the other branch.', interrupt: 'yes' }]);
+  // `false` is the same as leaving it out, and `yes` is taken as the wire has it.
+  await call({ name: 'mine', text: 'carry on', interrupt: false });
+  await call({ name: 'mine', text: 'carry on', interrupt: 'yes' });
+  assert.deepEqual(intents.slice(1).map((i) => i.params), [{ name: 'mine', text: 'carry on' }, { name: 'mine', text: 'carry on', interrupt: 'yes' }]);
+  const odd = await call({ name: 'mine', text: 'carry on', interrupt: 'now' });
+  assert.deepEqual([odd.refused, odd.text], [true, 'fleet_send takes `interrupt` as true or false.']);
+
+  // SOMEBODY ELSE'S, even for an admin's agent: refused here, in this
+  // conversation's terms, and nothing reaches the fleet.
+  const before = intents.length;
+  const theirs = await call({ name: 'theirs', text: 'do something else' });
+  assert.equal(theirs.refused, true);
+  assert.match(theirs.text, /theirs was not started in this conversation, and the fleet does not record it as yours, so it is not yours to send a message to\./);
+  assert.equal(intents.length, before, 'a message for somebody else’s session reached the fleet');
+  // And a message with no words is asked for, not sent.
+  assert.equal((await call({ name: 'mine' })).text, 'fleet_send needs `text`, and none was given.');
 });
