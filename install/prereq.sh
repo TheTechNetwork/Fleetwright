@@ -63,7 +63,7 @@ FLOOR=24
 # (test/install-node-floor.test.js) holds the two equal. The comment below is
 # what Renovate matches on; see customManagers in renovate.json.
 # renovate: datasource=node-version depName=node versioning=node
-NODE_VERSION=26.15.0
+NODE_VERSION=26.15.1
 
 PREFIX=/usr/local/lib/nodejs
 BIN=/usr/local/bin

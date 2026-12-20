@@ -211,7 +211,7 @@ jobs:
       # for the Node that makes it (image-size.mjs, IMAGES.machine).
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Trivy, the pinned release, checked before it is unpacked
         run: |
           set -eu

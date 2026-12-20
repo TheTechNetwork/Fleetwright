@@ -201,7 +201,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Whether anything a Mac would run changed
         id: what
         env:
@@ -327,7 +327,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - run: npm ci --omit=dev --no-audit --no-fund
 
       - name: What this Mac is
@@ -578,7 +578,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - run: npm ci --no-audit --no-fund
       - name: Build main-9001, main-9002 and main-9003
         run: |
@@ -684,7 +684,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
 
       - name: What this Mac is
         # The `install` job's step of this name, and its comment says what it
