@@ -57,6 +57,16 @@
 // time. An id that is not theirs, has expired, or names a session they can
 // no longer see is one answer, the answer an unknown id gets, so the reply
 // says nothing about which.
+//
+// AND WHO MAY BE TOLD. A name is not a claim: one is made only over a
+// session the registry lists, on that box, that the person may act on
+// (core.js mcpTaskCreate), and one is ended by a box's event only when the
+// person it is for may act on the session that event is about, as the
+// registry has it then (core.js #onMcpTaskEvent). Without both, a person
+// could make one over a name nobody held yet and be handed, in its result,
+// the question of whoever started a session by that name next. A name that
+// is not listed and one that is somebody else's are refused in one sentence,
+// so the refusal says nothing about which sessions a box holds.
 
 import { oneLine } from '../../core/text.js';
 import { packetWords, RESULT_FILE } from '../protocol/tasks.js';
@@ -90,6 +100,18 @@ export const MCP_TASK_LEAD_MAX = 1000;
 export const MCP_TASKS_OPEN_EACH = 256;
 /** How many are kept in all, finished ones first to go. */
 export const MCP_TASKS_KEPT = 4096;
+
+/**
+ * How long what a box said of a message is kept for an MCP task not made
+ * yet, and how many such reports at most. A box types a waiting message the
+ * moment its session is back at its prompt, which can be before the MCP
+ * server has asked for the message's MCP task: its event then found nothing
+ * to tell, and the MCP task, made a moment later, waited a day for news that
+ * had already come. Ten minutes is far longer than that moment, and short
+ * enough that nothing here becomes a record of messages.
+ */
+export const MESSAGE_SAID_MS = 10 * 60_000;
+export const MESSAGE_SAID_KEPT = 1024;
 
 /**
  * How often a client is asked to poll: a send every five seconds, the pace
@@ -410,6 +432,14 @@ export class McpTasks {
     this.byId = new Map();
     /** Rows changed since storage last took them. @type {Set<string>} */
     this.dirty = new Set();
+    /**
+     * What boxes said of messages lately, by box and message id, for an MCP
+     * task made after it was said (MESSAGE_SAID_MS). Memory only: a
+     * coordinator that restarts inside that window has lost it, and the MCP
+     * task says, a day on, that it cannot tell.
+     * @type {Map<string, { session: string, kind: string, said: string, at: number }>}
+     */
+    this.messageSaid = new Map();
   }
 
   /** @param {McpTask} rec */
@@ -526,7 +556,10 @@ export class McpTasks {
    * whole of what `tasks/cancel` does here (docs/mcp.md, "Cancelling"): an
    * MCP task is the caller's wait, and cancelling in the spec is
    * cooperative. Ending a session is fleet_stop, with its own rule about
-   * whose and its own warning about the output.
+   * whose and its own warning about the output. The client is told nothing
+   * but that it was heard (an empty result, sandbox/mcp-wire.mjs); a
+   * `tasks/get` after it says `cancelled`, and keeps saying it, whatever
+   * the work does next. One already finished keeps its result.
    *
    * @param {McpTask} rec
    */
@@ -542,36 +575,79 @@ export class McpTasks {
   }
 
   /**
-   * What a box said became of a message (protocol 36): the open send whose
-   * message it was is told, in the feed's own sentence.
+   * Tell one send's MCP task what a box said of its message.
    *
-   * @param {string} hostId @param {string} kind  `session.message-queued`, `-delivered` or `-dropped`
+   * @param {McpTask} rec @param {string} kind @param {string} said
+   */
+  #toldOfMessage(rec, kind, said) {
+    if (kind === 'session.message-queued') return this.progress(rec, said);
+    if (kind === 'session.message-delivered') return this.complete(rec, said, false);
+    if (kind === 'session.message-dropped') return this.complete(rec, said, true);
+    return false;
+  }
+
+  /**
+   * What a box said became of a message (protocol 36): the open send whose
+   * message it was is told, in the feed's own sentence, when the person it
+   * is for may act on the session the box said it of (`mayFollow`, the
+   * registry's claim, core.js). And it is kept a while, for an MCP task the
+   * MCP server has not asked for yet (MESSAGE_SAID_MS).
+   *
+   * @param {string} hostId @param {string} session @param {string} kind  `session.message-queued`, `-delivered` or `-dropped`
    * @param {string} messageId @param {string} said  messageEventText's sentence
+   * @param {(owner: string) => boolean} mayFollow
    * @returns {boolean} whether anything changed
    */
-  onMessage(hostId, kind, messageId, said) {
+  onMessage(hostId, session, kind, messageId, said, mayFollow) {
+    const now = this.now();
+    for (const [key, was] of this.messageSaid) if (now - was.at >= MESSAGE_SAID_MS) this.messageSaid.delete(key);
+    const key = `${hostId}\n${messageId}`;
+    // A later word replaces an earlier one, and a queued never replaces the
+    // word that it was typed or dropped, whichever order they arrive in.
+    const was = this.messageSaid.get(key);
+    if (!was || was.kind === 'session.message-queued') {
+      this.messageSaid.delete(key);
+      this.messageSaid.set(key, { session, kind, said, at: now });
+      while (this.messageSaid.size > MESSAGE_SAID_KEPT) this.messageSaid.delete(/** @type {string} */ (this.messageSaid.keys().next().value));
+    }
     let changed = false;
     for (const rec of this.byId.values()) {
-      if (rec.kind !== 'send' || rec.status !== 'working' || rec.hostId !== hostId || rec.messageId !== messageId) continue;
-      if (kind === 'session.message-queued') changed = this.progress(rec, said) || changed;
-      else if (kind === 'session.message-delivered') changed = this.complete(rec, said, false) || changed;
-      else if (kind === 'session.message-dropped') changed = this.complete(rec, said, true) || changed;
+      if (rec.kind !== 'send' || rec.status !== 'working' || rec.hostId !== hostId || rec.messageId !== messageId || rec.session !== session) continue;
+      if (!mayFollow(rec.owner)) continue;
+      changed = this.#toldOfMessage(rec, kind, said) || changed;
     }
     return changed;
   }
 
   /**
+   * What a box said of a send's message before its MCP task was made, told
+   * to it now: the MCP task was made for its person over that session on
+   * that box (core.js mcpTaskCreate), and the box's id is the message's.
+   *
+   * @param {McpTask} rec
+   */
+  catchUp(rec) {
+    if (rec.kind !== 'send' || !rec.messageId) return false;
+    const was = this.messageSaid.get(`${rec.hostId}\n${rec.messageId}`);
+    if (!was || was.session !== rec.session || this.now() - was.at >= MESSAGE_SAID_MS) return false;
+    return this.#toldOfMessage(rec, was.kind, was.said);
+  }
+
+  /**
    * What a box said became of a session: every open run following it ends
-   * on the four things fleet_await ends on.
+   * on the four things fleet_await ends on, when the person it is for may
+   * act on the session the box said it of (`mayFollow`).
    *
    * @param {string} hostId @param {string} session @param {string} kind @param {string} asking
+   * @param {(owner: string) => boolean} mayFollow
    */
-  onSession(hostId, session, kind, asking) {
+  onSession(hostId, session, kind, asking, mayFollow) {
     const outcome = runEventOutcome(kind, session, asking);
     if (!outcome) return false;
     let changed = false;
     for (const rec of this.byId.values()) {
       if (rec.kind !== 'run' || rec.status !== 'working' || rec.hostId !== hostId || rec.session !== session) continue;
+      if (!mayFollow(rec.owner)) continue;
       changed = this.complete(rec, outcome.text, outcome.isError) || changed;
     }
     return changed;
@@ -581,6 +657,12 @@ export class McpTasks {
    * The day is up for work still going, and the hour after it for the
    * record. Work that outlived the day is finished with the words that say
    * so, rather than left to go silent; a record past its time is dropped.
+   *
+   * WHAT A DAY OF SILENCE IS: nothing said. It said the message was "still
+   * waiting" and the session "still running", which no box had said, about
+   * a message that may have been typed while the coordinator was not
+   * listening. Null is cannot tell, never nothing (C-5), so the words say
+   * what was heard, which is nothing, and where to look.
    */
   sweep() {
     const now = this.now();
@@ -590,11 +672,15 @@ export class McpTasks {
         continue;
       }
       if (rec.status === 'working' && now - rec.createdAt >= MCP_TASK_WORK_MS) {
-        const what = rec.kind === 'send' ? `The message to ${rec.session}` : rec.kind === 'delegate' ? String(rec.fleetTask) : rec.session;
         this.complete(
           rec,
-          `${what} is still ${rec.kind === 'send' ? 'waiting' : 'running'} after a day. This MCP task has stopped following it; ` +
-            `${rec.kind === 'delegate' ? 'fleet_tasks' : 'fleet_await or fleet_status'} still say${rec.kind === 'delegate' ? 's' : ''} how it is going.`,
+          rec.kind === 'send'
+            ? `The fleet has had no word in a day of what became of the message to ${rec.session}: no box said it was typed or dropped, so this cannot say which. ` +
+                'This MCP task has stopped following it; fleet_events has what the fleet heard.'
+            : rec.kind === 'delegate'
+              ? `${String(rec.fleetTask)} has no result after a day, and this MCP task has stopped following it; fleet_tasks says how it is going.`
+              : `The fleet has had no word in a day that ${rec.session} came back to its prompt, ended or needs a person. ` +
+                'This MCP task has stopped following it; fleet_await or fleet_status say how it is going.',
           false,
         );
       }

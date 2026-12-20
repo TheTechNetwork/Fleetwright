@@ -17,22 +17,24 @@
 // rewrote this file in its own container (it cannot: the mount is read-only)
 // or spoke to the socket directly could ask nothing more than this asks.
 //
-// AN MCP TASK HOLDS NOTHING EITHER. Where the session's Claude Code declares
-// MCP tasks, a start, or a wait on a child still going, is answered with a
-// handle, and the parent session is told in a turn of its own when the child
-// is no longer working. The handle is the child's name, its box and when it
-// was asked for, with 128 random bits beside them, and every poll reads the
-// box's own `list`, which the box limits to this session's tree by the socket
-// it arrives on: a handle that names a session this tree cannot see is
-// answered as an unknown one. A restarted server still knows its handles,
-// because there is nothing to know.
+// AN MCP TASK HOLDS ALMOST NOTHING EITHER. Where the session's Claude Code
+// declares MCP tasks, a start, or a wait on a child still going, is answered
+// with a handle, and the parent session is told in a turn of its own when the
+// child is no longer working. The handle is the child's name, its box and
+// when it was asked for, with a MAC beside them under a key this server made
+// when it started, so a handle it did not make is an unknown one; and every
+// poll reads the box's own `list`, which the box limits to this session's
+// tree by the socket it arrives on. What it keeps is which handles were
+// cancelled, so a cancelled MCP task stays cancelled (SEP-2663). A restarted
+// server has a new key and knows none of its old handles, which a client is
+// told as it is told of any unknown one; the children are untouched.
 //
 // Every answer is the box's or the fleet's own words, passed on as they came.
 //
 // MCP over stdio is JSON-RPC 2.0, one message to a line.
 
 import { request } from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { serveMcp, McpError, CODES } from './mcp-wire.mjs';
 
 const SOCKET = process.env.AGENT_SESSION_HOOK_SOCKET || '/run/hub/hub.sock';
@@ -179,21 +181,36 @@ function settled(child) {
 }
 
 /**
- * A handle for a child: its name, its box and when it was asked for, and 128
- * random bits so that no two are the same. Nothing is kept: tasks/get reads
- * them back out and asks the box.
+ * The key this server's handles are signed with, made when it starts and
+ * never written anywhere. The bits beside a handle's facts were random and
+ * nothing checked them, so anybody could write a handle for any name, at any
+ * time; they are a MAC now.
+ */
+const HANDLE_KEY = randomBytes(32);
+/** And a nonce in each, so two handles for one child at one millisecond still differ. */
+const HANDLE_NONCE = 8;
+
+/** @param {string} signed @returns {Buffer} 128 bits of HMAC-SHA256 over the handle's own text */
+const macOf = (signed) => createHmac('sha256', HANDLE_KEY).update(signed).digest().subarray(0, 16);
+
+/**
+ * A handle for a child: its name, its box, when it was asked for and a
+ * nonce, and a MAC over them. tasks/get reads the facts back out, once the
+ * MAC says this server wrote them, and asks the box.
  *
  * @param {string} name @param {string} hostId @param {number} at
  */
 function handleFor(name, hostId, at) {
-  const facts = Buffer.from(JSON.stringify({ n: name, h: hostId, t: at })).toString('base64url');
-  return `fst_${facts}.${randomBytes(16).toString('base64url')}`;
+  const facts = Buffer.from(JSON.stringify({ n: name, h: hostId, t: at, r: randomBytes(HANDLE_NONCE).toString('base64url') })).toString('base64url');
+  return `fst_${facts}.${macOf(facts).toString('base64url')}`;
 }
 
-/** The facts a handle carries, or null for one that is not ours. @param {string} id */
+/** The facts a handle carries, or null for one this server did not make. @param {string} id */
 function readHandle(id) {
-  const m = /^fst_([A-Za-z0-9_-]{1,600})\.[A-Za-z0-9_-]{22}$/.exec(id);
+  const m = /^fst_([A-Za-z0-9_-]{1,600})\.([A-Za-z0-9_-]{22})$/.exec(id);
   if (!m) return null;
+  const said = Buffer.from(m[2], 'base64url');
+  if (said.length !== 16 || !timingSafeEqual(said, macOf(m[1]))) return null;
   try {
     const f = JSON.parse(Buffer.from(m[1], 'base64url').toString('utf8'));
     return typeof f?.n === 'string' && typeof f?.h === 'string' && Number.isSafeInteger(f?.t) ? { name: f.n, hostId: f.h, at: f.t } : null;
@@ -201,6 +218,15 @@ function readHandle(id) {
     return null;
   }
 }
+
+/**
+ * The handles a client cancelled, and when, so `tasks/get` keeps saying
+ * `cancelled` (SEP-2663): the child's own end, later, does not undo it.
+ * Bounded by the handles' own lifetime, and by count.
+ * @type {Map<string, number>}
+ */
+const cancelled = new Map();
+const CANCELLED_KEPT = 4096;
 
 /**
  * An MCP task as the spec writes it, for a child, from the box's list.
@@ -223,19 +249,50 @@ function taskOf(taskId, facts, child, listed) {
 }
 
 /**
- * What the box's list says of the child a handle names, or null when the
- * handle is not ours, is past its time, or names a session this tree does
- * not hold: one answer for all three (sandbox/mcp-wire.mjs NO_SUCH_TASK).
+ * An MCP task that has ended without the box's word for how the child is:
+ * past its time, or its child gone from the list. Completed, because the
+ * handle is ours and was real, with words that say what is known, which is
+ * that the fleet cannot tell (C-5). It was "no such task", as if the handle
+ * had never been made.
+ *
+ * @param {string} taskId @param {{ name: string, hostId: string, at: number }} facts @param {string} text
+ */
+function endedUnknown(taskId, facts, text) {
+  return {
+    taskId,
+    status: /** @type {const} */ ('completed'),
+    createdAt: new Date(facts.at).toISOString(),
+    lastUpdatedAt: new Date().toISOString(),
+    ttlMs: TASK_TTL_MS,
+    pollIntervalMs: TASK_POLL_MS,
+    result: { content: [{ type: 'text', text }] },
+  };
+}
+
+/**
+ * An MCP task as `tasks/get` answers it, or null for a handle this server
+ * did not make (sandbox/mcp-wire.mjs NO_SUCH_TASK). Cancelled stays
+ * cancelled; past its time, or with its child gone from the list, it ends,
+ * saying so; otherwise it is what the box's list says.
  *
  * @param {string} taskId
  */
 async function lookUp(taskId) {
   const facts = readHandle(taskId);
-  if (!facts || Date.now() - facts.at > TASK_TTL_MS) return null;
+  if (!facts) return null;
+  const at = `${facts.name} on ${facts.hostId}`;
+  if (cancelled.has(taskId)) {
+    const { result: _none, ...task } = endedUnknown(taskId, facts, '');
+    return { ...task, status: /** @type {const} */ ('cancelled'), statusMessage: `Stopped following ${facts.name}. It is untouched: fleet_session_stop ends it.` };
+  }
+  if (Date.now() - facts.at > TASK_TTL_MS) {
+    return endedUnknown(taskId, facts, `This MCP task stopped following ${at} after two hours, without the box saying it stopped working. fleet_session_list says how it is now.`);
+  }
   const r = await ask('list', {});
   if (!r.ok) throw new McpError(CODES.internal, r.text);
-  const child = (r.sessions ?? []).find((s) => s.name === facts.name && /** @type {any} */ (s).hostId === facts.hostId);
-  return child ? { facts, child: /** @type {{ name: string, hostId: string, state: string }} */ (child), listed: r.text } : null;
+  const child = /** @type {{ name: string, hostId: string, state: string }|undefined} */ ((r.sessions ?? []).find((s) => s.name === facts.name && /** @type {any} */ (s).hostId === facts.hostId));
+  if (!child) return endedUnknown(taskId, facts, `${at} is no longer in this tree’s list, so the fleet cannot tell how it ended. fleet_session_list says what the tree holds now.`);
+  return taskOf(taskId, facts, child, r.text);
 }
 
 /**
@@ -337,16 +394,20 @@ const wire = serveMcp({
     return { content: [{ type: 'text', text: r.text }], isError: !r.ok };
   },
   tasks: {
-    get: async (taskId) => {
-      const found = await lookUp(taskId);
-      return found ? taskOf(taskId, found.facts, found.child, found.listed) : null;
-    },
-    // NOTHING IS STOPPED, and nothing is remembered: the handle is the
-    // caller's wait, and the child goes on. Ending one is fleet_session_stop.
+    get: (taskId) => lookUp(taskId),
+    // NOTHING IS STOPPED: the handle is the caller's wait, and the child goes
+    // on. Ending one is fleet_session_stop. What is remembered is that it was
+    // cancelled, unless it had already ended, which a cancel does not undo.
     cancel: async (taskId) => {
       const found = await lookUp(taskId);
       if (!found) return null;
-      return { ...taskOf(taskId, found.facts, { ...found.child, state: 'running' }, found.listed), status: 'cancelled', statusMessage: `Stopped following ${found.child.name}. It is untouched: fleet_session_stop ends it.` };
+      if (found.status === 'working') {
+        const now = Date.now();
+        for (const [id, when] of cancelled) if (now - when > TASK_TTL_MS) cancelled.delete(id);
+        cancelled.set(taskId, now);
+        while (cancelled.size > CANCELLED_KEPT) cancelled.delete(/** @type {string} */ (cancelled.keys().next().value));
+      }
+      return found;
     },
   },
   unknownMethod: (method) => `${method} is not something this server does.`,

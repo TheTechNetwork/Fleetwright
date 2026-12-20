@@ -79,17 +79,59 @@ function bearer(header) {
  *
  * ABSENT IS ALLOWED, and it is the ordinary case: no client that speaks to
  * this endpoint is a browser. Claude Code, the SDK client in
- * test/mcp-conformance.test.js and scripts/check-mcp-client.mjs send none,
- * and neither does a claude.ai connector, which is a server's request. A
- * browser always sends one on a cross-origin POST, so a page elsewhere is
+ * test/mcp-conformance.test.js and scripts/check-mcp-client.mjs send none.
+ * A browser always sends one on a cross-origin POST, so a page elsewhere is
  * refused, and a page on this coordinator's own address, which would send
  * its own, is not.
+ *
+ * AND ANTHROPIC'S OWN CLIENTS, BY NAME. A claude.ai connector is a server's
+ * request, and was taken to send no Origin; it may send `https://claude.ai`,
+ * and was refused 403 for saying where it came from. Those origins are
+ * Anthropic's apps, which reach this endpoint only as the connector the
+ * person added, with the bearer token the person gave it; a page there
+ * holds no credential for this fleet. Exact names, never a pattern, so a
+ * look-alike or a subdomain is still a page elsewhere.
  *
  * @param {string|null} origin @param {string[]} allowed
  */
 function originAllowed(origin, allowed) {
   if (origin === null || origin === undefined || origin === '') return true;
-  return allowed.some((a) => a && origin.replace(/\/+$/, '').toLowerCase() === a.replace(/\/+$/, '').toLowerCase());
+  const said = origin.replace(/\/+$/, '').toLowerCase();
+  return [...allowed, ...ANTHROPIC_CLIENT_ORIGINS].some((a) => a && said === a.replace(/\/+$/, '').toLowerCase());
+}
+
+/** The origins of Anthropic's own MCP clients: claude.ai's connectors, and the same apps on claude.com. */
+export const ANTHROPIC_CLIENT_ORIGINS = Object.freeze(['https://claude.ai', 'https://claude.com', 'https://www.claude.com']);
+
+/**
+ * What an `Mcp-Name` header says, decoded (SEP-2243): a value a header cannot
+ * carry as it is, a name outside printable ASCII, arrives as `=?base64?…?=`,
+ * and a client may percent-encode one. Every reading it has, so a name
+ * encoded right is the name it encodes; compared as it came, it was refused
+ * as a mismatch. A value no reading makes the body's is still refused.
+ *
+ * @param {string|null} value
+ * @returns {string[]}
+ */
+function namesIn(value) {
+  if (value === null) return [];
+  const out = [value];
+  const b64 = /^=\?base64\?([A-Za-z0-9+/]*={0,2})\?=$/i.exec(value.trim());
+  if (b64) {
+    try {
+      out.push(new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(b64[1]), (ch) => ch.charCodeAt(0))));
+    } catch {
+      // Not base64 of UTF-8: no reading but the one it came as.
+    }
+  }
+  if (value.includes('%')) {
+    try {
+      out.push(decodeURIComponent(value));
+    } catch {
+      // A stray `%` is a character, not an escape.
+    }
+  }
+  return out;
 }
 
 /** Which field of the body `Mcp-Name` repeats, by method. */
@@ -140,7 +182,7 @@ function headerRefusal(body, header) {
   // A Map, because the key is the client's method: on an object literal,
   // `constructor` would find Object and read the body's params by it.
   const field = NAMED_BY.get(String(body.method));
-  if (field && typeof body.params?.[field] === 'string' && header('mcp-name') !== body.params[field]) {
+  if (field && typeof body.params?.[field] === 'string' && !namesIn(header('mcp-name')).includes(body.params[field])) {
     return mismatch(`Header mismatch: Mcp-Name does not match the body's ${field}`);
   }
   return null;

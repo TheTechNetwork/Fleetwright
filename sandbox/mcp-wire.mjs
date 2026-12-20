@@ -105,6 +105,9 @@ export const CODES = Object.freeze({
   internal: -32603,
   // A Streamable HTTP header that does not match the body (SEP-2243).
   headerMismatch: -32020,
+  // A request that needs a capability the client did not declare: here, an
+  // MCP task method from a client that did not declare the extension.
+  missingCapability: -32021,
   // A modern request for a version this server does not speak.
   unsupportedVersion: -32022,
 });
@@ -191,7 +194,11 @@ export function declaresTasks(message) {
  *   a CallToolResult, or, where `ctx.tasks`, a task handle with `resultType: 'task'`
  * @property {{ get: (taskId: string, ctx: CallContext) => Promise<Task|null>, cancel: (taskId: string, ctx: CallContext) => Promise<Task|null> }} [tasks]
  *   offering MCP tasks. Null from either is "no such task", which this file
- *   answers -32602 in one sentence whatever the reason (NO_SUCH_TASK).
+ *   answers -32602 in one sentence whatever the reason (NO_SUCH_TASK). What
+ *   `cancel` answers otherwise is the server's business: the client is told
+ *   only that it was heard, and a `tasks/get` after it is how it learns the
+ *   rest, so a server that honours a cancel keeps `cancelled` and answers it
+ *   from then on.
  * @property {Record<string, (params: any, ctx: CallContext) => Promise<any>>} [legacyMethods]  more legacy-only methods
  * @property {(method: string) => string} [unknownMethod]  the words for -32601
  */
@@ -256,9 +263,10 @@ export function serveMcp(spec) {
         });
       }
       // A VERSION IT DOES NOT SPEAK is refused with the ones it does, so the
-      // client can choose again rather than guess (-32022).
+      // client can choose again rather than guess (-32022): every one, as
+      // `server/discover` lists them, the legacy ones through `initialize`.
       if (version !== MODERN) {
-        throw new McpError(CODES.unsupportedVersion, `Unsupported protocol version: ${String(version).slice(0, 40)}`, { supported: [MODERN], requested: version });
+        throw new McpError(CODES.unsupportedVersion, `Unsupported protocol version: ${String(version).slice(0, 40)}`, { supported: [MODERN, ...legacyVersions], requested: version });
       }
       ctx.tasks = offersTasks && declaresTasks(message);
       switch (message.method) {
@@ -275,22 +283,27 @@ export function serveMcp(spec) {
           return modern(result);
         }
         case 'tasks/get':
-        case 'tasks/cancel': {
-          if (!offersTasks) break;
-          const taskId = typeof params.taskId === 'string' ? params.taskId : '';
-          const task = taskId ? await (message.method === 'tasks/get' ? spec.tasks?.get(taskId, ctx) : spec.tasks?.cancel(taskId, ctx)) : null;
-          if (!task) throw new McpError(CODES.invalidParams, NO_SUCH_TASK);
-          return modern(task);
-        }
+        case 'tasks/cancel':
         case 'tasks/update': {
           if (!offersTasks) break;
-          // NOTHING HERE EVER WAITS FOR INPUT, so there is nothing to update:
-          // a task this server made is never `input_required` (docs/mcp.md).
-          // Unknown and not-waiting are one answer, as for tasks/get.
+          // ONLY FOR A CLIENT THAT DECLARED THE EXTENSION, on this request
+          // (SEP-2663, MUST): one that did not is told which capability it
+          // is missing, before anything is looked up.
+          if (!ctx.tasks) throw new McpError(CODES.missingCapability, 'Missing required client capability', { requiredCapabilities: { extensions: { [TASKS]: {} } } });
           const taskId = typeof params.taskId === 'string' ? params.taskId : '';
-          const task = taskId ? await spec.tasks?.get(taskId, ctx) : null;
-          if (!task) throw new McpError(CODES.invalidParams, NO_SUCH_TASK);
-          throw new McpError(CODES.invalidParams, 'That MCP task is not waiting for input, so there is nothing to update.');
+          if (message.method === 'tasks/get') {
+            const task = taskId ? await spec.tasks?.get(taskId, ctx) : null;
+            if (!task) throw new McpError(CODES.invalidParams, NO_SUCH_TASK);
+            return modern(task);
+          }
+          // AN EMPTY ACKNOWLEDGEMENT for a task this server knows (SEP-2663,
+          // MUST), and nothing else: a cancel is heard, and whether and when
+          // it takes effect is for `tasks/get` to say. An update likewise,
+          // though nothing here ever waits for input, so there is never
+          // anything to update with (docs/mcp.md).
+          const known = taskId ? await (message.method === 'tasks/cancel' ? spec.tasks?.cancel(taskId, ctx) : spec.tasks?.get(taskId, ctx)) : null;
+          if (!known) throw new McpError(CODES.invalidParams, NO_SUCH_TASK);
+          return modern({});
         }
         default:
           break;

@@ -63,8 +63,17 @@ async function fleet({ now = () => Date.now() } = {}) {
     ninas: { name: 'ninas', status: 'running', createdBy: `fleet:${NINA.email}`, createdAt: 1_000 },
     olds: { name: 'olds', status: 'running', createdBy: `fleet:${NINA.email}`, createdAt: 1_000 },
   };
-  /** What `send` answers: queued, unless a test says otherwise. */
-  const answer = { send: /** @type {any} */ ({ ok: true, text: '"ninas" is working, so nothing was typed. Your message is next in line and is typed when it is back at its prompt.', sent: 'queued', position: 1, queuedMessages: 1, why: 'working' }) };
+  /**
+   * What `send` answers: queued, unless a test says otherwise. `early`, when
+   * a test sets it, is what the box reports about the message before its
+   * reply arrives, given the id it gave the message: a box types a message
+   * the moment its session is back at its prompt, which can be before the
+   * coordinator has the reply that said it had to wait.
+   */
+  const answer = {
+    send: /** @type {any} */ ({ ok: true, text: '"ninas" is working, so nothing was typed. Your message is next in line and is typed when it is back at its prompt.', sent: 'queued', position: 1, queuedMessages: 1, why: 'working' }),
+    early: /** @type {((messageId: string) => Array<Record<string, any>>)|null} */ (null),
+  };
   /** Every intent a machine was sent. @type {any[]} */
   const sent = [];
   let messages = 0;
@@ -78,7 +87,8 @@ async function fleet({ now = () => Date.now() } = {}) {
       if (msg.verb === 'list') reply = { ok: true, text: 'a listing', sessions: mine };
       else if (msg.verb === 'status') reply = { ok: true, text: 'status', sessions: mine.filter((r) => !msg.params?.name || r.name === msg.params.name) };
       else if (msg.verb === 'start') {
-        const name = String(msg.params.name);
+        // A start that names nothing is named by the box, as a hub does.
+        const name = String(msg.params.name ?? 'cc-quiet-otter');
         records[name] = { name, status: 'running', createdBy: `fleet:${msg.actor}`, createdAt: 2_000 };
         // With its creator, as the hub's record of a session has it.
         reply = { ok: true, text: `Started ${name} in /work.`, sessions: [{ name, hostId: id, status: 'running', createdBy: `fleet:${msg.actor}` }] };
@@ -86,7 +96,11 @@ async function fleet({ now = () => Date.now() } = {}) {
         // The hub's id for the message, from 36 on (protocol 36).
         reply = { ...answer.send, ...(protocol >= MESSAGE_ID_PROTOCOL && answer.send.sent ? { messageId: `msg-${++messages}` } : {}) };
       } else reply = { ok: true, text: 'done' };
-      queueMicrotask(() => void core.onHostMessage(id, { v: protocol, kind: 'reply', id: msg.id, ...reply }));
+      const before = msg.verb === 'send' && answer.early && reply.messageId ? answer.early(reply.messageId) : [];
+      queueMicrotask(async () => {
+        for (const e of before) await core.onHostMessage(id, { v: protocol, kind: 'event', ...e });
+        await core.onHostMessage(id, { v: protocol, kind: 'reply', id: msg.id, ...reply });
+      });
     });
     await core.onHostMessage(id, {
       v: protocol, kind: 'health', hostId: id,
@@ -299,18 +313,130 @@ test('a poll is the person’s own: another person, a revoked credential and som
   assert.equal((await nina.ask(modern(8, 'tasks/list'))).error.code, -32601);
 });
 
+test('an MCP task is made only over a session its person may act on, and the refusal is the same whether or not the session exists', async () => {
+  // A NAME IS NOT A CLAIM. Nina could make a run's MCP task over a session
+  // nobody had yet, `deploy` on ops, because a name the registry did not
+  // list was taken as hers; Kim's `deploy`, started later on that box, then
+  // ended Nina's MCP task with Kim's question in it. And the two answers,
+  // made for a name that is listed and refused for one that is not, told
+  // anybody which sessions a box holds.
+  const { core, records, health } = await fleet();
+  records.kims = { name: 'kims', status: 'running', createdBy: `fleet:${KIM.email}`, createdAt: 1_000 };
+  await health();
+  /** @param {string} session */
+  const make = async (session) => {
+    const a = await mcpTasksRoute(core, 'POST', '/api/mcp/tasks', NINA, async () => ({ kind: 'run', session, hostId: 'ops' }));
+    return { status: a?.status, ok: a?.body?.ok, text: String(a?.body?.text ?? '').replace(session, '<name>') };
+  };
+  const theirs = await make('kims');
+  const nobodys = await make('deploy');
+  assert.equal(nobodys.ok, false, 'an MCP task was made over a session nobody holds');
+  assert.deepEqual(nobodys, theirs, 'a session that exists and one that does not were answered differently');
+  assert.equal(core.mcpTasks.byId.size, 0);
+  // Her own is followed, as before.
+  assert.equal((await make('ninas')).ok, true);
+});
+
+test('a box’s event ends only the MCP tasks of people who may act on the session it is about', async () => {
+  // Nina's MCP task follows `probe` on ops, which was hers when it was made.
+  // ops now lists a `probe` that is Kim's, and says it is waiting on a
+  // question: that is Kim's session and Kim's question, and Nina's MCP task
+  // is told nothing of it.
+  const { core, records, says, health } = await fleet();
+  const nina = serverAs(core, NINA);
+  const { taskId } = (await nina.ask(call(1, 'fleet_start', { name: 'probe', task: 'go', host: 'ops' }))).result;
+  assert.match(taskId, /^mcpt_/);
+  records.probe = { ...records.probe, createdBy: `fleet:${KIM.email}` };
+  await health();
+  await says('ops', { event: 'session.awaiting-input', name: 'probe', prompt: { question: 'KIMS-OWN-QUESTION: deploy to production?' } });
+  const rec = core.mcpTasks.byId.get(taskId);
+  assert.equal(rec?.status, 'working', 'another person’s session ended this MCP task');
+  assert.doesNotMatch(JSON.stringify(core.mcpTasks.serialise()), /KIMS-OWN-QUESTION/);
+  // The same event about her own session ends it.
+  records.probe = { ...records.probe, createdBy: `fleet:${NINA.email}` };
+  await health();
+  await says('ops', { event: 'session.awaiting-input', name: 'probe', prompt: { question: 'Do you want to proceed?' } });
+  assert.equal(core.mcpTasks.byId.get(taskId)?.status, 'completed');
+});
+
+test('a message typed before its MCP task was made ends that MCP task when it is made', async () => {
+  // The box answered "queued", and typed the message a moment later, and
+  // its event reached the coordinator before the MCP server asked for the
+  // MCP task. It stayed `working` for a day and then said the message was
+  // "still waiting", which nothing said: null is cannot tell, never
+  // nothing (C-5).
+  const { core, answer } = await fleet();
+  const { ask } = serverAs(core, NINA);
+  answer.early = (messageId) => [{ event: 'session.message-delivered', name: 'ninas', by: `fleet:${NINA.email}`, bytes: WORDS.length, waitedMs: 1000, confirmed: 'hook', messageId }];
+  const early = (await ask(call(1, 'fleet_send', { name: 'ninas', text: WORDS }))).result;
+  const got = (await ask(modern(2, 'tasks/get', { taskId: early.taskId }))).result;
+  assert.equal(got.status, 'completed', JSON.stringify(got).slice(0, 300));
+  assert.match(got.result.content[0].text, /was typed at its prompt after waiting 1 second, and the session took it\.$/);
+});
+
+test('fleet_await on a session that has nothing to come back from is answered as it always was, with no MCP task', async () => {
+  // AN IDLE SESSION NEVER COMES BACK TO ITS PROMPT, because it never left
+  // it: an MCP task over one would never end.
+  const { core, records } = await fleet();
+  records.ninas = { ...records.ninas, atRest: true, idleSince: Date.now() - 60_000 };
+  let clock = 0;
+  const { ask } = serverAs(core, NINA, { now: () => (clock += 3_000) });
+  const idle = (await ask(call(1, 'fleet_await', { name: 'ninas', seconds: 5 }))).result;
+  assert.equal(idle.resultType, 'complete', JSON.stringify(idle).slice(0, 300));
+  assert.match(idle.content[0].text, /^ninas is still running after 5s/);
+  assert.equal(core.mcpTasks.byId.size, 0);
+});
+
+test('fleet_start with no name is answered at once, with the name the fleet gave and the box', async () => {
+  // A handle for a start the fleet named hid the name and the box until it
+  // ended, which is everything the caller needs to read or stop it meanwhile.
+  const { core } = await fleet();
+  const { ask } = serverAs(core, NINA);
+  const unnamed = (await ask(call(2, 'fleet_start', { task: 'run the tests', host: 'ops' }))).result;
+  assert.equal(unnamed.resultType, 'complete', JSON.stringify(unnamed).slice(0, 300));
+  assert.match(unnamed.content[0].text, /^Started cc-quiet-otter in \/work\.\nOn ops\./);
+  assert.equal(core.mcpTasks.byId.size, 0);
+});
+
+test('a coordinator that fails a poll is an internal error, and only one that will not show the MCP task is “no such task”', async () => {
+  // A 502 from in front of the coordinator, or a 500 from inside it, says
+  // nothing about the MCP task, and a client told -32602 gives up on it.
+  /** @type {number} */
+  let status = 502;
+  const server = new McpServer({
+    coordinator: 'https://fleet.example',
+    credential: 'fwk_poll',
+    watchMs: 0,
+    write: () => {},
+    fetch: async () => Response.json({ ok: false }, { status }),
+  });
+  const taskId = 'mcpt_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+  for (const s of [500, 502, 503]) {
+    status = s;
+    const r = await server.handleMessage(modern(1, 'tasks/get', { taskId }));
+    assert.equal(r.error?.code, -32603, `${s}: ${JSON.stringify(r)}`);
+  }
+  for (const s of [401, 403, 404]) {
+    status = s;
+    assert.deepEqual((await server.handleMessage(modern(2, 'tasks/get', { taskId }))).error, { code: -32602, message: NO_SUCH_TASK }, String(s));
+  }
+});
+
 test('cancelling an MCP task stops following it and touches nothing: no stop is sent, and a waiting message still waits', async () => {
   const { core, sent } = await fleet();
   const { ask } = serverAs(core, NINA);
   const { taskId } = (await ask(call(1, 'fleet_send', { name: 'ninas', text: WORDS }))).result;
   const before = sent.length;
   const r = await ask(modern(2, 'tasks/cancel', { taskId }));
-  assert.equal(r.result.status, 'cancelled');
-  assert.match(r.result.statusMessage, /It is still in line, and is typed when the session is next back at its prompt\./);
+  // AN EMPTY ACKNOWLEDGEMENT, as the extension says (SEP-2663).
+  assert.deepEqual(Object.keys(r.result).filter((k) => k !== '_meta'), ['resultType']);
+  const got = (await ask(modern(3, 'tasks/get', { taskId }))).result;
+  assert.equal(got.status, 'cancelled');
+  assert.match(got.statusMessage, /It is still in line, and is typed when the session is next back at its prompt\./);
   assert.deepEqual(sent.slice(before), [], 'cancelling an MCP task sent something to a machine');
 });
 
-test('a day on, an MCP task stops following work still going, says so, and an hour after that it is gone', async () => {
+test('a day on, an MCP task stops following work it has heard nothing of, says it cannot tell, and an hour after that it is gone', async () => {
   let clock = Date.now();
   const { core } = await fleet({ now: () => clock });
   const { ask } = serverAs(core, NINA, { now: () => clock });
@@ -318,7 +444,10 @@ test('a day on, an MCP task stops following work still going, says so, and an ho
   clock += MCP_TASK_WORK_MS + 1;
   const late = (await ask(modern(2, 'tasks/get', { taskId }))).result;
   assert.equal(late.status, 'completed');
-  assert.match(late.result.content[0].text, /The message to ninas is still waiting after a day\. This MCP task has stopped following it/);
+  // NOT "STILL WAITING", which nothing said: a day with no word of the
+  // message is a day the fleet cannot tell what became of it (C-5).
+  assert.doesNotMatch(late.result.content[0].text, /still waiting/);
+  assert.match(late.result.content[0].text, /no word in a day of what became of the message to ninas.*This MCP task has stopped following it/s);
   clock += MCP_TASK_TTL_MS;
   assert.deepEqual((await ask(modern(3, 'tasks/get', { taskId }))).error, { code: -32602, message: NO_SUCH_TASK });
 });

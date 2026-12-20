@@ -1323,7 +1323,7 @@ test('a modern request over HTTP is held to its headers, and answered with the s
   assert.deepEqual([nonesuch.status, nonesuch.json.error.code], [404, -32601]);
   const future = { ...MODERN_META, 'io.modelcontextprotocol/protocolVersion': '2099-01-01' };
   const unsupported = await post({ jsonrpc: '2.0', id: 5, method: 'tools/list', params: { _meta: future } }, { 'MCP-Protocol-Version': '2099-01-01', 'Mcp-Method': 'tools/list' });
-  assert.deepEqual([unsupported.status, unsupported.json.error.code, unsupported.json.error.data.supported], [400, -32022, ['2026-07-28']]);
+  assert.deepEqual([unsupported.status, unsupported.json.error.code, unsupported.json.error.data.supported], [400, -32022, ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']]);
   const batch = await post([list], right);
   assert.deepEqual([batch.status, batch.json.error.code], [400, -32600]);
   // A legacy batch from a client that agreed 2025-06-18 or later is refused
@@ -1337,6 +1337,59 @@ test('a modern request over HTTP is held to its headers, and answered with the s
   const elsewhere = await post(list, { ...right, Origin: 'https://evil.example' });
   assert.equal(elsewhere.status, 403);
   assert.equal((await post(list, { ...right, Origin: base })).status, 200);
+});
+
+/**
+ * A coordinator, a credential, and a POST to its `/mcp` with the headers a
+ * modern request carries.
+ *
+ * @param {import('node:test').TestContext} t
+ */
+async function modernPost(t) {
+  const { c, base } = await coordinator(t);
+  const { token } = await c.core.issueClient({ email: 'owner@example.com', name: 'The Owner' }, 'a test');
+  /** @param {any} body @param {Record<string, string>} [headers] */
+  return async (body, headers = {}) => {
+    const res = await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...headers }, body: JSON.stringify(body) });
+    const text = await res.text();
+    return { status: res.status, json: text ? JSON.parse(text) : null };
+  };
+}
+
+test('Anthropic’s own clients may say where they come from, and a look-alike may not', async (t) => {
+  const post = await modernPost(t);
+  const list = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: MODERN_META } };
+  const right = { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list' };
+  // A claude.ai connector may send its Origin, and was refused 403 for
+  // saying where it came from. Named exactly, so a look-alike is still a
+  // page elsewhere.
+  for (const from of ['https://claude.ai', 'https://claude.com', 'https://www.claude.com']) {
+    assert.equal((await post(list, { ...right, Origin: from })).status, 200, from);
+  }
+  for (const from of ['https://claude.ai.evil.example', 'http://claude.ai', 'https://evil-claude.ai']) {
+    assert.equal((await post(list, { ...right, Origin: from })).status, 403, from);
+  }
+
+});
+
+test('an encoded Mcp-Name is held to the name it encodes', async (t) => {
+  const post = await modernPost(t);
+  // AN ENCODED Mcp-Name is the name it encodes (SEP-2243): a value a header
+  // cannot carry as it is arrives as `=?base64?…?=`, and a client may
+  // percent-encode one. Compared as it came, a name it encoded right was
+  // refused as a mismatch.
+  const named = (/** @type {string} */ name, /** @type {string} */ header) => post(
+    { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name, arguments: {}, _meta: MODERN_META } },
+    { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': header },
+  );
+  const tool = 'fleet_list_ü';
+  for (const header of [`=?base64?${Buffer.from(tool).toString('base64')}?=`, encodeURIComponent(tool)]) {
+    const r = await named(tool, header);
+    assert.equal(r.status, 200, `${header}: ${JSON.stringify(r.json).slice(0, 200)}`);
+    assert.notEqual(r.json.error?.code, -32020, header);
+  }
+  const lie = await named(tool, `=?base64?${Buffer.from('fleet_stop').toString('base64')}?=`);
+  assert.deepEqual([lie.status, lie.json.error.code], [400, -32020]);
 });
 
 test('a modern client over HTTP is given an MCP task, and polls it past the 25 seconds one request is allowed', async (t) => {
