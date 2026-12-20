@@ -609,6 +609,11 @@ test('what a checkout says of itself decides the sentence: none yet, several, no
   git(['-C', w.co, 'checkout', '-q', '-b', 'cloud-work']);
   const own = await w.pass();
   assert.deepEqual([own.ok, own.why, own.text], [false, 'same-branch', 'cloud-work is the branch this session is working on. A checkpoint goes to a branch of its own.']);
+  // A TAG OF THE SAME NAME, and git's short name for the branch becomes
+  // "heads/cloud-work". It is still the session's own branch.
+  git(['-C', w.co, 'tag', 'cloud-work']);
+  const tagged = await w.pass();
+  assert.deepEqual([tagged.ok, tagged.why, tagged.text], [false, 'same-branch', 'cloud-work is the branch this session is working on. A checkpoint goes to a branch of its own.']);
   assert.equal(w.pushes(), 0);
 });
 
@@ -782,7 +787,7 @@ test('an origin is a repository on github.com or it is not: every form git takes
 });
 
 test('which checkout: the pinned one where it was, never a different repository that turned up beside it', () => {
-  const c = (/** @type {string} */ where, /** @type {string} */ repo) => ({ where, head: null, branch: 'feature', origin: `https://github.com/${repo}.git` });
+  const c = (/** @type {string} */ where, /** @type {string} */ repo) => ({ where, head: null, ref: 'refs/heads/feature', origin: `https://github.com/${repo}.git` });
   // Pinned to `app`; a second checkout appears. Still `app`.
   const pinned = chooseCheckout([c('app', 'acme/app'), c('docs', 'acme/docs')], { repo: 'acme/app', where: 'app' });
   assert.equal(pinned.ok && pinned.checkout.where, 'app');
