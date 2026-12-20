@@ -22,7 +22,7 @@ import { createInterface } from 'node:readline';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 import { Coordinator } from './helpers/node-coordinator.js';
@@ -140,6 +140,35 @@ async function sessionSocket(t) {
 }
 
 /**
+ * A home and a PATH for the reverse API server, with a stand-in
+ * reverse-api-engineer that answers as the real one does: `list` slowly,
+ * so there is a call to cancel; a first capture that ends at once, since one
+ * job runs at a time; and later ones that end once `finish` is called, with
+ * a client (test/reverse-api-mcp.test.js has the real shapes).
+ *
+ * @param {import('node:test').TestContext} t
+ */
+function reverseApiWorld(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'mcp-wire-rae-'));
+  const bin = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  for (const d of [bin, home]) mkdirSync(d, { recursive: true });
+  const finish = path.join(dir, 'finish');
+  writeFileSync(path.join(bin, 'reverse-api-engineer'), `#!/bin/sh
+case "$1" in
+  list) sleep 30; echo '[]'; exit 0 ;;
+esac
+echo '{"event":"run_started","run_id":"r9"}'
+# The first capture ends at once; the next waits to be told.
+if [ -e '${finish}.first' ]; then while [ ! -e '${finish}' ]; do sleep 0.1; done; else : > '${finish}.first'; fi
+echo '{"event":"result","status":"ok","run_id":"r9","script_path":"/root/.reverse-api/runs/scripts/r9/api_client.py"}'
+`);
+  chmodSync(path.join(bin, 'reverse-api-engineer'), 0o755);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return { env: { HOME: home, PATH: `${bin}:${process.env.PATH}` }, finish: () => writeFileSync(finish, '') };
+}
+
+/**
  * @typedef {object} Server
  * @property {string} name
  * @property {(t: import('node:test').TestContext) => Promise<{ server: ReturnType<typeof stdio>, done?: (ask: ReturnType<typeof stdio>['ask'], said: any) => Promise<void> }>} start
@@ -193,6 +222,34 @@ const SERVERS = [
     unknownTool: -32602,
     slow: { name: 'fleet_session_wait', arguments: { name: 'kid-2', seconds: 600 } },
     task: { name: 'fleet_session_start', arguments: { task: 'write the docs' } },
+  },
+  {
+    name: 'the reverse API, in the browser image (sandbox/reverse-api-mcp.mjs)',
+    start: async (t) => {
+      const world = reverseApiWorld(t);
+      const server = stdio(path.join(root, 'sandbox/reverse-api-mcp.mjs'), world.env);
+      t.after(() => server.close());
+      return {
+        server,
+        // The job ends with a client: the next poll says so, as status would.
+        done: async (ask, said) => {
+          assert.match(said.taskId, /^job-[0-9a-f-]{36}$/, 'a job id an MCP task can use is unguessable');
+          world.finish();
+          /** @type {any} */
+          let r = null;
+          for (let i = 0; i < 50 && r?.result?.status !== 'completed'; i++) {
+            r = await ask('tasks/get', { taskId: said.taskId, _meta: meta(true) });
+            if (r.result?.status !== 'completed') await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          assert.equal(r.result.status, 'completed', JSON.stringify(r));
+          assert.match(r.result.result.content[0].text, /Finished\./);
+          assert.equal(r.result.result.isError, undefined);
+        },
+      };
+    },
+    unknownTool: -32602,
+    slow: { name: 'reverse_api_runs', arguments: {} },
+    task: { name: 'reverse_api_capture', arguments: { goal: 'open roles' } },
   },
 ];
 

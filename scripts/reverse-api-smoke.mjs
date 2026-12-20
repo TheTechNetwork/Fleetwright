@@ -94,6 +94,28 @@ if (runs.isError) die(`reverse_api_runs: ${runs.content[0].text}`);
 console.log(`reverse_api_runs: ${runs.content[0].text.slice(0, 200)}`);
 server.child.kill();
 
+step('2b. the 2026-07-28 revision, and an MCP task from start to end, with no model');
+// As Claude Code speaks to it from 2.1.292: server/discover first, and every
+// request with its version and the client's capabilities in `_meta`
+// (docs/mcp.md, "Two eras"). A job for a run that does not exist ends at
+// once, without a client, which is an MCP task's whole round trip and asks
+// no model anything.
+const modern = mcp('fleetwright-reverse-api-mcp', []);
+const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/tasks': {} } } };
+const discovered = await modern.rpc('server/discover', { _meta: meta }, 120_000);
+if (!discovered.supportedVersions?.includes('2026-07-28') || !discovered.capabilities?.extensions?.['io.modelcontextprotocol/tasks']) die(`server/discover answered ${JSON.stringify(discovered).slice(0, 300)}`);
+const handle = await modern.rpc('tools/call', { name: 'reverse_api_engineer', arguments: { run_id: 'fleetwright-smoke-no-such-run', goal: 'nothing' }, _meta: meta });
+if (handle.resultType !== 'task' || !/^job-[0-9a-f-]{36}$/.test(String(handle.taskId))) die(`reverse_api_engineer answered ${JSON.stringify(handle).slice(0, 300)}, not an MCP task`);
+/** @type {any} */
+let polled = null;
+for (let i = 0; i < 120 && polled?.status !== 'completed'; i++) {
+  polled = await modern.rpc('tasks/get', { taskId: handle.taskId, _meta: meta });
+  if (polled.status !== 'completed') await new Promise((r) => setTimeout(r, 500));
+}
+if (polled?.status !== 'completed' || polled.result?.isError !== true) die(`the MCP task for a job that cannot work ended as ${JSON.stringify(polled).slice(0, 300)}`);
+console.log(`an MCP task ${handle.taskId}: working, then completed: ${polled.result.content[0].text.split('\n').slice(0, 2).join(' ')}`);
+modern.child.kill();
+
 step('3. the skill is where Claude Code reads skills, and the CLI\'s home is in the session\'s volume');
 if (!existsSync('/root/.claude/skills/reverse-api-engineer/SKILL.md')) die('no ~/.claude/skills/reverse-api-engineer/SKILL.md');
 if (readFileSync('/root/.claude/skills/reverse-api-engineer/SKILL.md', 'utf8').split('\n')[1] !== 'name: reverse-api-engineer') die('the skill has no name line');
