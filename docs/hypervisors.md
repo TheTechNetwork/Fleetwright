@@ -68,7 +68,8 @@ What happens, from the phone to a session on a VM:
    minutes after the machine is running with its drivers detected
    (`vdiDelayBeforeRemovingCloudConfigDrive`).
 6. **The machine joins by itself.** `install/fleetwright-vm-join` wipes the
-   drive first, moves the file beside the sidecar's key and starts the
+   drive first, and says *wiped* only when the write took ("How a clone
+   joins", below), moves the file beside the sidecar's key and starts the
    services, which the image left off. The sidecar enrols itself once at
    `/api/enroll/vm` with the ticket, under the name the coordinator derives
    from it (`vm-<ticket id>`). Then it asks for your Claude login over the
@@ -998,7 +999,8 @@ unless the cluster said upgrades are not allowed, and asks the join script
 whether it knows how (`fleetwright-vm-join --can lasting`). An image older
 than this says so on its console (*this image's Fleetwright is too old to
 join as a lasting machine; rebuild the image*) and never joins; it does not
-power off. The join script wipes the drive the join came on where it can,
+power off. The join script wipes the cloud-init drive where it can be
+written and says which it was ("How a clone joins"),
 names the machine, loads KVM if `/dev/kvm` is missing, and runs **root's own
 copy of the installer** (`/usr/local/lib/fleetwright-sidecar/current`, not
 `/opt/fleetwright/current`, which the service user can rewrite) as
@@ -1031,6 +1033,11 @@ so the box clears it on its first look after the hour the token lived.
 Spent once it is gone; presented again while the spend is remembered, it is
 refused and the host it admitted is taken out of the fleet
 (`docs/security.md`, SEC-CRED-5).
+
+**On Xen Orchestra it stays in cloud-init's own copy** of what the machine
+booted from, under `/var/lib/cloud`, readable by root on the machine and by
+whoever can read its disk, for as long as the machine lasts ("How a clone
+joins"). Spent, and after the hour an unknown token like any other.
 
 **Whether it joined** is the hypervisor row's `joined` for each machine:
 `yes`, `no` (the phone says *Joining* within the hour, and *Didn't join*
@@ -1099,9 +1106,10 @@ more than a runner's, because there is no GitHub token beside it: somebody
 holding it before the machine spends it could enrol a machine of their own as
 your temporary host and be started the session you asked for with it. It is
 single use, fifteen minutes at most (as long as the fleet waits for a machine
-kept ready to join), travels only on the machine's cloud-init drive, which
-the machine wipes as its first act and Xen Orchestra destroys after boot, and
-the machine spends it after that wipe, as it boots. **Spent twice is said**:
+kept ready to join), travels on the machine's cloud-init drive, which the
+machine wipes as its first act and Xen Orchestra destroys after boot, and the
+machine spends it after that wipe, as it boots; what cloud-init keeps of it
+is below. **Spent twice is said**:
 the spending is remembered until the ticket would have expired, and the whole
 ticket presented again is refused (`ticket_reused`), recorded as
 `vm.ticket-reused` for you and the fleet's admins, and the host it let in is
@@ -1109,6 +1117,48 @@ taken out of the fleet with what it was running, because nothing can tell the
 machine from a copy of its drive. The same machine presenting it again with
 the same key, after an answer lost on the way back, is answered as before.
 Your Claude login is never on the drive: it is asked for after enrolment.
+
+**What the wipe is, and what it says.** The join script writes zeros over the
+drive and says *wiped the cloud-init drive* only when that write took. Xen
+Orchestra's drive is a disk, and it takes. A drive it cannot write is said as
+that on the machine's console, with why (*is read-only, so it was not wiped*,
+or *could not wipe … the write failed*) and with what a search of the drive
+found, never what is supposed to be on it: *with the ticket still on it* (or
+*the join token*, or *the pin*), *where root here and whoever can read this
+machine's disks on the hypervisor can read it until the drive is taken off the
+machine*; or *a search of it did not find the join this machine was given*.
+It used to say *wiped* whatever the write answered. The machine joins either
+way: what was ever relied on is that a ticket, a join token and a pin are
+each single use and short lived, and that a second spend is refused, said and
+undone. **On Proxmox VE the read-only line is the ordinary one.** The
+cloud-init drive there is a CD-ROM. A session's machine and a lasting one are
+handed their join in `smbios1`, so the search finds none; a cluster's own
+machine is handed its pin in a snippet, which is on the drive until the
+setup removes the snippet, two hours later, and the drive at the machine's
+next restart (`docs/proxmox.md`). Run against loop devices, read-only and
+not, and not yet on a cluster's own CD-ROM or a pool's own drive.
+
+**cloud-init keeps its own copy, which no wipe reaches.** It stores the
+user-data a machine booted from on the machine's own disk, under
+`/var/lib/cloud/instances/<id>/` (`user-data.txt`, `user-data.txt.i`,
+`cloud-config.txt`, and `obj.pkl`, its cache of where the data came from),
+and writes what it made of it under `/run/cloud-init/`
+(`combined-cloud-config.json`): all for root alone. That is read from
+cloud-init's own source and its `var-lib-cloud.txt` (26.2), and not measured
+on a machine. On Xen Orchestra the join file is written from that user-data,
+so the ticket, a lasting machine's join token, or the pin and the secret of a
+pool's own machine, stays in those files once spent, for as long as the
+machine has its disk. Nothing removes it, and removing it is not a small
+thing: `obj.pkl` is what cloud-init restores from at the next boot, by when
+Xen Orchestra has destroyed the drive it would otherwise look for. Who can
+read it is root on that machine and whoever can read its disk on the
+hypervisor, which is the reach each always had. What it is worth to them is
+the second spend above, for as long as the spending is remembered, which is
+until the ticket or the token would have expired, and nothing after; a
+pool's own machine's name is not waited on once it has joined. On Proxmox VE
+the user-data is Proxmox's own (the account, your SSH keys) beside the
+snippet every clone boots with, and holds no join; a cluster's own machine's
+does.
 A runner's ticket cannot be spent at `/api/enroll/vm`, and a VM's cannot be
 spent at `/api/enroll/actions`.
 

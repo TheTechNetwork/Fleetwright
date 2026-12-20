@@ -114,9 +114,18 @@
 // WHAT IT CANNOT SHOW, which is what a hypervisor is still for: a clone made
 // and started (Proxmox VE, Xen Orchestra), the join reaching the guest
 // (SMBIOS serial, the cloud-init drive) and cloud-init reading it, the
-// drive wiped, nested virtualization passed through, the fence or the edge
-// router letting the machine reach the fleet, and the fleet's signed apt
-// repository.
+// drive wiped or said as not (test/lasting-host.test.js runs that against
+// stand-ins; here there is no drive, and one a container could be handed
+// would be a loop device of the runner's own kernel), nested virtualization
+// passed through, the fence or the edge router letting the machine reach the
+// fleet, and the fleet's signed apt repository.
+//
+// AND 4 IS ASKED OF A MACHINE cloud-init DID NOT BOOT. "In no file" is true of
+// what the join script and the installer leave. On Xen Orchestra the token
+// arrives in cloud-init's user-data, and cloud-init keeps its own copy of
+// that on the machine's disk, for root (/var/lib/cloud/instances/<id>/
+// user-data.txt, cloud-config.txt, obj.pkl), which nothing here removes and
+// this run has none of (docs/hypervisors.md, "How a clone joins").
 //
 // Run from the repository root, with its history (the old join script is
 // read from it), as an account that may start privileged containers (root
