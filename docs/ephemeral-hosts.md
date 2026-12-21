@@ -317,6 +317,16 @@ long-lived session this product is otherwise about. If a piece of work needs to
 reach something inside your network, it wants a permanent host — that is not a
 limitation of this feature, it is the line that makes the feature safe.
 
+**What a runner's session leaves behind.** The machine is destroyed with
+everything on it, so work survives only where it was pushed. Two things push
+it without anybody watching: the [archive](./linked-repos.md#the-archive), a
+copy of the console, the conversation and a patch in a private repository of
+the person's own; and [checkpoint commits](./checkpoints.md), which commit the
+session's checkout to a branch of its own repository on an interval, when
+the start asked for them. A runner takes one more checkpoint when a session
+comes back to its prompt and when the machine is told to end, and a job
+killed hard still loses what happened since the last one.
+
 ## What this still does not do
 
 The credential was the blocker. The interaction model is the remaining half, and

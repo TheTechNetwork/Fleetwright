@@ -31,6 +31,23 @@ when that version is cut.
   MCP client needs its own switch first: You, Delegations, "Send messages to
   my sessions". Machines need updating to take one, and say so until then.
 
+- **Checkpoint commits: a session's work pushed to a branch while it runs.**
+  New session has a *Checkpoints* section: choose how often (5, 15, 30
+  minutes or an hour) and name a branch, and the machine commits whatever
+  changed in the session's git checkout and pushes it to that branch of the
+  same repository, on that interval and once more when the session is
+  stopped. It is for work on a machine that ends: a temporary machine takes
+  everything on it when it goes, and this is what is left. It never pushes to
+  main, master, gh-pages or the repository's default branch, never
+  overwrites commits that are not the session's, and leaves files that look
+  like credentials (`.env`, `*.pem`, `id_rsa` and the like) out, saying
+  which. A public repository is refused unless you turn on *Allow a public
+  repository* for that start, because anyone can read what is pushed there.
+  The session's page says when the last one was pushed and to where, or why
+  it was not, and you are told once when they stop getting through. Over
+  MCP, `fleet_start` takes `checkpoint: { every: "15m", branch:
+  "cloud-work" }`. Needs the machine, the fleet and the app at protocol 35,
+  and git on the machine; it is not offered toward a Windows machine.
 - **A machine's sessions no longer reach its own network unless whoever
   runs it says so.** Behind the egress limit, a site whose name leads to the
   machine's LAN, its Tailscale or carrier-grade NAT addresses, or IPv6 local

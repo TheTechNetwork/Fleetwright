@@ -75,6 +75,11 @@ work left either was a person reading `peek` before the clock ran out. A
 returning beta tester recovered their output by luck. The archive is the exit
 that does not need anybody watching.
 
+It is a copy for reading afterwards: a console, a transcript, a patch, in a
+private repository of the person's own. Work that should carry on as commits
+on a branch of the session's own repository is what
+[checkpoint commits](checkpoints.md) are for, and a session may have both.
+
 ### Where it is decided
 
 `start` gained `archive` (protocol 11, `since: 11`): the starter's own archive
@@ -105,7 +110,7 @@ memory twice, so no request carries more than 5MB; bigger files are cut into
 pieces of that size. Every push also works out each piece's git id and sends
 only the ones the branch's last commit does not already hold. A transcript only
 grows at its end, so a long conversation costs one new piece per push rather
-than the whole of it, and an idle session's checkpoint sends nothing.
+than the whole of it, and an idle session's ten-minute push sends nothing.
 
 `git checkout <workspace.commit>` and then `git apply --binary workspace.patch` puts
 the workspace back; the commit is in `session.json`, and the README names it.
@@ -122,7 +127,7 @@ does.
 |---|---|
 | before `stop`, `forget` and `purge` | the container is about to go. The stop waits up to 150 seconds for the push and goes ahead whatever it says; the reply carries both |
 | each time it comes back to its prompt | a turn just ended, so the transcript has something new. At most once a minute: turns that end inside the minute are pushed together when it is up |
-| every ten minutes while it runs | a runner is killed when its job ends and nothing gets to run first; a checkpoint ten minutes old is the bound on what it can take with it. A checkpoint that would commit the tree the branch already holds commits nothing |
+| every ten minutes while it runs | a runner is killed when its job ends and nothing gets to run first; a push ten minutes old is the bound on what it can take with it. A push that would commit the tree the branch already holds commits nothing |
 | when a runner's hub is told to stop | best effort, for twenty seconds, before the job takes the machine. A permanent box's sessions outlive a hub restart, so it pushes nothing then |
 | `/archive <name>` on the box | now |
 
@@ -193,7 +198,7 @@ They come back, type the name, and Check and link says what is still missing.
   to push with, for the same reason it cannot clone private code there. The
   push says so on the session's page; on a permanent box with the person's
   connection it works.
-- **A runner killed hard** loses what happened since its last checkpoint, at
+- **A runner killed hard** loses what happened since its last push, at
   most ten minutes. GitHub gives a cancelled job's steps a few seconds and a
   job that ran out of time none.
 - **A workspace over 50MB of changes, or a conversation over 64MB,** is left

@@ -812,6 +812,25 @@ machine of the fleet, through the coordinator.
   repository only inside `FLEETWRIGHT_GITHUB_MINT_OWNERS` (outside it, a
   runner check is answered for a public repository and nothing else), so the
   App's key is not an oracle over which private repositories exist elsewhere.
+- **A session's checkpoints** (`start.checkpointBranch`,
+  [checkpoints.md](./checkpoints.md)) are **not** the coordinator's to set,
+  unlike the archive: the branch, the interval and whether a public
+  repository is allowed are three parameters of the start, signed with it.
+  On a box that takes only what a person signed, a compromised coordinator
+  that adds one, or turns `checkpointPublic` to `yes`, breaks the signature
+  and the start is refused; a grant covers a checkpoint only when it names
+  each checkpoint parameter the start carries, and a session's own grant
+  covers none (`delegationGap`). On a box that takes unsigned work it can add
+  them, as it can add anything. What bounds it there is the host's: the push
+  is made with the session owner's own credential, to the origin of the
+  checkout the session itself cloned, pinned at first sight, never to
+  `main`, `master`, `gh-pages` or the default branch, never forced, and
+  never to a public repository unless the start said so. So the most it
+  gains is a branch of the session's own work in a repository its owner can
+  already push to; and with `checkpointPublic` forged on an unsigning box,
+  that work published where the session's checkout already came from. It
+  cannot aim a checkpoint at a repository of its choosing: no parameter
+  names one.
 - **A lab is an interface on the edge router, and its session holds no key**
   (`docs/hypervisors.md`, "Labs"). Lab networks are made by the policy job
   with the admin sign-in, attached to the edge, and given rules in its
@@ -1328,6 +1347,27 @@ the sessions below it, at most six asks a minute
 on, and each child holds the same bound as its parent. A session nobody
 let start sessions is answered that it was not, by its hook socket, which
 judges by the session's record and not by anything it says.
+
+**A session with checkpoints cannot make the machine run its code, read
+its token, or push somewhere else** (SEC-CKPT-1,
+[checkpoints.md](./checkpoints.md)). The machine reads the session's
+checkout to commit it, and the session wrote every byte of that checkout,
+its `.git` included. So the commit is built in a git directory the machine
+owns, which borrows the session's objects and never reads its `.git/config`
+as configuration: a hook, an alias, `core.fsmonitor`, `core.sshCommand`, a
+clean or smudge filter and an `include` run nothing. In a container that
+build has the workspace read-only, no network, no capability and no token,
+and a `PATH` the session's files are not on; the token stays in the hub,
+which uploads the pack itself. What the session does control is what is in
+the checkout, and so what is pushed: it can put a secret it holds into a
+file, and on a start that allowed a public repository that file is
+published. It cannot turn that switch on (it is signed with the start), it
+cannot change which repository (the origin is pinned at first sight, and a
+changed one is refused), and it cannot reach `main` or the default branch.
+It can fill the branch with junk, 100MB a push at most. **What is not
+closed:** git still parses objects and an index the session wrote, in a
+container with nothing to reach and nothing to steal, or on a machine that
+runs sessions directly as the same user the session already is.
 
 **A session that rewrites its own container gains nothing from the hub by
 it.** No hub action runs a program from a session's container: a phone's page
@@ -2868,6 +2908,16 @@ Hold a change against this. If a box is unchecked, the change is not done.
 - [ ] File mode `0600`/`0700` and re-checked on read (SEC-CRED-3, close G5).
 - [ ] Rotation actually reaches every copy, or the doc says it does not (avoid G2).
 
+**Adding something the machine does to a session's files on its own**
+- [ ] It runs no program, hook or configuration the session wrote: a git
+      directory of the machine's own, never `git -C <the session's checkout>`
+      (SEC-CKPT-1).
+- [ ] What reads the session's files holds no credential and no network, and
+      what holds the credential reads none of the session's files.
+- [ ] Where it sends them is fixed before the session could change it, or a
+      change is refused in a sentence.
+- [ ] Anything that could publish is off unless a person signed it on.
+
 **Adding a surface that logs**
 - [ ] Command lines pass through `redactCommandLine` before any log call
       (SEC-LOG-1).
@@ -2929,6 +2979,7 @@ a `secret`-typed param appears in `SECRET_FROM`.
 | SEC-LOG-1 | One redaction table; new secret commands added to it |
 | SEC-BUILD-1 | Security-relevant dependencies pinned |
 | SEC-RELAY-1 | The relay can deny and originate, never read; a phone answers only what its own key opened, in the words it holds (G15; iOS still draws a forgery's buttons and refuses the press) |
+| SEC-CKPT-1 | A checkpoint is built without the session's git configuration, a token or a network, and pushed by the hub: never forced, never to the default branch, never to a public repository the start did not allow, never to a repository other than the one pinned |
 | SEC-TREE-1 | A session starts sessions only under its person's spawn grant, which the box checks in every signature mode; the coordinator holds depth, the fleet's day and the model, the box seven days, mode, its own day, members and tree scope (G17) |
 
 ---

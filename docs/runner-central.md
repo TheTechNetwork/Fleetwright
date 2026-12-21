@@ -783,7 +783,14 @@ Cloudflare stays not built until it offers something narrower.
 **Windows runners get no repository tokens.** The runner's broker is a unix
 socket and Node on Windows listens on a named pipe; that workflow has not yet
 been shown to host a session at all, so a second transport waits on the first
-proof.
+proof. So a session there has no [checkpoint commits](./checkpoints.md)
+either: a start that asks for them toward a new Windows machine is refused
+when it is asked for, in a sentence.
+
+**A checkpoint from a runner cannot change a workflow file.** The token
+minted for a runner has no `workflows` permission, so GitHub refuses a push
+that adds or changes anything under `.github/workflows`, and the session's
+page says so in GitHub's words. Everything else in the checkout goes.
 
 **Completion is reported, as the return to the prompt.** A runner session that
 has finished used to look exactly like an idle one, and it mattered more here
