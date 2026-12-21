@@ -90,8 +90,11 @@ test('both phones offer the members an MCP client may start as, none chosen unti
   assert.ok(androidSet, 'Android has no switch for a member an MCP client may start as');
   assert.match(android, new RegExp(`var ${androidSet} by remember \\{ mutableStateOf\\(setOf<String>\\(\\)\\) \\}`), 'Android starts with a member already chosen');
   // And what is turned on is what the grant is asked to name.
-  assert.match(ios, new RegExp(`\\.allowMCP\\(days: \\w+, members: Array\\(${iosSet}\\)\\)`));
-  assert.match(android, new RegExp(`\\.allowMcp\\(\\w+, ${androidSet}\\.toList\\(\\)\\)`));
+  // The members chosen, and after them whether the grant for sending
+  // messages is wanted too (test/send-ios-in-apps.test.js and its Android
+  // twin hold that switch).
+  assert.match(ios, new RegExp(`\\.allowMCP\\(days: \\w+, members: Array\\(${iosSet}\\)(?:, send: \\w+)?\\)`));
+  assert.match(android, new RegExp(`\\.allowMcp\\(\\w+, ${androidSet}\\.toList\\(\\)(?:, \\w+)?\\)`));
 });
 
 // THE BYTES. `members` is a key of the grant, so it is in what the phone signs

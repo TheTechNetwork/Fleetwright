@@ -59,6 +59,12 @@ final class Outbox {
     ///
     /// `link`, `renew` and `connect` are absent for a different and stronger
     /// reason: they carry or mint credentials. A queue is a file on a phone.
+    ///
+    /// `send` IS ABSENT FOR BOTH REASONS AT ONCE. A message typed into a
+    /// session an hour after it was written lands in different work than it
+    /// was written for, and held, its words would sit in that file. A send
+    /// that cannot reach the fleet says so, and the words stay in the field
+    /// they were typed in (SessionView, `send`).
     static let holdable: Set<String> = [
         "start", "stop", "resume", "forget", "restore", "purge", "answer",
         "writefile", "copyfile", "deletefile",
