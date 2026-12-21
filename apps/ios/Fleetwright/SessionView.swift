@@ -238,6 +238,16 @@ struct SessionView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
+            // ITS CHECKPOINT COMMITS (protocol 35): where they go and how the
+            // last one went. One that was not pushed is said in words, the
+            // machine's own, and in the error colour, never in colour alone.
+            if let line = session.checkpointLine() {
+                Text(line)
+                    .fleetType(.micro)
+                    .foregroundStyle(session.checkpointOk == false ? Design.Palette.bad : Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
             // WHICH SESSION STARTED IT, for one a session started (protocol
             // 26, docs/session-trees.md). Nothing for any other.
             if let startedBy = SessionTrees.startedBy(session.treeParent) {

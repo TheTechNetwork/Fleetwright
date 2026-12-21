@@ -67,6 +67,11 @@ struct StartRequest {
     /// and its grant when it is sent (Fleet.start), or nil for none. Never
     /// toward a new machine.
     var spawn: SessionTrees.Ask? = nil
+    /// CHECKPOINT COMMITS (protocol 35, docs/checkpoints.md): the branch its
+    /// checkout is pushed to, how often, and whether a public repository is
+    /// allowed, signed with the start; or nil for none. It travels to a new
+    /// machine too, held with the start that machine is for.
+    var checkpoint: Checkpoints.Ask? = nil
     /// THE ENGINE A SESSION OF YOUR OWN RUNS ON (protocol 25), as the line
     /// a start carries in `engines` (OwnEngine.line), or nil for Claude
     /// Code. Never with `member`: a member's session runs on its own list.
@@ -221,6 +226,15 @@ struct StartSheet: View {
     @State private var spawnOn = false
     @State private var spawnDays = SessionTrees.daysDefault
     @State private var spawnPerDay = SessionTrees.perDayDefault
+    /// The protocol the fleet says it speaks, or nil when it has not said.
+    /// Checkpoints are offered from 35 only: an older fleet would take the
+    /// start and drop the setting (Checkpoints.offer).
+    @State private var fleetSpeaks: Int?
+    /// Checkpoints: minutes between them, where 0 is off, the branch they go
+    /// to, and whether a public repository is allowed. Off until chosen.
+    @State private var checkpointEvery = 0
+    @State private var checkpointBranch = ""
+    @State private var checkpointPublic = false
 
     /// Whom the session runs as, by id: the member this sheet was opened
     /// for, or the one chosen under As. Empty is the person themselves.
@@ -419,6 +433,30 @@ struct StartSheet: View {
         SessionTrees.offer(answered: spawning != nil, unread: spawningUnread, claudeCode: runsClaudeCode, newMachine: chosenPlatform != nil,
                            chosen: host.isEmpty ? nil : offeredHosts.first(where: { $0.hostId == host }),
                            reachable: reachableHosts)
+    }
+
+    /// Whether Checkpoints is offered, says why not, or is not drawn
+    /// (Checkpoints.offer). A member's session is never sent to a new
+    /// machine, so the platform chosen counts only for your own.
+    private var checkpointOffer: Checkpoints.Offer {
+        Checkpoints.offer(fleetSpeaks: fleetSpeaks, newPlatform: chosenMember.isEmpty ? chosenPlatform : nil,
+                          chosen: host.isEmpty ? nil : offeredHosts.first(where: { $0.hostId == host }).map { Checkpoints.Machine($0) },
+                          reachable: reachableHosts.map { Checkpoints.Machine($0) })
+    }
+
+    /// The checkpoint the start goes with: only while the section is drawn
+    /// and on, and only with a branch that can be used.
+    private var checkpointSent: Checkpoints.Ask? {
+        guard checkpointOffer == .drawn, checkpointEvery > 0, Checkpoints.branchProblem(checkpointBranch) == nil else { return nil }
+        return Checkpoints.Ask(branch: checkpointBranch.trimmingCharacters(in: .whitespacesAndNewlines),
+                               every: checkpointEvery, allowPublic: checkpointPublic)
+    }
+
+    /// Whether Start can be pressed on checkpoints' account: not while they
+    /// are on with no branch to go to, which the section says in words.
+    /// Starting without them would be starting something else.
+    private var checkpointStartable: Bool {
+        checkpointOffer != .drawn || checkpointEvery == 0 || Checkpoints.branchProblem(checkpointBranch) == nil
     }
 
     /// The permission mode the start is sent with, which its sessions take:
@@ -903,6 +941,18 @@ struct StartSheet: View {
                     machineWithOwn: machineWithOwnSpawn
                 )
 
+                // CHECKPOINTS, after what the session may do and before what
+                // a new machine needs: its checkout pushed to a branch of its
+                // own on an interval. Drawn only where the fleet and the
+                // machine can do it; elsewhere the one sentence that says
+                // why (Checkpoints.offer).
+                CheckpointStartSection(
+                    offer: checkpointOffer,
+                    every: $checkpointEvery,
+                    branch: $checkpointBranch,
+                    allowPublic: $checkpointPublic
+                )
+
                 // ASKED WHERE IT MATTERS. A runner fetches its owner's Claude
                 // login when it joins; with none kept it falls back to the
                 // runner repository's API key, and with neither it refuses the
@@ -993,6 +1043,10 @@ struct StartSheet: View {
                     spawningUnread = true
                 }
                 signs = DeviceSigning(settings: settings).signs
+                // WHAT THE FLEET SPEAKS, for whether a checkpoint can be
+                // asked for at all. A failure is cannot tell, and then it is
+                // not offered (C-5).
+                fleetSpeaks = try? await fleet.speaks()
                 standby = try? await fleet.vmStandby()
                 if canStartMachine || !images.isEmpty { claude = await claudeKept(settings) }
             }
@@ -1024,6 +1078,10 @@ struct StartSheet: View {
                     Button { start() } label: { Label("Start", systemImage: "play.fill") }
                         .buttonStyle(.fleetPrimary)
                         .disabled(!settings.configured || !ownStartable)
+                        // NOR WHILE CHECKPOINTS ARE ON WITH NO BRANCH TO GO
+                        // TO, which their section says in words. Disabling
+                        // only ever adds: either one holds the button.
+                        .disabled(!checkpointStartable)
                         .padding(.horizontal, Design.Space.groupTight)
                         .padding(.vertical, Design.Space.inside)
                         .background(Design.Palette.bg)
@@ -1126,6 +1184,8 @@ struct StartSheet: View {
                                      member: chosenMember.isEmpty ? nil : chosenMember, engines: read.engines ?? "")
                 }
                 : nil,
+            // CHECKPOINTS, only while the section is drawn and on.
+            checkpoint: checkpointSent,
             // YOUR OWN SESSION'S ENGINE, and only when the row was asked:
             // never with a member and never toward a new machine.
             engines: asksEngine ? OwnEngine.line(engine: ownEngineSent, model: ownModel) : nil

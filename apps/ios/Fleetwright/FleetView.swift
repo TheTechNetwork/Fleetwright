@@ -690,6 +690,9 @@ struct FleetView: View {
             if let brief = request.brief { start["brief"] = brief }
             if let mode = request.mode { start["mode"] = mode }
             if let task = request.task { start["task"] = task }
+            // ITS CHECKPOINT SETTING, held with the rest and signed into the
+            // grant for the start this becomes (Fleet.heldStartKeys).
+            if let checkpoint = request.checkpoint { start.merge(checkpoint.params) { _, new in new } }
             Task {
                 do {
                     let reply = try await Fleet(settings: settings)
@@ -734,6 +737,7 @@ struct FleetView: View {
                     secret: request.secret,
                     task: request.task,
                     spawn: request.spawn,
+                    checkpoint: request.checkpoint,
                     engines: request.engines,
                     member: request.member
                 )

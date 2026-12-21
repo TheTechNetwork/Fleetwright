@@ -1,0 +1,710 @@
+{
+  "$comment": [
+    "Checkpoint commits on both phones (protocol 35, docs/checkpoints.md): the line on a session's page,",
+    "which branch names New session takes, and whether its Checkpoints section is offered.",
+    "",
+    "ONE FILE, THREE READERS. CheckpointTests.swift runs Checkpoints.swift against it, CheckpointTest.kt",
+    "runs Checkpoints.kt, and test/checkpoint-in-apps.test.js holds `branches` to CHECKPOINT_BRANCH_RE,",
+    "the rule the fleet and every machine enforce. The rules are written twice, once per phone; a table",
+    "of inputs and answers is the only parity a text search cannot fake.",
+    "",
+    "`now` is the phone's clock for every line. `offer` is `drawn`, `nothing`, or the one sentence said",
+    "in place of the section. `problem` is null for a branch a checkpoint can use, `name-one` for none",
+    "or a name never used, `not-a-name` for one git or GitHub would not take."
+  ],
+  "now": 1800000000000,
+  "lines": [
+    {
+      "why": "a session with no checkpoints draws nothing: none is not 'none pushed'",
+      "said": {
+        "branch": null,
+        "every": null,
+        "public": null,
+        "repo": null,
+        "at": null,
+        "ok": null,
+        "pushedAt": null,
+        "commit": null,
+        "text": null
+      },
+      "line": null
+    },
+    {
+      "why": "before the machine has tried once, it says so and never implies one landed",
+      "said": {
+        "branch": "cloud-work",
+        "every": 15,
+        "public": null,
+        "repo": null,
+        "at": null,
+        "ok": null,
+        "pushedAt": null,
+        "commit": null,
+        "text": null
+      },
+      "line": "Checkpoints to cloud-work every 15 minutes. Nothing pushed yet."
+    },
+    {
+      "why": "an interval the machine did not send is the default, 15",
+      "said": {
+        "branch": "cloud-work",
+        "every": null,
+        "public": null,
+        "repo": null,
+        "at": null,
+        "ok": null,
+        "pushedAt": null,
+        "commit": null,
+        "text": null
+      },
+      "line": "Checkpoints to cloud-work every 15 minutes. Nothing pushed yet."
+    },
+    {
+      "why": "the switch is said on the session's page, where somebody would look for it",
+      "said": {
+        "branch": "wip/nina",
+        "every": 60,
+        "public": true,
+        "repo": null,
+        "at": null,
+        "ok": null,
+        "pushedAt": null,
+        "commit": null,
+        "text": null
+      },
+      "line": "Checkpoints to wip/nina every 60 minutes. Nothing pushed yet. A public repository is allowed."
+    },
+    {
+      "why": "still waiting for a checkout is the machine's own sentence, and not a failure",
+      "said": {
+        "branch": "cloud-work",
+        "every": 15,
+        "public": null,
+        "repo": null,
+        "at": 1799999880000,
+        "ok": null,
+        "pushedAt": null,
+        "commit": null,
+        "text": "Nothing to checkpoint yet: the session has not cloned a repository into its workspace."
+      },
+      "line": "Nothing to checkpoint yet: the session has not cloned a repository into its workspace."
+    },
+    {
+      "why": "a clean checkout was looked at and nothing was pushed: still nothing pushed",
+      "said": {
+        "branch": "cloud-work",
+        "every": 5,
+        "public": null,
+        "repo": "acme/app",
+        "at": 1799999940000,
+        "ok": true,
+        "pushedAt": null,
+        "commit": null,
+        "text": "Nothing had changed since the last checkpoint on cloud-work."
+      },
+      "line": "Checkpoints to cloud-work every 5 minutes. Nothing pushed yet."
+    },
+    {
+      "why": "pushed: when, where and which commit, from what the machine recorded",
+      "said": {
+        "branch": "cloud-work",
+        "every": 15,
+        "public": null,
+        "repo": "acme/app",
+        "at": 1799999280000,
+        "ok": true,
+        "pushedAt": 1799999280000,
+        "commit": "3f9a2c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "text": "Pushed a checkpoint to cloud-work in acme/app (3f9a2c1)."
+      },
+      "line": "Checkpoint pushed 12 minutes ago to cloud-work in acme/app (3f9a2c1)."
+    },
+    {
+      "why": "a later look that found nothing new still says the push that landed",
+      "said": {
+        "branch": "cloud-work",
+        "every": 15,
+        "public": null,
+        "repo": "acme/app",
+        "at": 1799999940000,
+        "ok": true,
+        "pushedAt": 1799989200000,
+        "commit": "3f9a2c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "text": "Nothing had changed since the last checkpoint on cloud-work."
+      },
+      "line": "Checkpoint pushed 3 hours ago to cloud-work in acme/app (3f9a2c1)."
+    },
+    {
+      "why": "one minute and one hour are singular; under a minute is just now",
+      "said": {
+        "branch": "cloud-work",
+        "every": 15,
+        "public": null,
+        "repo": "acme/app",
+        "at": 1799999970000,
+        "ok": true,
+        "pushedAt": 1799999970000,
+        "commit": "3f9a2c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "text": null
+      },
+      "line": "Checkpoint pushed just now to cloud-work in acme/app (3f9a2c1)."
+    },
+    {
+      "why": "one minute",
+      "said": {
+        "branch": "cloud-work",
+        "every": null,
+        "public": null,
+        "repo": "acme/app",
+        "at": 1799999940000,
+        "ok": true,
+        "pushedAt": 1799999940000,
+        "commit": "3f9a2c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "text": null
+      },
+      "line": "Checkpoint pushed 1 minute ago to cloud-work in acme/app (3f9a2c1)."
+    },
+    {
+      "why": "one hour",
+      "said": {
+        "branch": "cloud-work",
+        "every": null,
+        "public": null,
+        "repo": "acme/app",
+        "at": 1799996400000,
+        "ok": true,
+        "pushedAt": 1799996400000,
+        "commit": "3f9a2c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "text": null
+      },
+      "line": "Checkpoint pushed 1 hour ago to cloud-work in acme/app (3f9a2c1)."
+    },
+    {
+      "why": "two days and more are days",
+      "said": {
+        "branch": "cloud-work",
+        "every": null,
+        "public": null,
+        "repo": "acme/app",
+        "at": 1799820000000,
+        "ok": true,
+        "pushedAt": 1799820000000,
+        "commit": "3f9a2c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "text": null
+      },
+      "line": "Checkpoint pushed 2 days ago to cloud-work in acme/app (3f9a2c1)."
+    },
+    {
+      "why": "a clock behind the machine's is just now, never a time ahead",
+      "said": {
+        "branch": "cloud-work",
+        "every": null,
+        "public": null,
+        "repo": "acme/app",
+        "at": 1800000300000,
+        "ok": true,
+        "pushedAt": 1800000300000,
+        "commit": "3f9a2c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "text": null
+      },
+      "line": "Checkpoint pushed just now to cloud-work in acme/app (3f9a2c1)."
+    },
+    {
+      "why": "pushed and public allowed",
+      "said": {
+        "branch": "cloud-work",
+        "every": 15,
+        "public": true,
+        "repo": "acme/site",
+        "at": 1799999280000,
+        "ok": true,
+        "pushedAt": 1799999280000,
+        "commit": "3f9a2c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "text": null
+      },
+      "line": "Checkpoint pushed 12 minutes ago to cloud-work in acme/site (3f9a2c1). A public repository is allowed."
+    },
+    {
+      "why": "refused before any landed: the machine's sentence, and no push is claimed",
+      "said": {
+        "branch": "cloud-work",
+        "every": 15,
+        "public": null,
+        "repo": "acme/site",
+        "at": 1799999940000,
+        "ok": false,
+        "pushedAt": null,
+        "commit": null,
+        "text": "acme/site is public, and this session was not started with “Allow a public repository”, so nothing was pushed: anyone can read what is pushed there."
+      },
+      "line": "Checkpoint not pushed: acme/site is public, and this session was not started with “Allow a public repository”, so nothing was pushed: anyone can read what is pushed there."
+    },
+    {
+      "why": "failed after one landed: the failure first, then the last one that did",
+      "said": {
+        "branch": "cloud-work",
+        "every": 15,
+        "public": null,
+        "repo": "acme/app",
+        "at": 1799999940000,
+        "ok": false,
+        "pushedAt": 1799997180000,
+        "commit": "3f9a2c1d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "text": "GitHub could not be reached, so nothing was pushed."
+      },
+      "line": "Checkpoint not pushed: GitHub could not be reached, so nothing was pushed. Last pushed 47 minutes ago."
+    },
+    {
+      "why": "a failure with no sentence says that, never a guess at the reason",
+      "said": {
+        "branch": "cloud-work",
+        "every": null,
+        "public": null,
+        "repo": "acme/app",
+        "at": 1799999940000,
+        "ok": false,
+        "pushedAt": null,
+        "commit": null,
+        "text": null
+      },
+      "line": "Checkpoint not pushed: The machine did not say why."
+    },
+    {
+      "why": "a commit that is not one is not shown as pushed",
+      "said": {
+        "branch": "cloud-work",
+        "every": 30,
+        "public": null,
+        "repo": "acme/app",
+        "at": 1799999940000,
+        "ok": true,
+        "pushedAt": 1799999940000,
+        "commit": "abc",
+        "text": null
+      },
+      "line": "Checkpoints to cloud-work every 30 minutes. Nothing pushed yet."
+    }
+  ],
+  "branches": [
+    {
+      "typed": "cloud-work",
+      "problem": null
+    },
+    {
+      "typed": "  cloud-work  ",
+      "problem": null
+    },
+    {
+      "typed": "wip/nina",
+      "problem": null
+    },
+    {
+      "typed": "feature/v1.2_x",
+      "problem": null
+    },
+    {
+      "typed": "Main-2",
+      "problem": null
+    },
+    {
+      "typed": "a",
+      "problem": null
+    },
+    {
+      "typed": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "problem": null
+    },
+    {
+      "typed": "",
+      "problem": "name-one"
+    },
+    {
+      "typed": "   ",
+      "problem": "name-one"
+    },
+    {
+      "typed": "main",
+      "problem": "name-one"
+    },
+    {
+      "typed": "Master",
+      "problem": "name-one"
+    },
+    {
+      "typed": "HEAD",
+      "problem": "name-one"
+    },
+    {
+      "typed": "gh-pages",
+      "problem": "name-one"
+    },
+    {
+      "typed": "refs/heads/x",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "a..b",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "a//b",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "a/.b",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "a.lock",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "a.lock/b",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "a/",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "a.",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "-a",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": ".a",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "/a",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "_a",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "my branch",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "a~b",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "café",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "problem": "not-a-name"
+    },
+    {
+      "typed": "a:b",
+      "problem": "not-a-name"
+    }
+  ],
+  "offers": [
+    {
+      "why": "a fleet that did not say what it speaks is not offered: it may drop the setting",
+      "fleetSpeaks": null,
+      "newPlatform": null,
+      "chosen": {
+        "hostId": "deb132",
+        "checkpoints": true,
+        "why": null,
+        "speaks": 35
+      },
+      "reachable": [
+        {
+          "hostId": "deb132",
+          "checkpoints": true,
+          "why": null,
+          "speaks": 35
+        }
+      ],
+      "offer": "nothing"
+    },
+    {
+      "why": "a fleet on 34 would start the session and drop the setting, whatever the machine says",
+      "fleetSpeaks": 34,
+      "newPlatform": null,
+      "chosen": {
+        "hostId": "deb132",
+        "checkpoints": true,
+        "why": null,
+        "speaks": 35
+      },
+      "reachable": [
+        {
+          "hostId": "deb132",
+          "checkpoints": true,
+          "why": null,
+          "speaks": 35
+        }
+      ],
+      "offer": "nothing"
+    },
+    {
+      "why": "the fleet on 35 and the machine chosen says it can",
+      "fleetSpeaks": 35,
+      "newPlatform": null,
+      "chosen": {
+        "hostId": "deb132",
+        "checkpoints": true,
+        "why": null,
+        "speaks": 35
+      },
+      "reachable": [
+        {
+          "hostId": "deb132",
+          "checkpoints": true,
+          "why": null,
+          "speaks": 35
+        }
+      ],
+      "offer": "drawn"
+    },
+    {
+      "why": "a later fleet is still one that carries it",
+      "fleetSpeaks": 36,
+      "newPlatform": null,
+      "chosen": {
+        "hostId": "deb132",
+        "checkpoints": true,
+        "why": null,
+        "speaks": 36
+      },
+      "reachable": [
+        {
+          "hostId": "deb132",
+          "checkpoints": true,
+          "why": null,
+          "speaks": 36
+        }
+      ],
+      "offer": "drawn"
+    },
+    {
+      "why": "the machine chosen has no git",
+      "fleetSpeaks": 35,
+      "newPlatform": null,
+      "chosen": {
+        "hostId": "deb132",
+        "checkpoints": false,
+        "why": "no-git",
+        "speaks": 35
+      },
+      "reachable": [
+        {
+          "hostId": "deb132",
+          "checkpoints": false,
+          "why": "no-git",
+          "speaks": 35
+        }
+      ],
+      "offer": "deb132 has no git installed, so it cannot push checkpoints."
+    },
+    {
+      "why": "the machine chosen is Windows",
+      "fleetSpeaks": 35,
+      "newPlatform": null,
+      "chosen": {
+        "hostId": "win11",
+        "checkpoints": false,
+        "why": "windows",
+        "speaks": 35
+      },
+      "reachable": [
+        {
+          "hostId": "win11",
+          "checkpoints": false,
+          "why": "windows",
+          "speaks": 35
+        }
+      ],
+      "offer": "win11 is a Windows machine, which is given no repository tokens yet, so it cannot push checkpoints."
+    },
+    {
+      "why": "it cannot, and gave a reason this phone does not know: said plainly, no reason invented",
+      "fleetSpeaks": 35,
+      "newPlatform": null,
+      "chosen": {
+        "hostId": "deb132",
+        "checkpoints": false,
+        "why": "something-new",
+        "speaks": 35
+      },
+      "reachable": [
+        {
+          "hostId": "deb132",
+          "checkpoints": false,
+          "why": "something-new",
+          "speaks": 35
+        }
+      ],
+      "offer": "deb132 cannot push checkpoints."
+    },
+    {
+      "why": "the machine chosen is older than 35",
+      "fleetSpeaks": 35,
+      "newPlatform": null,
+      "chosen": {
+        "hostId": "old-box",
+        "checkpoints": null,
+        "why": null,
+        "speaks": 34
+      },
+      "reachable": [
+        {
+          "hostId": "old-box",
+          "checkpoints": null,
+          "why": null,
+          "speaks": 34
+        }
+      ],
+      "offer": "old-box is too old to push checkpoints. Update fleetwright on it."
+    },
+    {
+      "why": "on 35 and has not said is 'has not said', never 'cannot'",
+      "fleetSpeaks": 35,
+      "newPlatform": null,
+      "chosen": {
+        "hostId": "quiet",
+        "checkpoints": null,
+        "why": null,
+        "speaks": 35
+      },
+      "reachable": [
+        {
+          "hostId": "quiet",
+          "checkpoints": null,
+          "why": null,
+          "speaks": 35
+        }
+      ],
+      "offer": "quiet has not said whether it can push checkpoints."
+    },
+    {
+      "why": "a machine that never said what it speaks has not said this either",
+      "fleetSpeaks": 35,
+      "newPlatform": null,
+      "chosen": {
+        "hostId": "quiet",
+        "checkpoints": null,
+        "why": null,
+        "speaks": null
+      },
+      "reachable": [
+        {
+          "hostId": "quiet",
+          "checkpoints": null,
+          "why": null,
+          "speaks": null
+        }
+      ],
+      "offer": "quiet has not said whether it can push checkpoints."
+    },
+    {
+      "why": "wherever fits, and one machine it could land on can",
+      "fleetSpeaks": 35,
+      "newPlatform": null,
+      "chosen": null,
+      "reachable": [
+        {
+          "hostId": "old-box",
+          "checkpoints": null,
+          "why": null,
+          "speaks": 34
+        },
+        {
+          "hostId": "deb132",
+          "checkpoints": true,
+          "why": null,
+          "speaks": 35
+        }
+      ],
+      "offer": "drawn"
+    },
+    {
+      "why": "wherever fits, and none it could land on can",
+      "fleetSpeaks": 35,
+      "newPlatform": null,
+      "chosen": null,
+      "reachable": [
+        {
+          "hostId": "old-box",
+          "checkpoints": null,
+          "why": null,
+          "speaks": 34
+        },
+        {
+          "hostId": "win11",
+          "checkpoints": false,
+          "why": "windows",
+          "speaks": 35
+        }
+      ],
+      "offer": "No machine this could land on can push checkpoints."
+    },
+    {
+      "why": "wherever fits with no machine at all: nothing to say of none",
+      "fleetSpeaks": 35,
+      "newPlatform": null,
+      "chosen": null,
+      "reachable": [],
+      "offer": "nothing"
+    },
+    {
+      "why": "a new Linux machine will be given a repository token",
+      "fleetSpeaks": 35,
+      "newPlatform": "linux",
+      "chosen": null,
+      "reachable": [],
+      "offer": "drawn"
+    },
+    {
+      "why": "a new macOS machine the same",
+      "fleetSpeaks": 35,
+      "newPlatform": "macos",
+      "chosen": null,
+      "reachable": [],
+      "offer": "drawn"
+    },
+    {
+      "why": "a new Android emulator is a Linux runner",
+      "fleetSpeaks": 35,
+      "newPlatform": "android",
+      "chosen": null,
+      "reachable": [],
+      "offer": "drawn"
+    },
+    {
+      "why": "a machine from your own hypervisor says when it joins, and the fleet refuses the start then if it cannot",
+      "fleetSpeaks": 35,
+      "newPlatform": "vm",
+      "chosen": null,
+      "reachable": [],
+      "offer": "drawn"
+    },
+    {
+      "why": "a new Windows machine is given no repository token, and the fleet refuses the held start",
+      "fleetSpeaks": 35,
+      "newPlatform": "windows",
+      "chosen": null,
+      "reachable": [],
+      "offer": "A new Windows machine is given no repository tokens yet, so it cannot push checkpoints."
+    },
+    {
+      "why": "a new machine on an old fleet: the held start would lose the setting",
+      "fleetSpeaks": 34,
+      "newPlatform": "linux",
+      "chosen": null,
+      "reachable": [],
+      "offer": "nothing"
+    }
+  ]
+}

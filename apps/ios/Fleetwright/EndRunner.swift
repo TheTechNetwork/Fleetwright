@@ -62,6 +62,10 @@ struct EndRunnerControl: View {
     @State private var busy = false
     @State private var message = ""
     @State private var failed = false
+    /// Whether a session on this machine pushes checkpoints, from the fleet's
+    /// own list. False until it answers and when it cannot be read, and then
+    /// the question says what it always did.
+    @State private var checkpointing = false
 
     /// The answer arriving under the button is a change of state, so it
     /// moves, as a crossfade with no travel: the one animation Reduce Motion
@@ -76,7 +80,13 @@ struct EndRunnerControl: View {
             .confirmationDialog(EndRunnerWords.title(hostId), isPresented: $asking, titleVisibility: .visible) {
                 Button(EndRunnerWords.button, role: .destructive) { Task { await end() } }
             } message: {
-                Text(EndRunnerWords.loss)
+                // WITH A SESSION THAT PUSHES CHECKPOINTS HERE, what ending
+                // the machine costs it, and the one thing that saves it.
+                Text(checkpointing ? "\(EndRunnerWords.loss) \(Checkpoints.endingLoses)" : EndRunnerWords.loss)
+            }
+            .task {
+                let sessions = (try? await Fleet(settings: settings).list())?.sessions ?? []
+                checkpointing = sessions.contains { $0.hostId == hostId && !($0.checkpointBranch ?? "").isEmpty }
             }
         if !message.isBlank {
             Text(message)

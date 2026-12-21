@@ -159,6 +159,23 @@
       },
       "host": "ops-box",
       "input": "agent-fleet/v1/intent\n{\"actor\":\"nina@example.test\",\"host\":\"ops-box\",\"id\":\"app-3c9e1b7a-5d2f-4e8a-b6c1-7f0d2a4e6b8c\",\"issuedAt\":1792558978141,\"params\":{\"interrupt\":\"yes\",\"name\":\"build\",\"text\":\"Stop: that is the wrong branch.\\n\\nUse “release/2” — naïve façade ✓ 🧪\"},\"verb\":\"send\"}"
+    },
+    {
+      "why": "a start with checkpoint commits (protocol 35): the branch and the public switch are strings and the interval is a JSON number, 15 and never \"15\" or 15.0, because the box rebuilds these bytes from the number it was sent",
+      "intent": {
+        "actor": "nina@example.test",
+        "id": "app-0c9d5b1e-checkpoint",
+        "issuedAt": 1792558978141,
+        "verb": "start",
+        "params": {
+          "task": "Fix the login.",
+          "checkpointBranch": "cloud-work",
+          "checkpointEvery": 15,
+          "checkpointPublic": "yes"
+        }
+      },
+      "host": "ops-box",
+      "input": "agent-fleet/v1/intent\n{\"actor\":\"nina@example.test\",\"host\":\"ops-box\",\"id\":\"app-0c9d5b1e-checkpoint\",\"issuedAt\":1792558978141,\"params\":{\"checkpointBranch\":\"cloud-work\",\"checkpointEvery\":15,\"checkpointPublic\":\"yes\",\"task\":\"Fix the login.\"},\"verb\":\"start\"}"
     }
   ],
   "delegations": [
@@ -321,6 +338,30 @@
         "expires": 1792645378141
       },
       "input": "agent-fleet/v1/delegation\n{\"actor\":\"nina@example.test\",\"expires\":1792645378141,\"hosts\":[\"*\"],\"id\":\"mcp-send-7a1c3e5f9b2d4f60\",\"issuedAt\":1792558978141,\"match\":{},\"members\":[\"debbie\"],\"v\":1,\"verbs\":[\"send\"]}"
+    },
+    {
+      "why": "a start held for a new machine, with its checkpoint setting (protocol 35): every checkpoint parameter the start will carry is in `match`, or a box refuses the start as carrying a checkpoint nobody signed. The interval is the word \"15\" here, as a phone carries a held start, and a box holds it to the number 15 the start arrives with",
+      "grant": {
+        "v": 1,
+        "id": "held-start-0c9d5b1e-ckpt",
+        "actor": "nina@example.test",
+        "verbs": [
+          "start"
+        ],
+        "hosts": [
+          "*"
+        ],
+        "match": {
+          "task": "Fix the login.",
+          "mode": "safe",
+          "checkpointBranch": "cloud-work",
+          "checkpointEvery": "15",
+          "checkpointPublic": "yes"
+        },
+        "issuedAt": 1792558978141,
+        "expires": 1792559578141
+      },
+      "input": "agent-fleet/v1/delegation\n{\"actor\":\"nina@example.test\",\"expires\":1792559578141,\"hosts\":[\"*\"],\"id\":\"held-start-0c9d5b1e-ckpt\",\"issuedAt\":1792558978141,\"match\":{\"checkpointBranch\":\"cloud-work\",\"checkpointEvery\":\"15\",\"checkpointPublic\":\"yes\",\"mode\":\"safe\",\"task\":\"Fix the login.\"},\"v\":1,\"verbs\":[\"start\"]}"
     }
   ]
 }
