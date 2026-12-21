@@ -98,6 +98,13 @@ data class StartRequest(
      */
     val spawn: SessionTrees.Ask? = null,
     /**
+     * CHECKPOINT COMMITS (protocol 35, docs/checkpoints.md): the branch its
+     * checkout is pushed to, how often, and whether a public repository is
+     * allowed, signed with the start; or null for none. It travels to a new
+     * machine too, held with the start that machine is for.
+     */
+    val checkpoint: Checkpoints.Ask? = null,
+    /**
      * A START ON A TASK (docs/tasks.md): `start`'s own parameters as the
      * fleet gave them on the task's page, where the person read the words in
      * them. When set they are what is signed and sent, whole and unchanged,
@@ -288,6 +295,15 @@ fun StartSheet(
     var spawnOn by remember { mutableStateOf(false) }
     var spawnDays by remember { mutableIntStateOf(SessionTrees.DAYS_DEFAULT) }
     var spawnPerDay by remember { mutableIntStateOf(SessionTrees.PER_DAY_DEFAULT) }
+    // The protocol the fleet says it speaks, or null when it has not said.
+    // Checkpoints are offered from 35 only: an older fleet would take the
+    // start and drop the setting (Checkpoints.offer).
+    var fleetSpeaks by remember { mutableStateOf<Int?>(null) }
+    // Checkpoints: minutes between them, where 0 is off, the branch they go
+    // to, and whether a public repository is allowed. Off until chosen.
+    var checkpointEvery by remember { mutableIntStateOf(0) }
+    var checkpointBranch by remember { mutableStateOf("") }
+    var checkpointPublic by remember { mutableStateOf(false) }
 
     // Suggest once the typing stops, not on every keystroke. A suggestion that
     // changes under the cursor while somebody is still writing makes them stop
@@ -353,6 +369,9 @@ fun StartSheet(
                 spawningUnread = true
             }
         signs = DeviceSigning(settings).signs
+        // WHAT THE FLEET SPEAKS, for whether a checkpoint can be asked for
+        // at all. A failure is cannot tell, and then it is not offered (C-5).
+        fleetSpeaks = Fleet(settings).speaks().getOrNull()
         if (canStartMachine || images.isNotEmpty()) claude = claudeKept(settings)
     }
 
@@ -426,6 +445,31 @@ fun StartSheet(
         chosen = chosenHost,
         reachable = reachableHosts,
     )
+    // CHECKPOINTS: offered on a fleet that speaks 35, toward a machine that
+    // says it can push them or a new one that will be given a repository
+    // token (Checkpoints.offer). A member's session is never sent to a new
+    // machine, so the platform chosen counts only for your own.
+    val checkpointOffer = Checkpoints.offer(
+        fleetSpeaks = fleetSpeaks,
+        newPlatform = platform.takeIf { it.isNotEmpty() && chosenMember.isEmpty() },
+        chosen = chosenHost?.let { Checkpoints.Machine(it) },
+        reachable = reachableHosts.map { Checkpoints.Machine(it) },
+    )
+    // The checkpoint the start goes with: only while the section is drawn
+    // and on, and only with a branch that can be used. While they are on
+    // with no branch to go to, Start is held and the section says why:
+    // starting without them would be starting something else.
+    val checkpointOn = checkpointOffer == Checkpoints.Offer.Drawn && checkpointEvery > 0
+    val checkpointProblem = if (checkpointOn) Checkpoints.branchProblem(checkpointBranch) else null
+    val checkpointSent = if (checkpointOn && checkpointProblem == null) {
+        Checkpoints.Ask(branch = checkpointBranch.trim(), every = checkpointEvery, allowPublic = checkpointPublic)
+    } else {
+        null
+    }
+    // WHAT HOLDS START: an engine that cannot be sent as it stands, or
+    // checkpoints on with no branch to go to. Each says so in its own
+    // section; either one holds the button.
+    val startHeldBy = engineProblem ?: checkpointProblem
     // The mode the start is sent with, which its sessions take: bypassed only when picked and allowed.
     val modeSent = permission.takeIf { it == "safe" || (it == "dangerous" && bypassAllowed) }
 
@@ -932,6 +976,19 @@ fun StartSheet(
             fleetLine = spawning?.engines.orEmpty(),
             machineWithOwn = chosenHost?.takeIf { !it.spawnEngines.isNullOrEmpty() }?.hostId,
         )
+        // CHECKPOINTS, after what the session may do and before what a new
+        // machine needs: its checkout pushed to a branch of its own on an
+        // interval. Drawn only where the fleet and the machine can do it;
+        // elsewhere the one sentence that says why (Checkpoints.offer).
+        CheckpointStartSection(
+            offer = checkpointOffer,
+            every = checkpointEvery,
+            onEvery = { checkpointEvery = it },
+            branch = checkpointBranch,
+            onBranch = { checkpointBranch = it },
+            allowPublic = checkpointPublic,
+            onPublic = { checkpointPublic = it },
+        )
         // ASKED WHERE IT MATTERS: a runner fetches its owner's Claude
         // login when it joins, and nothing said so until after it had.
         //
@@ -971,7 +1028,7 @@ fun StartSheet(
         // OpenCode has no model.
         if (engineNotRun == null) PrimaryButton(
             text = "Start",
-            enabled = settings.configured && engineProblem == null,
+            enabled = settings.configured && startHeldBy == null,
             onClick = {
                 var finalTitle = title.trim()
                 val prefix = kind?.titlePrefix.orEmpty()
@@ -1018,6 +1075,8 @@ fun StartSheet(
                                 engines = read.engines.orEmpty(),
                             )
                         },
+                        // CHECKPOINTS, only while the section is drawn and on.
+                        checkpoint = checkpointSent,
                     ),
                 )
                 onDismiss()

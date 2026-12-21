@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +85,14 @@ fun EndRunnerControl(settings: Settings, hostId: String) {
     var busy by remember(hostId) { mutableStateOf(false) }
     var message by remember(hostId) { mutableStateOf("") }
     var failed by remember(hostId) { mutableStateOf(false) }
+    // Whether a session on this machine pushes checkpoints, from the fleet's
+    // own list. False until it answers and when it cannot be read, and then
+    // the question says what it always did.
+    var checkpointing by remember(hostId) { mutableStateOf(false) }
+    LaunchedEffect(hostId) {
+        checkpointing = runCatching { Fleet(settings).list() }.getOrNull()?.sessions.orEmpty()
+            .any { it.hostId == hostId && !it.checkpointBranch.isNullOrEmpty() }
+    }
 
     /**
      * Ask, and say what came back: the fleet's or GitHub's sentence, and this
@@ -109,7 +118,9 @@ fun EndRunnerControl(settings: Settings, hostId: String) {
         AlertDialog(
             onDismissRequest = { asking = false },
             title = { Text(EndRunnerWords.title(hostId)) },
-            text = { Text(EndRunnerWords.LOSS) },
+            // WITH A SESSION THAT PUSHES CHECKPOINTS HERE, what ending the
+            // machine costs it, and the one thing that saves it.
+            text = { Text(if (checkpointing) "${EndRunnerWords.LOSS} ${CheckpointWords.ENDING_LOSES}" else EndRunnerWords.LOSS) },
             confirmButton = {
                 QuietButton(EndRunnerWords.BUTTON, onClick = { asking = false; end() }, destructive = true)
             },
