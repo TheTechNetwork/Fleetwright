@@ -56,10 +56,26 @@
 import { runsNoSessions } from './registry.js';
 import { mayActFor, administers, runsSessionsFor } from './hosts.js';
 
+//
+// AND `send` (protocol 34), which types words into a session's prompt. Pinned
+// for the reasons above, and held to a NARROWER rule than the rest: see
+// OWNER_ONLY below.
 const PINNED = new Set([
   'resume', 'stop', 'forget', 'peek', 'status', 'restore', 'purge', 'answer',
-  'files', 'readfile', 'writefile', 'copyfile', 'deletefile',
+  'files', 'readfile', 'writefile', 'copyfile', 'deletefile', 'send',
 ]);
+
+/**
+ * The pinned verbs an admin's role does not open. Every other pinned verb is
+ * an admin's on any session (sessionsOf): stopping, reading and binning are
+ * what running a fleet is. `send` types words into a session as its own
+ * person's next instructions, and being an admin is not being that person:
+ * the requirement was "only the session's owner, or someone with a
+ * delegation that covers it". So for these the claims are narrowed by
+ * mayActOn for everybody, an admin and the break-glass token included (the
+ * token names nobody, and is refused before placement, core.js dispatch).
+ */
+const OWNER_ONLY = new Set(['send']);
 
 // PROFILES FANS OUT, and for the same reason `connect` does: the interesting
 // part is where the hosts DISAGREE. A profile is a file on one box, so asking
@@ -126,11 +142,20 @@ const CREDENTIAL_VERBS = new Set(['connect', 'link', 'unlink', 'verify', 'setupt
  * @param {import('./registry.js').HostRegistry} registry
  * @param {string} name
  * @param {{ email?: string|null, admin?: boolean }|null} requester
+ * @param {boolean} [ownerOnly]  for a verb an admin's role does not open
+ *   (OWNER_ONLY): narrowed for everybody, and nobody's with no requester
  */
-function sessionsOf(registry, name, requester) {
+function sessionsOf(registry, name, requester, ownerOnly = false) {
   const claims = registry.findSessions(name);
+  if (ownerOnly) return requester ? claims.filter((c) => mayActOn(c, requester)) : [];
   if (!requester || requester.admin) return claims;
   return claims.filter((c) => mayActOn(c, requester));
+}
+
+/** An address out of a session's creator as a box reports it (`fleet:sam@example.com`), or null. */
+function personOf(/** @type {unknown} */ createdBy) {
+  const m = /^fleet:([^\s@]{1,64}@[^\s@]{1,190})$/i.exec(String(createdBy ?? ''));
+  return m ? m[1].toLowerCase() : null;
 }
 
 /**
@@ -770,7 +795,30 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
     // enrolled claiming the name of somebody's real session made their stop
     // on it ambiguous. Narrowed first, another person's session is not a
     // claim at all, for this as for the unknown_session refusal.
-    const claims = name ? sessionsOf(registry, name, requester) : [];
+    const ownerOnly = OWNER_ONLY.has(verb);
+    const claims = name ? sessionsOf(registry, name, requester, ownerOnly) : [];
+    // AN ADMIN NAMING SOMEBODY ELSE'S SESSION, for a verb their role does not
+    // open, IS TOLD WHOSE IT IS. A member gets the unknown_session sentence
+    // below, word for word, so the refusal is no existence oracle to them.
+    // An admin can already see every session and who started it (`list`,
+    // /api/hosts), so nothing is revealed, and "No host reports a session
+    // named X" about a session on their own screen would be a lie.
+    if (ownerOnly && name && !claims.length && requester?.admin) {
+      const others = registry.findSessions(name);
+      if (others.length) {
+        // A session that runs as a member is its starter's: its creator is
+        // the member's own account, which is nobody to name to a person.
+        const whose = [...new Set(others.map((/** @type {any} */ c) => (typeof c.member === 'string' && c.member ? personOf(c.startedBy) : personOf(c.createdBy))).filter(Boolean))];
+        const owner = whose.length === 1 ? `${whose[0]}\u2019s session` : whose.length ? 'somebody else\u2019s session' : 'a session nobody in the fleet is recorded as starting';
+        return {
+          kind: 'refused',
+          code: 'not_yours',
+          reason:
+            `"${name}" is ${owner}, and only the person a session belongs to can type into it. ` +
+            'An admin can read it or stop it, and cannot send it a message. Nothing was sent.',
+        };
+      }
+    }
     // MORE THAN ONE BOX CLAIMS IT. Refuse, and name them both.
     //
     // findSession() returned the first match in Map order, so `stop bigjob`

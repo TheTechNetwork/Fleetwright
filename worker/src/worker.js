@@ -1203,6 +1203,23 @@ const OPENAPI = JSON.stringify({
                 "description": "When Claude Code wrote the figure, epoch ms. It writes one when a turn ends with nothing queued behind it, so a session in the middle of a turn is reported as of its last pause."
               }
             }
+          },
+          "queuedMessages": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 8,
+            "description": "Protocol 34: how many messages sent to this session (`send`) are waiting to be typed, because it is working or asking a person something. Absent from a machine older than 34, which cannot be sent one, and null when the machine could not say; neither is zero."
+          },
+          "maySend": {
+            "type": "boolean",
+            "description": "On `GET /api/hosts` (protocol 34): whether the person asking may send this session a message (`send`). The coordinator's own word, never the machine's: true when the session's machine speaks 34 and the session is theirs, or runs as a member they started it as or may act for. False for an admin looking at somebody else's session, and for a machine older than 34. Absent from a coordinator older than 34. An app draws its message field from this and nothing else; the machine still checks whose the session is against its own record."
+          },
+          "interruptible": {
+            "type": "boolean",
+            "description": "Protocol 34, as the session's machine says it: whether a message sent with `interrupt` would stop what the session is doing. True for a Claude Code session; for a session on another engine, true only once its engine runner listens for it, which one in a session image from before messages does not. Absent when the machine did not say, which is cannot tell: an app offers no interrupt then."
           }
         }
       },
@@ -1846,7 +1863,7 @@ const OPENAPI = JSON.stringify({
           },
           "event": {
             "type": "string",
-            "description": "session.awaiting-input, session.ended, session.error, session.rc-online, host.enrolled, host.refused, host.revoked, enrol.minted, intent"
+            "description": "session.awaiting-input, session.ended, session.error, session.rc-online, host.enrolled, host.refused, host.revoked, enrol.minted, intent, session.message-queued, session.message-delivered, session.message-dropped (protocol 34: a message sent to a session waits, was typed, or was never typed; the sentence is the fleet's own and names who sent it and how many bytes, never the words)"
           },
           "name": {
             "type": [
@@ -4255,13 +4272,14 @@ const OPENAPI = JSON.stringify({
                       "vmlogin",
                       "enginesignin",
                       "endrunner",
-                      "boxengines"
+                      "boxengines",
+                      "send"
                     ]
                   },
                   "params": {
                     "type": "object",
                     "additionalProperties": true,
-                    "description": "The verb's parameters. For `endrunner` (protocol 23): `runner`, the runner's name as status shows it (gha-\u2026); `repo` and `run` are set by the coordinator from that runner's enrolment, replacing anything sent, and only the runner's owner may ask. For `start` (protocol 25): `engines`, a person's own engines for a session that names no `member`, in order, as `memberEngines` is written (`claude-code,codex=<model>,opencode=<provider>/<model>`); signed with the rest and never cut by the coordinator, which places the start where the first runs. With `member` as well it is refused (`bad_params`), and a machine older than 25 is refused by name (`host_outdated`), as is one that says it runs none of them (`no_engine`). For `sandbox`: `to`, one of `minimal`, `browser`, `engines` and `browser-engines`; the last two from protocol 25, refused by name for an older machine. For `boxengines` (protocol 25, the machine's admins only): `engines` and `providers`, each a comma list of what to turn off on that machine (`codex`, `opencode`; `openrouter`, `ai-gateway`) or an empty string for nothing; with neither it is a read, and the answer is `enginesOff` and `apiProvidersOff`. For `enginesignin`: `member` (a member's id), `engine` (`codex` or `opencode`) and `action` (`start`, `status`, `cancel` or `signout`), all three required before protocol 25 and `member` optional from it, when the engine is the signer's own, and signed by the device with the rest of the intent. And `reply`, optional: an uncompressed P-256 public key, 87 characters of base64url, made by the asking device for this one request, as a vault request's `reply` is. With it the machine seals what it says of the page, the code and the account to that key (`sealed`) and says nothing of them in the clear. It is signed with the rest, so nobody between can change it. For `start` (protocol 26): `tree`, signed, the id of the tree a session heads when its person lets it start sessions of its own; only with a grant for that tree\u2019s sessions in `delegation`, signed by the same person (`spawn`), and otherwise refused (`bad_params`), as it is on a start held for a new machine. `treeDepth` and `treeParent` are set by the coordinator on a start it makes for a session\u2019s ask, and removed from anything sent. A start with `tree` goes only to a machine that speaks 26 and says its sessions may start others: one named that is older is refused `host_outdated`, and one that runs sessions without a container `needs_container`. For `boxengines` (protocol 26): `spawnEngines`, an engines line or an empty string, what sessions started by sessions run on when they land on that machine; refused `host_outdated` for an older machine."
+                    "description": "The verb's parameters. For `endrunner` (protocol 23): `runner`, the runner's name as status shows it (gha-\u2026); `repo` and `run` are set by the coordinator from that runner's enrolment, replacing anything sent, and only the runner's owner may ask. For `start` (protocol 25): `engines`, a person's own engines for a session that names no `member`, in order, as `memberEngines` is written (`claude-code,codex=<model>,opencode=<provider>/<model>`); signed with the rest and never cut by the coordinator, which places the start where the first runs. With `member` as well it is refused (`bad_params`), and a machine older than 25 is refused by name (`host_outdated`), as is one that says it runs none of them (`no_engine`). For `sandbox`: `to`, one of `minimal`, `browser`, `engines` and `browser-engines`; the last two from protocol 25, refused by name for an older machine. For `boxengines` (protocol 25, the machine's admins only): `engines` and `providers`, each a comma list of what to turn off on that machine (`codex`, `opencode`; `openrouter`, `ai-gateway`) or an empty string for nothing; with neither it is a read, and the answer is `enginesOff` and `apiProvidersOff`. For `enginesignin`: `member` (a member's id), `engine` (`codex` or `opencode`) and `action` (`start`, `status`, `cancel` or `signout`), all three required before protocol 25 and `member` optional from it, when the engine is the signer's own, and signed by the device with the rest of the intent. And `reply`, optional: an uncompressed P-256 public key, 87 characters of base64url, made by the asking device for this one request, as a vault request's `reply` is. With it the machine seals what it says of the page, the code and the account to that key (`sealed`) and says nothing of them in the clear. It is signed with the rest, so nobody between can change it. For `start` (protocol 26): `tree`, signed, the id of the tree a session heads when its person lets it start sessions of its own; only with a grant for that tree\u2019s sessions in `delegation`, signed by the same person (`spawn`), and otherwise refused (`bad_params`), as it is on a start held for a new machine. `treeDepth` and `treeParent` are set by the coordinator on a start it makes for a session\u2019s ask, and removed from anything sent. A start with `tree` goes only to a machine that speaks 26 and says its sessions may start others: one named that is older is refused `host_outdated`, and one that runs sessions without a container `needs_container`. For `boxengines` (protocol 26): `spawnEngines`, an engines line or an empty string, what sessions started by sessions run on when they land on that machine; refused `host_outdated` for an older machine. For `send` (protocol 34): `name`, a running session; `text`, the message, typed into that session's prompt as its own person's next words: words and line breaks, at most 8000 bytes, with no tab, carriage return, escape or other control character (`bad_params`); and `interrupt`, optional, `yes` to press Esc first, which stops what the session is doing. Only the session's own person may send, or whoever may start as the member it runs as: anybody else is told what a name that does not exist is told (`unknown_session`), an admin naming somebody else's session is told whose it is (`not_yours`), and a credential that names nobody is refused (`not_signed_in`). A machine older than 34 is refused by name (`host_outdated`). Signed as a plain `start` is; unsigned, a machine that takes only signed requests takes it under a delegation whose grant carries `send`, which the phones sign as a grant of its own and not as part of the one they make for an MCP client. The machine checks again, against its own record, that the session is the sender's (`not_yours`, or `owner_unchecked` when it cannot tell). A message is never typed into a question or a permission dialog, and for a Claude Code session one that starts with `/` or `!`, or ends with a backslash, is refused (`not_a_message`): Claude Code reads those as its own commands and not as words."
                   },
                   "actor": {
                     "type": "string"
@@ -4533,6 +4551,42 @@ const OPENAPI = JSON.stringify({
                         "hostId": {
                           "type": "string",
                           "description": "The machine that answered, added by this API to an answer that came from one."
+                        },
+                        "sent": {
+                          "type": "string",
+                          "enum": [
+                            "delivered",
+                            "typed",
+                            "queued"
+                          ],
+                          "description": "For `send` (protocol 34), what became of the message. `delivered`: typed at the session's resting prompt, and the session confirmed it took it (its own hook, or its screen). `typed`: the keys went in at its resting prompt and Enter was pressed, and nothing confirmed it within ten seconds; it is not retried, and is not a failure. `queued`: the session was not at a resting prompt, so the message waits in the machine's memory and is typed when it next is; `position` says where in line, and `why` says what it waits for."
+                        },
+                        "position": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 8,
+                          "description": "For `send`: how many messages are typed before this one, plus one, as the reply was made. `0` for one typed now; `1` is next."
+                        },
+                        "interrupted": {
+                          "type": "boolean",
+                          "description": "For `send` with `interrupt`: whether Esc was pressed. False when the session was at its prompt, where Esc would open something else, or asking a question, where Esc would answer it; `text` says which."
+                        },
+                        "why": {
+                          "type": "string",
+                          "enum": [
+                            "working",
+                            "asking",
+                            "typing",
+                            "starting",
+                            "unseen"
+                          ],
+                          "description": "For a `send` that was `queued`, the one thing it waits for: the session is `working`; it is `asking` a person something, and the message waits behind the answer; somebody is `typing` at its prompt; it is `starting`, or being handed to its next engine; or its screen could not be read as a resting prompt (`unseen`)."
+                        },
+                        "queuedMessages": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 8,
+                          "description": "For `send`: how many messages are waiting to be typed into the session once this reply was made, this one included when it is `queued`."
                         }
                       }
                     }

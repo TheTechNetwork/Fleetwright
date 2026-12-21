@@ -390,6 +390,60 @@ test('a lasting machine through the Worker is taken only signed, and an unsigned
   box.close();
 });
 
+test('a message for a running session goes through the Worker to its machine, for its own person and not for an admin', async () => {
+  // Protocol 34. In workerd because everything this verb adds to the
+  // coordinator runs on a path Node's tests cannot stand in for: the words
+  // are bounded and counted in UTF-8 bytes with no Buffer to do it (the v7
+  // `task` threw a 500 here for exactly that), the record's line is written
+  // from that count, and who the asker is comes from a real sign-in. Who may
+  // send, in full, is test/send-coordinator.test.js against the same core.
+  const alice = await signIn('alice@example.test');
+  const words = 'Stop: that is the wrong branch.\n\nUse “release/2” — naïve façade ✓ 🧪';
+  const ws = await connectHost('send-box', { running: 1, free: 4, sessions: [{ name: 'alices', status: 'running', createdBy: 'fleet:alice@example.test' }] });
+  const arrived = [];
+  ws.on('message', (text) => {
+    const intent = JSON.parse(String(text));
+    if (intent.kind !== 'intent') return;
+    arrived.push(intent);
+    ws.send(JSON.stringify({ v: intent.v, kind: 'reply', id: intent.id, ok: true, text: 'It is working. Your message is next in line.', sent: 'queued', position: 1, queuedMessages: 1, why: 'working' }));
+  });
+  await new Promise((r) => setTimeout(r, 400));
+  const send = (credential, id) => fetch(`${origin}/api/intent`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${credential}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ verb: 'send', params: { name: 'alices', text: words, interrupt: 'yes' }, host: 'send-box', id }),
+  }).then((r) => r.json());
+
+  // The fleet's admin can see the session and stop it, and cannot type into it.
+  const admin = await send(ADMIN, 'live-send-0001');
+  assert.equal(admin.error?.code, 'not_yours', JSON.stringify(admin).slice(0, 200));
+  assert.match(admin.text, /^"alices" is alice@example\.test’s session, and only the person a session belongs to can type into it\./);
+  assert.equal(arrived.length, 0, 'an admin’s message reached the machine');
+
+  // Its own person: the words cross the socket exactly, and the machine's
+  // answer comes back with the fields a phone reads.
+  const reply = await send(alice, 'live-send-0002');
+  assert.equal(reply.ok, true, JSON.stringify(reply).slice(0, 200));
+  assert.deepEqual([reply.sent, reply.position, reply.queuedMessages, reply.why], ['queued', 1, 1, 'working']);
+  assert.equal(arrived.length, 1);
+  assert.deepEqual(arrived[0].params, { name: 'alices', text: words, interrupt: 'yes' });
+  assert.equal(arrived[0].actor, 'alice@example.test');
+  assert.equal(arrived[0].v, PROTOCOL_VERSION);
+
+  // The record names who sent it and how much, counted in bytes, and the
+  // machine's report becomes the fleet's own sentence. Neither holds a word
+  // of the message.
+  ws.send(JSON.stringify({ kind: 'event', event: 'session.message-queued', name: 'alices', by: 'fleet:alice@example.test', bytes: new TextEncoder().encode(words).length, position: 1, text: 'the machine’s own words' }));
+  await new Promise((r) => setTimeout(r, 400));
+  const events = await fetch(`${origin}/api/events`, { headers: { authorization: `Bearer ${ADMIN}` } }).then((r) => r.json());
+  const bytes = new TextEncoder().encode(words).length;
+  const about = events.events.filter((e) => e.name === 'alices').map((e) => e.text);
+  assert.ok(about.includes(`alice@example.test asked for send alices: a message of ${bytes} bytes, with an interrupt`), JSON.stringify(about));
+  assert.ok(about.includes(`A message of ${bytes} bytes from alice@example.test is waiting to be typed, next in line.`), JSON.stringify(about));
+  assert.doesNotMatch(JSON.stringify(events), /wrong branch|release\/2|the machine’s own words/);
+  ws.close();
+});
+
 test('healthz reports the protocol version of the code that is running', async () => {
   // Asserted here as well as in the source grep, because this is the REAL
   // runtime answering — the hardcoded 1 this catches was live for two days

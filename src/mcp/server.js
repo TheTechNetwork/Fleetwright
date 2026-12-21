@@ -907,8 +907,9 @@ export class McpServer {
       '',
       'A TASK IS THE WORDS, and they are its first message: "build the macOS app in ./app, run its',
       'tests, and report what failed". Say what to do, where, and what to hand back — the session cannot',
-      'ask you anything once it is going, and nothing can send it a second message. A host older than',
-      'protocol 7 refuses a task rather than starting idle, and says so.',
+      'ask you anything once it is going. fleet_send types it a further message: at once if it is at its',
+      'prompt, and otherwise when it next comes back to it. A host older than protocol 7 refuses a task',
+      'rather than starting idle, and says so.',
       '',
       'A PROFILE IS THE SAME THING WRITTEN DOWN ON THE HOST, chosen by name. Call fleet_profiles to see',
       'what a host has; use one when the box\'s owner has written the job you want.',
@@ -931,6 +932,12 @@ export class McpServer {
       '  2. fleet_await — returns when the session comes back to its prompt after working, needs a',
       '     person, ends or errors, or the wait runs out. Do not poll. A session that never started',
       '     working never comes back, so a wait on an idle session runs out the clock and says so.',
+      '  2a. fleet_send when it needs new instructions: a correction, or the next piece of work. The reply',
+      '     says `delivered` (the session took it), `typed` (the keys went in at its prompt and nothing has',
+      '     confirmed it yet; do not send it again) or `queued` with its place in line (it is working, or',
+      '     asking a person something, and the message is typed when it is next back at its prompt). A',
+      '     queued message that is never typed is reported by fleet_events as dropped. Then fleet_await',
+      '     again. `interrupt: true` presses Esc first and stops what it is doing: only when that is wrong.',
       '  3. fleet_read_log to collect what it produced — BEFORE stopping it, because stopping discards',
       '     the container output. A resumed session brings its transcript back; a stopped one does not.',
       '  4. fleet_stop WHEN YOU HAVE WHAT YOU CAME FOR, or when the time above has passed',
@@ -1214,15 +1221,55 @@ export class McpServer {
     // and who am I — and allowed when the two agree. The person's own
     // identity, not their role: an admin's agent is not thereby allowed to
     // stop the org's other work, which is the whole worry this check is for.
-    if (tool.verb === 'stop' || tool.verb === 'forget') {
+    //
+    // AND A MESSAGE (protocol 34), by the same rule and for a sharper reason:
+    // words typed into a session are its instructions from then on. The
+    // fleet refuses a session that is not the person's whoever asks
+    // (scheduler.js, OWNER_ONLY), so this is the nearer of two checks and
+    // exists to say it in this conversation's terms.
+    //
+    // A MESSAGE IS ALSO THE PERSON'S FOR A SESSION THAT RUNS AS A MEMBER and
+    // that they started. Its creator is the member's own account, which is
+    // nobody's email, so `createdBy` alone refused every such session,
+    // although the coordinator sends to it for the person who started it
+    // (scheduler.js mayActOn) and this tool's description promised it. The
+    // coordinator stays the authority: it narrows a send to the sender's
+    // sessions whatever this says.
+    //
+    // A NAME ON TWO BOXES IS NOT SOMEBODY ELSE'S. The fleet answers the
+    // question about it with `ambiguous_session`, and that was read as "not
+    // yours", so an agent was told its own session belonged to somebody who
+    // was probably still using it. Not known either way, it is said as not
+    // known (C-5), in the fleet's own words, which name the boxes and the way
+    // out. The box the caller named goes with the question, as it goes with
+    // the verb.
+    if (tool.verb === 'stop' || tool.verb === 'forget' || tool.verb === 'send') {
       const named = String(params.name || '');
-      if (!this.started.has(named) && !(await this.#createdByMe(named))) {
+      const mine = this.started.has(named) ? { yes: true } : await this.#createdByMe(named, { startedToo: tool.verb === 'send', host: host ? String(host) : null });
+      if (mine.ambiguous !== undefined) {
         return this.#text(
-          `${named || 'that session'} was not started in this conversation, and the fleet does not record it ` +
-            `as yours, so it is not yours to ${tool.verb}. It belongs to somebody who is probably still using it.`,
+          `${named} is the name of a session on more than one box, so whether it is yours could not be told, and nothing was ` +
+            `${tool.verb === 'send' ? 'sent' : tool.verb === 'stop' ? 'stopped' : 'forgotten'}. The fleet says: ${mine.ambiguous}`,
           true,
         );
       }
+      if (!mine.yes) {
+        return this.#text(
+          `${named || 'that session'} was not started in this conversation, and the fleet does not record it ` +
+            `as yours, so it is not yours to ${tool.verb === 'send' ? 'send a message to' : tool.verb}. It belongs to somebody who is probably still using it.`,
+          true,
+        );
+      }
+    }
+    // `interrupt` IS A BOOLEAN TO AN AGENT AND `yes` ON THE WIRE (tools.js,
+    // OVERRIDE.send). `false` is the same as leaving it out; anything that
+    // is neither is said, rather than sent for the fleet to refuse as a
+    // value of an enum the agent was never shown.
+    if (tool.verb === 'send' && 'interrupt' in params) {
+      const { interrupt, ...rest } = params;
+      if (interrupt === true || interrupt === 'yes') params = { ...rest, interrupt: 'yes' };
+      else if (interrupt === false || interrupt === null) params = rest;
+      else return this.#text('fleet_send takes `interrupt` as true or false.', true);
     }
 
     // A MACHINE FROM THIS COMPUTER, with no permanent box, when the person's
@@ -1590,22 +1637,42 @@ export class McpServer {
    * not everybody. The coordinator lets an admin act on any session; this
    * server lets an agent act on the person's own.
    *
+   * With `startedToo`, for `send`, a session that runs as a member counts
+   * too when the person is who started it (`startedBy`, also
+   * `fleet:<email>`): its `createdBy` is the member's account and names
+   * nobody. Only for a session that has a member, as the coordinator's own
+   * rule reads it (scheduler.js mayActOn).
+   *
+   * `host` is the box the caller named, asked about as the verb will be.
+   * When the fleet still cannot say which session the name means
+   * (`ambiguous_session`), the answer is neither yes nor no: `ambiguous`
+   * carries the fleet's own sentence, for the caller to be told.
+   *
    * @param {string} name
+   * @param {{ startedToo?: boolean, host?: string|null }} [how]
+   * @returns {Promise<{ yes: boolean, ambiguous?: undefined } | { ambiguous: string, yes?: undefined }>}
    */
-  async #createdByMe(name) {
-    if (!name) return false;
+  async #createdByMe(name, { startedToo = false, host = null } = {}) {
+    const no = { yes: false };
+    if (!name) return no;
     const me = await this.#whoAmI();
-    if (!me?.email) return false;
+    if (!me?.email) return no;
     /** @type {any} */
     let reply;
     try {
-      reply = await this.#intent('status', { name }, null);
+      reply = await this.#intent('status', { name }, host);
     } catch {
-      return false;
+      return no;
     }
-    if (!reply || reply.ok === false) return false;
-    const creator = String(sessionFrom(reply, name)?.createdBy ?? '').toLowerCase();
-    return creator === `fleet:${me.email}` || creator === me.email;
+    if (reply?.ok === false && reply.error?.code === 'ambiguous_session') {
+      return { ambiguous: String(reply.text || `More than one box has a session called "${name}".`) };
+    }
+    if (!reply || reply.ok === false) return no;
+    const session = sessionFrom(reply, name);
+    const creator = String(session?.createdBy ?? '').toLowerCase();
+    if (creator === `fleet:${me.email}` || creator === me.email) return { yes: true };
+    if (!startedToo || typeof session?.member !== 'string' || !session.member) return no;
+    return { yes: String(session.startedBy ?? '').toLowerCase() === `fleet:${me.email}` };
   }
 
   /**

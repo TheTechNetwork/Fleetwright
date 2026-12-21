@@ -87,6 +87,25 @@ export const COORDINATOR_UNSIGNED_VERBS = Object.freeze(['forgetperson', 'vmlogi
 export const MCP_UNDELEGATED_VERBS = Object.freeze(['exchange', 'update']);
 
 /**
+ * The verbs an MCP client offers that the phones leave out of the standing
+ * delegation they sign for one, and offer under a grant OF THEIR OWN, behind
+ * a switch of its own that is off until the person turns it on: `send`
+ * (protocol 34), which types words into a running session as its person's.
+ *
+ * Two reasons it is not simply added to the standing grant. A box refuses a
+ * whole grant that names a verb it does not know (grantShape, below): a
+ * phone that made its MCP grant again with `send` in it would have every
+ * verb an MCP client sends refused as badly signed on every enforcing box
+ * still under 34. And a verb added to that grant is a permission nobody
+ * chose (test/delegations-apps.test.js says so in its own words): an agent
+ * that can steer a long-lived session with words is a different thing to
+ * allow than one that can start and stop its own. A grant of
+ * `{ verbs: ['send'], hosts: ['*'], members }` travels only with a `send`,
+ * which only reaches boxes on 34.
+ */
+export const MCP_OWN_GRANT_VERBS = Object.freeze(['send']);
+
+/**
  * The verbs no delegation may carry, whoever made it: a grant that names one
  * is not a grant (grantShape), so no phone makes one, the coordinator keeps
  * none, and a box refuses whatever arrives under it.
@@ -370,6 +389,9 @@ const MEMBER_VERBS = Object.freeze(['start', 'enginesignin']);
 export const SESSION_VERBS = Object.freeze([
   'resume', 'stop', 'answer', 'peek', 'logs', 'forget', 'restore', 'purge',
   'files', 'readfile', 'writefile', 'copyfile', 'deletefile',
+  // Words typed into a member's session (protocol 34) are that member's
+  // next instructions: under a grant only one that names the member.
+  'send',
 ]);
 
 /**

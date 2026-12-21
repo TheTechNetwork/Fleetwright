@@ -22,12 +22,12 @@ import { NAME_RE as SESSION_NAME_RE } from '../../core/names.js';
 import { oneLine } from '../../core/text.js';
 import { RC_URL_RE } from '../../core/pane.js';
 import { place, mayActOn } from './scheduler.js';
-import { actorEmail, delegationShape, intentSigningInput, needsSignature, takenOnlySigned, MCP_UNDELEGATED_VERBS, NEVER_DELEGATED_VERBS } from '../protocol/intent-signature.js';
+import { actorEmail, delegationShape, intentSigningInput, needsSignature, takenOnlySigned, MCP_UNDELEGATED_VERBS, MCP_OWN_GRANT_VERBS, NEVER_DELEGATED_VERBS } from '../protocol/intent-signature.js';
 import { Delegations } from './delegations.js';
 import { OrgSpawning } from './org-spawning.js';
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, childEngines, spawnSettingFor } from '../protocol/spawn.js';
 import { RELOCATE_WORDS } from './moving.js';
-import { VERBS, PROTOCOL_VERSION, PROTOCOL_MIN, SIG_RE, KID_RE, FLEET_PROTOCOL, RELOCATE_PROTOCOL, buildIntent, isMutating, checkParams, REPO_RE, JWT_RE, LINK_ROLES, XOSETUP_JOB_RE, IMAGE_REPORT_STEPS, IMAGE_REPORT_TOKEN_RE, IMAGE_REPORT_BYTES_MAX, XOSETUP_STEPS, XOPOLICY_STEPS, XODEPLOY_STEPS, XORECONNECT_STEPS, XOWATCHDOG_STEPS, PVESETUP_STEPS, XOBUILD_DOING, CERT_PIN_RE, SSH_HOST_KEY_RE, XO_UUID_RE, XO_ADDRESS_RE, xoActionArgs, runnerImageProblem, isLargerRunnerImage, PIN_SENTENCES } from '../protocol/intents.js';
+import { VERBS, PROTOCOL_VERSION, PROTOCOL_MIN, SIG_RE, KID_RE, FLEET_PROTOCOL, RELOCATE_PROTOCOL, SEND_PROTOCOL, buildIntent, isMutating, checkParams, REPO_RE, JWT_RE, LINK_ROLES, XOSETUP_JOB_RE, IMAGE_REPORT_STEPS, IMAGE_REPORT_TOKEN_RE, IMAGE_REPORT_BYTES_MAX, XOSETUP_STEPS, XOPOLICY_STEPS, XODEPLOY_STEPS, XORECONNECT_STEPS, XOWATCHDOG_STEPS, PVESETUP_STEPS, XOBUILD_DOING, CERT_PIN_RE, SSH_HOST_KEY_RE, XO_UUID_RE, XO_ADDRESS_RE, xoActionArgs, runnerImageProblem, isLargerRunnerImage, PIN_SENTENCES } from '../protocol/intents.js';
 import { Relays, RELAY_MAX_BYTES } from './relays.js';
 import { Tunnels, TUNNEL_MAX_BYTES, TUNNEL_TTL_MS } from './tunnels.js';
 import { Browses, BROWSE_MAX_BYTES, BROWSE_MAX_STREAMS, BROWSE_TTL_MS } from './browse.js';
@@ -1551,6 +1551,19 @@ export class CoordinatorCore {
       event.text = lan ? EGRESS_LAN_BLOCKED_SAYS : EGRESS_BLOCKED_SAYS;
       blocked = { site, siteKind: kind, ...(lan ? { siteWhy: 'lan' } : {}), ...(more ? { more: String(more) } : {}) };
     }
+    // A MESSAGE WAITING, TYPED OR DROPPED (protocol 34): the sentence is
+    // written HERE, from a count, an address and one word of a fixed few,
+    // and anything else a box said about it is not repeated. The box's own
+    // `text` is replaced whatever it was: this is the one place a message's
+    // sender is named to the people who read the feed, and a box that could
+    // word it could name anybody it liked as having said anything. A box
+    // under 34 has no message to report, so its word for one is not kept.
+    if (MESSAGE_EVENTS.includes(event.event)) {
+      const speaks = Number(this.registry.get(hostId)?.health?.protocol);
+      const said = messageEventText(event.event, msg);
+      if (!said || !(speaks >= SEND_PROTOCOL)) return;
+      event.text = said;
+    }
     // A TEMPORARY MACHINE THAT HAS FINISHED IS COSTING MONEY, and that is the
     // one sentence its owner needs more than "done". The host cannot know it
     // is temporary — the registry does, from the provision that made it — so
@@ -1599,7 +1612,10 @@ export class CoordinatorCore {
     // notification that matters gets switched off with the rest. The ring
     // keeps all of them; only the phone is selective.
     const worth = event.event !== 'session.ready' || Boolean(event.profile) || event.tasked === true || ephemeral;
-    if (this.push && worth && NOTIFIABLE.has(event.event) && this.#mayPush(hostId, event)) await this.#notify(event, prompt, blocked);
+    // WHO SENT A MESSAGE THAT WAS NEVER TYPED is who is told (#notify), so
+    // the box's word for them goes along, held to an address's shape.
+    const sender = event.event === 'session.message-dropped' ? senderAddress(msg.by) : null;
+    if (this.push && worth && NOTIFIABLE.has(event.event) && this.#mayPush(hostId, event)) await this.#notify(event, prompt, blocked, sender);
   }
 
   /**
@@ -2421,8 +2437,10 @@ export class CoordinatorCore {
    *   what the session is asking, when it is asking something answerable
    * @param {Record<string, string>} [extra]  data the event does not carry:
    *   a host's reasonCode, or the site a session was refused (sealed only)
+   * @param {string|null} [sender]  for a message that was never typed, the
+   *   address its box says sent it (senderAddress)
    */
-  async #notify(event, prompt = null, extra = {}) {
+  async #notify(event, prompt = null, extra = {}, sender = null) {
     // WHOSE SESSION THIS IS, resolved from the registry rather than carried on
     // the event, because the host does not send it. A session the fleet has not
     // heard of yet, or one nobody is recorded as having started, is
@@ -2464,7 +2482,7 @@ export class CoordinatorCore {
     // machines exist and what state they are in is fleet topology, not
     // somebody's private work, and a box going offline is exactly the thing
     // everybody needs to be told about.
-    const devices = [...this.devices.values()].filter((d) => {
+    const devices = event.event === 'session.message-dropped' ? this.#toldOfDrop(claim, sender) : [...this.devices.values()].filter((d) => {
       const client = d.clientId ? this.clients.clients.get(d.clientId) : null;
       // Belt as well as braces: a registration that somehow outlives its
       // credential must not be told what a session is asking.
@@ -2518,6 +2536,37 @@ export class CoordinatorCore {
       // A push provider being down must never take the coordinator with it.
       this.log.warn(`coordinator: push failed: ${/** @type {Error} */ (e).message}`);
     }
+  }
+
+  /**
+   * Whose phones hear that a message was never typed: its sender's, and its
+   * session's person's, and nobody else's. The words were theirs, not the
+   * fleet's, so not every admin, and not a registration made with the admin
+   * token, which names nobody.
+   *
+   * WHO SENT IT IS THE BOX'S WORD (the event's `by`), so it is believed only
+   * for somebody the coordinator would have let send to this session
+   * (scheduler.js mayActOn, the rule `send` itself is held to): a box that
+   * names anyone else as the sender puts nothing on their phone. The
+   * session's person is its starter for a session that runs as a member,
+   * whose creator is the member's account and nobody's phone. A session the
+   * box does not hold tells nobody; the ring has the event either way.
+   *
+   * @param {any} claim  the sending box's claim on the session, or null
+   * @param {string|null} sender  senderAddress of the event's `by`
+   */
+  #toldOfDrop(claim, sender) {
+    if (!claim) return [];
+    /** @type {Set<string>} */
+    const told = new Set();
+    const person = senderAddress(typeof claim.member === 'string' && claim.member ? claim.startedBy : claim.createdBy);
+    if (person) told.add(person);
+    if (sender && mayActOn(claim, { email: sender, members: this.#startsAs({ email: sender }) })) told.add(sender);
+    return [...this.devices.values()].filter((d) => {
+      const client = d.clientId ? this.clients.clients.get(d.clientId) : null;
+      if (!client || client.revokedAt) return false;
+      return told.has(String(d.actor || '').replace(/^fleet:/, '').toLowerCase());
+    });
   }
 
   /**
@@ -5189,6 +5238,18 @@ export class CoordinatorCore {
     if (shaped.ok === false) {
       return { ok: false, error: { code: shaped.code }, text: shaped.error };
     }
+    // A MESSAGE TYPED INTO A SESSION (v34) IS SOMEBODY'S WORDS, and the
+    // break-glass token names nobody: there is no person whose session it
+    // could be, and nobody for the box to record as having said it. Refused
+    // before placement, which would otherwise answer "no host reports a
+    // session named X" about a session that is plainly there.
+    if (spec.verb === 'send' && !spec.requester?.email) {
+      return {
+        ok: false,
+        error: { code: 'not_signed_in' },
+        text: 'Sending a message needs a signed-in identity: it is typed into the session as its own person\u2019s words, and this credential names nobody.',
+      };
+    }
     // A SITE ALLOWED FROM A PHONE (v31): on one named box, by somebody who
     // may, signed. Refused here in words before anything is placed.
     if (spec.verb === 'egressallow') {
@@ -5310,7 +5371,12 @@ export class CoordinatorCore {
           // WHICH RUNNER, for an ending: the name as asked, and never a run
           // or a repository, which are the coordinator's to fill in.
           `${spec.verb === 'endrunner' && typeof shaped.params.runner === 'string' ? ` ${shaped.params.runner}` : ''}` +
-          `${spec.verb === 'enginesignin' ? ` ${shaped.params.action} of ${shaped.params.engine} for ${shaped.params.member ?? 'themselves'}` : ''}`,
+          `${spec.verb === 'enginesignin' ? ` ${shaped.params.action} of ${shaped.params.engine} for ${shaped.params.member ?? 'themselves'}` : ''}` +
+          // A MESSAGE (v34): who sent it is the line's first word, and then
+          // how much and whether it interrupts. NEVER ITS WORDS: this ring is
+          // read by every admin and reaches an agent through fleet_events,
+          // and a message is as private as the conversation it joins.
+          `${spec.verb === 'send' ? `: a message of ${messageBytes(shaped.params.text)}${shaped.params.interrupt === 'yes' ? ', with an interrupt' : ''}` : ''}`,
       });
     }
 
@@ -5577,7 +5643,11 @@ export class CoordinatorCore {
       // WITH THE MEMBERS THEY MAY ACT FOR, so a session started as one, whose
       // creator is the member's own account, is still theirs to stop and
       // read: the ones they manage, and the ones the minter lists them for.
-      requester: spec.requester ? { ...spec.requester, members: this.#actsFor(spec.requester) } : null,
+      //
+      // FOR A MESSAGE, ONLY THE ONES THEY MAY START AS (#startsAs): reading
+      // and stopping a member's session is its manager's, and typing its
+      // next instructions into it is not.
+      requester: spec.requester ? { ...spec.requester, members: spec.verb === 'send' ? this.#startsAs(spec.requester) : this.#actsFor(spec.requester) } : null,
     });
     let placement = placeIt();
     // A MACHINE THAT HAS NOT SPOKEN YET IS NOT A MACHINE THAT CANNOT WORK. A
@@ -5707,6 +5777,13 @@ export class CoordinatorCore {
         // a box could gain by naming one is a row in a manager's list.
         const asker = { email: spec.requester?.email, members: this.#actsFor(spec.requester) };
         sessions = sessions.filter((s) => String(s.createdBy || '').toLowerCase() === mine || mayActOn(s, asker));
+      }
+      // AND WHICH OF THEM THE ASKER MAY SEND A MESSAGE TO (protocol 34), said
+      // here as it is on /api/hosts and by the same function (sessionSendFacts):
+      // this listing is what the phones draw a session's page from.
+      if (results.some((r) => Array.isArray(r.sessions))) {
+        const members = this.#startsAs(spec.requester);
+        sessions = sessions.map((s) => sessionSendFacts(s, Number(this.registry.get(s.hostId)?.health?.protocol) >= SEND_PROTOCOL, spec.requester ?? null, members));
       }
 
       // AND THE PROSE WITH IT, which is where this filter was leaking everything
@@ -8329,6 +8406,27 @@ export class CoordinatorCore {
   }
 
   /**
+   * The members this person may START A SESSION AS, and so whose sessions
+   * they may send a message to (`send`, protocol 34): custody, as the
+   * minter's last list has it, and nothing the tree adds.
+   *
+   * NARROWER THAN #actsFor ON PURPOSE. Managing a member opens its sessions
+   * to be read and stopped, and an admin manages every member there is: with
+   * that list, "an admin cannot type into another person's session" would
+   * have been true of people and false of every member's session in the
+   * fleet. Words typed into a member's session are its instructions, which
+   * is what starting as it is, so the rule is that one; and it is the rule
+   * the member's machine applies from the same list (sidecar.js, the owner
+   * check), so a field a phone draws from this is one the machine takes.
+   *
+   * @param {{ email?: string|null, admin?: boolean }|null|undefined} requester
+   * @returns {string[]}
+   */
+  #startsAs(requester) {
+    return this.org.standing(requester ?? null, this.memberCustody).startAs;
+  }
+
+  /**
    * May this person start a session as this member, and with what?
    *
    * THE FIRST OF THREE CHECKS, and the only one in a person's words before
@@ -8788,6 +8886,22 @@ export class CoordinatorCore {
    * @returns {{ ok: false, error: { code: string }, text: string }|null}
    */
   #cannotCarry(host, spec) {
+    // A MESSAGE (v34), which an older box would answer `unknown_verb` to, or
+    // which could not be built for it at all (its `text` is required and
+    // newer than the box, intents.js buildIntent): said here as which
+    // machine, what it needs, and what still works meanwhile.
+    if (spec.verb === 'send') {
+      const speaks = Number(host?.health?.protocol);
+      if (Number.isInteger(speaks) && speaks >= SEND_PROTOCOL) return null;
+      return {
+        ok: false,
+        error: { code: 'host_outdated' },
+        text:
+          `${host?.hostId} is too old to be sent a message \u2014 it speaks protocol ` +
+          `${Number.isInteger(speaks) ? speaks : 'an older version'}, and this needs ${SEND_PROTOCOL}. Update it; until then ` +
+          `"${String(spec.params?.name ?? '').slice(0, 40)}" is typed to through its Remote Control link. Nothing was sent.`,
+      };
+    }
     // A TREE (v26). Dropped, `tree` would start a session that can start
     // nothing, and a child's grant would be read without its `spawn` and
     // called badly signed (C6). Placement already keeps both away from such a
@@ -10793,6 +10907,7 @@ export class CoordinatorCore {
    */
   snapshot(requester = null) {
     const actsFor = this.#actsFor(requester);
+    const startsAs = this.#startsAs(requester);
     // WHOSE EACH PERSON'S SITES ARE, for whoever administers a box: a box
     // names a person by tag (egressSeenBy), and the address is this
     // coordinator's to put back. Only worked out when some box reported any.
@@ -10820,7 +10935,7 @@ export class CoordinatorCore {
       // Credentials can say "Signed in on ops-box" and nobody else is shown
       // it.
       hosts: this.registry.list().map((h) => ({
-        ...withEgressFacts(withTreeFacts(visibleHost(h, requester, this.registry.hosts.get(h.hostId), actsFor, people))),
+        ...withSendFacts(withEgressFacts(withTreeFacts(visibleHost(h, requester, this.registry.hosts.get(h.hostId), actsFor, people))), requester, startsAs),
         takesSessions: takesSessions(h, requester, this.registry.hosts.get(h.hostId)),
         administers: administers(this.registry.hosts.get(h.hostId), requester),
         ...(runsNoSessions(h.hostId) ? { holder: true, ...holdsFor(this.registry.hosts.get(h.hostId), requester) } : {}),
@@ -12953,6 +13068,52 @@ function withEgressFacts(host) {
 }
 
 /**
+ * Whether the person asking may send each session a message (`send`,
+ * protocol 34), and how many are waiting to be typed into it.
+ *
+ * `maySend` IS THIS COORDINATOR'S WORD AND NEVER A BOX'S: true when the
+ * session's machine speaks 34 and the session is the asker's by the rule
+ * placement refuses with (scheduler.js mayActOn, with no admin bypass, and
+ * for a member's session only whom they may start as, #startsAs), false
+ * when it is not, and anything a box wrote under the name is replaced. It is
+ * what a phone draws its message field from (C-2): a coordinator from before
+ * 34 sends no such field, a machine from before 34 gets false, and an admin
+ * looking at somebody else's session gets false, so the field is offered
+ * exactly where a send would be taken as far as this side can tell. The box
+ * still decides (sidecar.js), from its own record.
+ *
+ * `queuedMessages` is the box's count, held to a small whole number, kept
+ * only from a box that speaks 34 and null when it did not say: absent and
+ * null are cannot tell, never zero (C-5).
+ *
+ * @param {any} host
+ * @param {{ email?: string|null, admin?: boolean }|null} requester
+ * @param {string[]} members  whom the requester may start a session as (#startsAs)
+ */
+function withSendFacts(host, requester, members) {
+  if (!host?.health || !Array.isArray(host.health.sessions)) return host;
+  const speaks = Number(host.health.protocol) >= SEND_PROTOCOL;
+  return { ...host, health: { ...host.health, sessions: host.health.sessions.map((/** @type {any} */ s) => sessionSendFacts(s, speaks, requester, members)) } };
+}
+
+/**
+ * One session with `maySend` and `queuedMessages` as this coordinator says
+ * them (withSendFacts), for /api/hosts and for a `list`.
+ *
+ * @param {any} s  a session as a box reported it
+ * @param {boolean} speaks  whether its machine speaks 34
+ * @param {{ email?: string|null, admin?: boolean }|null} requester
+ * @param {string[]} members
+ */
+function sessionSendFacts(s, speaks, requester, members) {
+  if (!s || typeof s !== 'object') return s;
+  const asker = requester?.email ? { email: requester.email, members } : null;
+  const { maySend: _box, queuedMessages: said, ...rest } = s;
+  const waiting = Number.isSafeInteger(said) && said >= 0 && said <= 64 ? said : null;
+  return { ...rest, maySend: Boolean(speaks && asker && mayActOn(s, asker)), ...(speaks ? { queuedMessages: waiting } : {}) };
+}
+
+/**
  * How many engine sign-ins one box's frame may carry: every member there is,
  * on both engines, and from 25 every person signed in there on their own.
  */
@@ -13306,6 +13467,11 @@ const XO_WATCHDOG_STATES = Object.freeze(['loaded', 'absent', 'added']);
 
 /** Events worth waking somebody for. The rest are for the log. */
 const NOTIFIABLE = new Set([
+  // A MESSAGE THAT WAS NEVER TYPED (protocol 34). A queue that forgets
+  // without saying so is a queue that lies: the person was told `queued`,
+  // and this is the only other thing they will ever hear of that message.
+  // Queued and delivered do not buzz: whoever sent it has the reply.
+  'session.message-dropped',
   'session.awaiting-input',
   'session.ended',
   'session.error',
@@ -13802,9 +13968,120 @@ export function describeEvent(event) {
       return event.text || 'is reporting normally again';
     case 'session.egress-blocked':
       return event.text === EGRESS_LAN_BLOCKED_SAYS ? EGRESS_LAN_BLOCKED_SAYS : EGRESS_BLOCKED_SAYS;
+    case 'session.message-dropped':
+    case 'session.message-queued':
+    case 'session.message-delivered':
+      // The coordinator's own sentence (messageEventText), never a box's.
+      return event.text || 'was sent a message';
     default:
       return event.event;
   }
+}
+
+/** What a box may report about a message sent to one of its sessions (protocol 34). */
+export const MESSAGE_EVENTS = Object.freeze(['session.message-queued', 'session.message-delivered', 'session.message-dropped']);
+
+/**
+ * Why a waiting message was never typed, as a box may say it, and what the
+ * feed says for each. One word of these and nothing else is believed.
+ *
+ * `handed-on`: it waited for a session that was then handed to its member's
+ * next engine, which would have read it as something other than the words
+ * that were sent (a `!` run by Claude Code's shell, a line break ending a
+ * line reader's message), so the box would not type it (core/messages.js,
+ * drain).
+ *
+ * `not-cleared` is the one where words may be left behind: they went in,
+ * never showed in the prompt, so Enter was withheld, and taking them back
+ * out could not be confirmed. Said as not sent, and with what to do, rather
+ * than as never typed (messageEventText).
+ */
+export const MESSAGE_DROPPED_WHY = Object.freeze({
+  stopped: 'the session was stopped first',
+  ended: 'the session ended first',
+  restart: 'its machine\u2019s session manager restarted, and a waiting message is kept in memory only',
+  expired: 'it waited a day without the session coming back to its prompt',
+  'not-sent': 'a question came up as it went in, or its words never showed in the prompt, so Enter was not pressed',
+  'handed-on': 'the session was handed to another of its engines, which would not have read it as the words that were sent',
+  'not-cleared': 'its words never showed in the prompt, so Enter was not pressed, and they could not be cleared from it afterwards',
+});
+
+/**
+ * Who a box says sent a message, held to an address's shape and nothing
+ * looser: `fleet:` or not, one `@`, no space, quote, bracket or control
+ * character, 254 at most. `emailOf` takes anything with an `@` in it, which
+ * is right for comparing two values the coordinator already holds and wrong
+ * for a string a box chose that is about to be written into a sentence.
+ *
+ * @param {unknown} v
+ * @returns {string|null}
+ */
+export function senderAddress(v) {
+  if (typeof v !== 'string' || v.length > 260) return null;
+  const s = v.replace(/^fleet:/, '').toLowerCase();
+  return /^[a-z0-9._%+-]{1,64}@[a-z0-9](?:[a-z0-9.-]{0,188}[a-z0-9])?$/.test(s) ? s : null;
+}
+
+/** "412 bytes", "1 byte": a message's size, the one thing about its words that is ever written down. */
+function messageBytes(/** @type {unknown} */ text) {
+  const n = typeof text === 'number' ? text : new TextEncoder().encode(String(text ?? '')).length;
+  return `${n} ${n === 1 ? 'byte' : 'bytes'}`;
+}
+
+/** How long a message waited, in the largest unit that says it: "40 seconds", "3 minutes", "2 hours". */
+function waitedFor(/** @type {number} */ ms) {
+  const s = Math.round(ms / 1000);
+  if (s < 90) return `${s} ${s === 1 ? 'second' : 'seconds'}`;
+  const m = Math.round(s / 60);
+  if (m < 90) return `${m} minutes`;
+  const h = Math.round(m / 60);
+  return `${h} ${h === 1 ? 'hour' : 'hours'}`;
+}
+
+/**
+ * The feed's sentence for a box's report about a message (protocol 34), or
+ * null when the report is not one: written here from the fields below, each
+ * held to its shape, so the only words a box contributes are a number, an
+ * address and a word from a list this file holds.
+ *
+ *   by           who sent it, as the box recorded it: an address or nothing
+ *   bytes        how long the message was
+ *   position     its place in line when it was queued (1 is next)
+ *   waitedMs     how long it waited before it was typed
+ *   interrupted  Esc was pressed first
+ *   confirmed    `hook` or `screen` when the session took it, `none` when
+ *                the keys went in and nothing has confirmed it
+ *   why          for a drop, one of MESSAGE_DROPPED_WHY
+ *
+ * @param {string} kind @param {any} msg
+ * @returns {string|null}
+ */
+export function messageEventText(kind, msg) {
+  const bytes = Number(msg?.bytes);
+  if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > 8000) return null;
+  // An address or nobody: a sender that is not one is not repeated.
+  const by = senderAddress(msg?.by);
+  const from = `A message of ${messageBytes(bytes)} from ${by ?? 'somebody this machine could not name'}`;
+  if (kind === 'session.message-queued') {
+    const position = Number(msg?.position);
+    if (!Number.isSafeInteger(position) || position < 1 || position > 64) return null;
+    return `${from} is waiting to be typed, ${position === 1 ? 'next in line' : `number ${position} in line`}.`;
+  }
+  if (kind === 'session.message-delivered') {
+    const waited = Number(msg?.waitedMs);
+    const after = Number.isSafeInteger(waited) && waited >= 1000 && waited <= 2 * 86_400_000 ? ` after waiting ${waitedFor(waited)}` : '';
+    const esc = msg?.interrupted === true ? ', with an interrupt first' : '';
+    if (msg?.confirmed === 'hook' || msg?.confirmed === 'screen') return `${from} was typed at its prompt${after}${esc}, and the session took it.`;
+    if (msg?.confirmed === 'none') return `${from} was typed at its prompt${after}${esc}. Nothing has confirmed that the session took it.`;
+    return null;
+  }
+  if (kind === 'session.message-dropped') {
+    const why = typeof msg?.why === 'string' && Object.hasOwn(MESSAGE_DROPPED_WHY, msg.why) ? MESSAGE_DROPPED_WHY[/** @type {keyof typeof MESSAGE_DROPPED_WHY} */ (msg.why)] : null;
+    if (!why) return null;
+    if (msg.why === 'not-cleared') return `${from} was not sent: ${why}. They may still be there, where Enter would send them: look at the session before pressing it.`;
+    return `${from} was never typed: ${why}. It is not typed late; send it again if it is still wanted.`;
+  }
+  return null;
 }
 
 /**
@@ -14102,6 +14379,14 @@ function remedyFor(verb, fromApp) {
       'Apply it from the Fleetwright app, on the machine\u2019s page, or run fleetwright-sidecar update on the box.';
   }
   if (MCP_UNDELEGATED_VERBS.includes(verb)) return `An MCP client is never delegated ${verb}. Do it from the Fleetwright app.`;
+  // A MESSAGE (v34) goes under a grant of its own, behind its own switch
+  // (MCP_OWN_GRANT_VERBS): the standing delegation for an MCP client does
+  // not carry it, so the steps for that one would be allowed and refused
+  // again. Named as both phones name it (test/helpers/send-words.js).
+  if (MCP_OWN_GRANT_VERBS.includes(verb)) {
+    return 'Allow it in the Fleetwright app, under You \u2192 Delegations: turn on Send messages to my sessions under An MCP client. ' +
+      'It is its own switch, off until you turn it on, and the delegation for an MCP client does not cover it. Then ask again.';
+  }
   // SIGNING AN ENGINE IN is withheld from an MCP server by default
   // (src/mcp/tools.js DEFAULT_DENY), and the delegation a phone makes for an
   // MCP client is the verbs that server offers by default, so it does not
