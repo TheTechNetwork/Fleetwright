@@ -285,6 +285,46 @@ breaks off after twelve characters or more is written as `[withheld]` as far
 as it got. What this does not stop is an agent that says a value some other
 way, spelled out or encoded: only the value itself is known to the runner.
 
+## A message for a running session
+
+A Codex or OpenCode session's pane is the engine runner's line reader, not a
+CLI with an input box. So a message sent to one (`send`, protocol 34) does
+not go through the pane where the box can be asked instead.
+
+- **Collected, whole.** As it starts, the runner says hello on its session's
+  own socket (`GET /internal/message?hello=1`). Only a session whose pane
+  runs a runner may: a Claude Code session is refused all three asks
+  (403), because its messages are typed at its prompt. From then it asks the box for
+  its next message every two seconds while it waits at its prompt, and runs
+  what it is handed as one turn, every line of it, up to 8,000 bytes. Each
+  ask is read to its end: one given up half way is one the box could answer
+  to nobody. A line typed at the pane in the same moment runs after the
+  message.
+- **Stopped, when asked.** While a turn runs the runner holds a second
+  question open, whether to stop. A message sent with an interrupt answers
+  it. The turn is ended with the engine's own call (`turn/interrupt` for
+  Codex, ACP's `session/cancel` for OpenCode), reported as `cancelled`, and
+  the message is the next turn.
+- **In an image from before this**, or on a box from before it, the runner
+  never says hello and is typed to through its pane: one line of at most
+  4,000 bytes, because a line break there is the end of a message and a
+  terminal cuts a line at 4,095. More than that is refused (`one_line`) with
+  what to do: update the session image. An interrupt is not possible there,
+  and the reply says nothing was interrupted.
+- **A slash is a word.** These engines have no commands to run from a
+  message, so the `/` and `!` refusal is Claude Code's alone.
+- **Handed to the next engine, what waits is asked again.** A session
+  handed on keeps the messages waiting for it, and each is typed at the next
+  engine's prompt only if that engine reads it as the words sent: a `!`
+  sent while Codex worked is not typed into Claude Code, and lines sent
+  while Claude Code worked are not typed into a runner that reads one. Such
+  a message is dropped, and said to be in the session's events and to its
+  sender's phone.
+
+The box says for each running session whether an interrupt would stop it
+(`interruptible`): true for Claude Code, and for another engine only once
+its runner has said hello. The phones offer "Interrupt it first" from that.
+
 ## Before a turn
 
 The runner sends no prompt until two things are true, and says which was not.
