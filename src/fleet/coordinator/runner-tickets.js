@@ -118,9 +118,9 @@ export function constantTimeEqual(a, b) {
  *   presenting it is refused, and a repository nobody put on the operator's
  *   allowlist can admit a machine ONLY with a ticket naming it. Absent on a
  *   ticket minted before this existed, which binds nothing, as before
- * @property {{ title?: string, brief?: string, mode?: string, task?: string }|null} [start]
+ * @property {{ title?: string, brief?: string, mode?: string, task?: string, checkpointBranch?: string, checkpointEvery?: number, checkpointPublic?: string }|null} [start]
  *   a session to start on the runner once it joins, for the person who asked:
- *   its task, prose and a mode. A runner has no task profiles and no secrets
+ *   its task, prose, a mode and a checkpoint setting (core.js HELD_START_KEYS). A runner has no task profiles and no secrets
  *   of its own, so a ticket cannot carry a reference to either
  * @property {number} mintedAt
  * @property {number} expiresAt

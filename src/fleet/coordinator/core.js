@@ -26,6 +26,7 @@ import { actorEmail, delegationShape, intentSigningInput, needsSignature, takenO
 import { Delegations } from './delegations.js';
 import { OrgSpawning } from './org-spawning.js';
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, childEngines, spawnSettingFor } from '../protocol/spawn.js';
+import { CHECKPOINT_PROTOCOL, CHECKPOINT_WHY, CHECKPOINT_HOST_WHY, checkpointProblem, checkpointHost } from '../protocol/checkpoint.js';
 import { RELOCATE_WORDS } from './moving.js';
 import { VERBS, PROTOCOL_VERSION, PROTOCOL_MIN, SIG_RE, KID_RE, FLEET_PROTOCOL, RELOCATE_PROTOCOL, SEND_PROTOCOL, buildIntent, isMutating, checkParams, REPO_RE, JWT_RE, LINK_ROLES, XOSETUP_JOB_RE, IMAGE_REPORT_STEPS, IMAGE_REPORT_TOKEN_RE, IMAGE_REPORT_BYTES_MAX, XOSETUP_STEPS, XOPOLICY_STEPS, XODEPLOY_STEPS, XORECONNECT_STEPS, XOWATCHDOG_STEPS, PVESETUP_STEPS, XOBUILD_DOING, CERT_PIN_RE, SSH_HOST_KEY_RE, XO_UUID_RE, XO_ADDRESS_RE, xoActionArgs, runnerImageProblem, isLargerRunnerImage, PIN_SENTENCES } from '../protocol/intents.js';
 import { Relays, RELAY_MAX_BYTES } from './relays.js';
@@ -845,7 +846,7 @@ export class CoordinatorCore {
      * spent on that host's first health frame. Bounded by time rather than
      * count: a runner that enrolled and never reported health is a job that
      * died, and its session is not going to happen.
-     * @type {Map<string, { owner: string, start: { title?: string, brief?: string, mode?: string, task?: string }, until: number }>}
+     * @type {Map<string, { owner: string, start: HeldStart, until: number }>}
      */
     this.runnerStarts = new Map();
     /**
@@ -1562,6 +1563,18 @@ export class CoordinatorCore {
       const speaks = Number(this.registry.get(hostId)?.health?.protocol);
       const said = messageEventText(event.event, msg);
       if (!said || !(speaks >= SEND_PROTOCOL)) return;
+      event.text = said;
+    }
+    // A SESSION'S CHECKPOINTS ARE NOT BEING PUSHED (protocol 35). A code from
+    // a fixed list and never the box's sentence, for the reason
+    // `session.engine` carries a reason and not a text: this goes to a lock
+    // screen and into a feed more people read than may see the repository.
+    // The words are this coordinator's, one per code; an unknown code, or
+    // any code from a box under 35, is not an event at all.
+    if (event.event === 'session.checkpoint-failed') {
+      const speaks = Number(this.registry.get(hostId)?.health?.protocol);
+      const said = checkpointEventText(msg);
+      if (!said || !(speaks >= CHECKPOINT_PROTOCOL)) return;
       event.text = said;
     }
     // A TEMPORARY MACHINE THAT HAS FINISHED IS COSTING MONEY, and that is the
@@ -5536,6 +5549,16 @@ export class CoordinatorCore {
         const on = this.#startOn(spec.requester, params);
         if (!on.ok) return on;
       }
+      // A CHECKPOINT SETTING (v35, docs/checkpoints.md), refused here in the
+      // person's words before a machine is chosen: an interval or a public
+      // repository allowed with no branch named, and the task's own branch
+      // named as the checkpoint's. Each parameter's own shape was held above
+      // (checkParams), `main` and `gh-pages` among what the branch's refuses.
+      // A start made for a session's ask carries none: it is built from a
+      // task and a title (#onSessionAsk), and a box refuses one under a
+      // session's grant whatever it was sent (intent-signature.js).
+      const checkpoint = checkpointProblem(params);
+      if (checkpoint) return { ok: false, error: { code: 'bad_params' }, text: checkpoint };
       // OVER ITS BUDGET, OR RISKY: a start as a member waits for somebody who
       // manages that member (docs/budgets.md). Asked here, before a machine is
       // chosen, so the answer is about the member and not about a box.
@@ -8761,7 +8784,7 @@ export class CoordinatorCore {
    * the runner's first health frame, which is the moment it can start one.
    *
    * @param {string} hostId
-   * @param {{ owner: string, start?: { title?: string, brief?: string, mode?: string, task?: string }|null }|null} ticket
+   * @param {{ owner: string, start?: HeldStart|null }|null} ticket
    */
   noteRunnerEnrolled(hostId, ticket) {
     if (!ticket?.start || !ticket.owner) return;
@@ -8954,6 +8977,36 @@ export class CoordinatorCore {
             `${host?.hostId} is too old to run a session on a task — it speaks protocol ` +
             `${Number.isInteger(speaks) ? speaks : 'an older version'}, and this needs ${TASK_PROTOCOL}. It would never say which task the ` +
             `session was for, or send its result back. Update it, or pick another machine.`,
+        };
+      }
+    }
+    // A CHECKPOINT SETTING (v35). Dropped (buildIntent leaves out what is
+    // newer than the box), the session would start and never push, with the
+    // reply saying it started and the phone saying checkpoints are on (C-5);
+    // and the box checks the person's signature over the params it was sent,
+    // which would no longer be the ones they signed. So a box that cannot
+    // take one is refused by name, and so is one that has not said it can.
+    if (spec.verb === 'start' && (spec.params?.checkpointBranch !== undefined || spec.params?.checkpointEvery !== undefined || spec.params?.checkpointPublic !== undefined)) {
+      const speaks = Number(host?.health?.protocol);
+      if (!(Number.isInteger(speaks) && speaks >= CHECKPOINT_PROTOCOL)) {
+        return {
+          ok: false,
+          error: { code: 'host_outdated' },
+          text:
+            `${host?.hostId} is too old to push checkpoints — it speaks protocol ` +
+            `${Number.isInteger(speaks) ? speaks : 'an older version'}, and this needs ${CHECKPOINT_PROTOCOL}. It would start the ` +
+            'session and never push its work. Update it, pick another machine, or start without a checkpoint.',
+        };
+      }
+      const can = checkpointHost(host?.health);
+      if (can.checkpoints !== true) {
+        const why = can.checkpointsWhy ? CHECKPOINT_HOST_WHY[/** @type {keyof typeof CHECKPOINT_HOST_WHY} */ (can.checkpointsWhy)] : null;
+        return {
+          ok: false,
+          error: { code: 'no_checkpoints' },
+          text: can.checkpoints === false
+            ? `${host?.hostId} cannot push checkpoints${why ? `: ${why}` : '.'} Pick another machine, or start without a checkpoint. Nothing was started.`
+            : `${host?.hostId} has not said whether it can push checkpoints, so nothing was started there with one. Pick another machine, or start without a checkpoint.`,
         };
       }
     }
@@ -9311,16 +9364,14 @@ export class CoordinatorCore {
     // refuse. A task, and title, brief and mode: a runner is minutes old and
     // holds no task profiles or secrets to name, so the words are how it is
     // given its job.
-    /** @type {{ title?: string, brief?: string, mode?: string, task?: string }|null} */
+    /** @type {HeldStart|null} */
     let start = null;
     if (startAfter && typeof startAfter === 'object') {
-      /** @type {Record<string, any>} */
-      const wanted = {};
-      for (const k of ['title', 'brief', 'mode', 'task']) {
-        if (startAfter[k] !== undefined && startAfter[k] !== null) wanted[k] = startAfter[k];
-      }
+      const wanted = heldStartOf(startAfter);
       const checked = checkParams('start', wanted);
       if (checked.ok === false) return { ok: false, error: { code: 'bad_params' }, text: checked.error };
+      const wrong = heldStartProblem(checked.params, String(platform));
+      if (wrong) return { ok: false, error: { code: 'bad_params' }, text: wrong };
       start = /** @type {any} */ (checked.params);
     }
     const ticket = await this.runnerTickets.mint({
@@ -11790,15 +11841,16 @@ export class CoordinatorCore {
     /** @type {Record<string, any>|null} */
     let start = null;
     if (spec.startAfter && typeof spec.startAfter === 'object') {
-      /** @type {Record<string, any>} */
-      const wanted = {};
-      for (const k of ['title', 'brief', 'mode', 'task']) {
-        if (spec.startAfter[k] !== undefined && spec.startAfter[k] !== null) wanted[k] = spec.startAfter[k];
-      }
+      const wanted = heldStartOf(spec.startAfter);
       const checked = checkParams('start', wanted);
       if (checked.ok === false) {
         unhold();
         return { ok: false, error: { code: 'bad_params' }, text: checked.error };
+      }
+      const wrong = heldStartProblem(checked.params);
+      if (wrong) {
+        unhold();
+        return { ok: false, error: { code: 'bad_params' }, text: wrong };
       }
       start = /** @type {any} */ (checked.params);
     }
@@ -12089,11 +12141,7 @@ export class CoordinatorCore {
     if (!spec.startAfter || typeof spec.startAfter !== 'object') {
       return { ok: true, vm: hostId, hostId, standby: true, text: `${hostId} was ready and is yours. Another is being made to keep one ready.` };
     }
-    /** @type {Record<string, any>} */
-    const wanted = {};
-    for (const k of ['title', 'brief', 'mode', 'task']) {
-      if (spec.startAfter[k] !== undefined && spec.startAfter[k] !== null) wanted[k] = spec.startAfter[k];
-    }
+    const wanted = heldStartOf(spec.startAfter);
     const checked = checkParams('start', wanted);
     if (checked.ok === false) return { ok: false, error: { code: 'bad_params' }, text: checked.error };
     const reply = await this.dispatch({
@@ -13225,6 +13273,61 @@ function visibleHost(host, requester, entry, members = [], people = new Map()) {
  */
 const HOST_EVENT_RE = /^session\.[a-z][a-z-]{0,39}$/;
 
+/**
+ * What is kept of a start that waits for its machine: one asked for with a
+ * new temporary machine, a machine from a hypervisor, or one kept ready. Its
+ * words, a mode, and its checkpoint setting. ONE LIST, read in each of the
+ * three places a start is held: it was three copies of the first four, and a
+ * checkpoint setting added to `start` and to none of them was dropped exactly
+ * where it matters most, on the machine that takes its work with it when it
+ * ends, with the reply saying the session started. The phones sign a held
+ * start over the same names (Fleet.swift placedGrants, Fleet.kt).
+ */
+export const HELD_START_KEYS = Object.freeze(['title', 'brief', 'mode', 'task', 'checkpointBranch', 'checkpointEvery', 'checkpointPublic']);
+
+/**
+ * What is kept of the start asked for beside a machine, as `start`'s own
+ * rules will then be asked of it: the names above, and nothing else.
+ *
+ * AN INTERVAL WRITTEN AS DIGITS IS READ AS THE NUMBER IT IS. A held start is
+ * not an intent: it arrives beside a provision as an app wrote it, and both
+ * phones carry it as words, the mode and the task among them. On the wire
+ * `checkpointEvery` is an integer, so there is one spelling to sign, and the
+ * start this becomes carries the integer; the grant the phone signs for it
+ * holds either spelling to the same value (intent-signature.js compares a
+ * grant's `match` as text). Anything that is not whole digits is left as it
+ * came, and refused by the parameter's own rule.
+ *
+ * @param {Record<string, any>} startAfter
+ * @returns {Record<string, any>}
+ */
+function heldStartOf(startAfter) {
+  /** @type {Record<string, any>} */
+  const wanted = {};
+  for (const k of HELD_START_KEYS) {
+    if (startAfter[k] !== undefined && startAfter[k] !== null) wanted[k] = startAfter[k];
+  }
+  if (typeof wanted.checkpointEvery === 'string' && /^[0-9]{1,3}$/.test(wanted.checkpointEvery)) wanted.checkpointEvery = Number(wanted.checkpointEvery);
+  return wanted;
+}
+
+/**
+ * What is wrong with a held start beyond each parameter's own shape, or null:
+ * a checkpoint setting that says no branch, and one for a machine that is
+ * given nobody to push as.
+ *
+ * @param {Record<string, any>} start @param {string} [platform]
+ * @returns {string|null}
+ */
+function heldStartProblem(start, platform = '') {
+  const said = checkpointProblem(start);
+  if (said) return said;
+  if (start.checkpointBranch !== undefined && platform === 'windows') {
+    return `${CHECKPOINT_HOST_WHY.windows} Ask for a Linux or macOS machine, or start this session without a checkpoint. Nothing was started.`;
+  }
+  return null;
+}
+
 /** How much of the 200-entry ring hosts' news may hold, all of them and each. */
 const HOST_EVENTS = 100;
 const HOST_EVENTS_EACH = 25;
@@ -13465,8 +13568,17 @@ const MAX_XO_WATCHDOGS = 64;
 const XO_WATCHDOG_STATES = Object.freeze(['loaded', 'absent', 'added']);
 /** @typedef {'loaded'|'absent'|'added'} XoWatchdogState */
 
+/**
+ * A start as it is kept while its machine comes up (HELD_START_KEYS).
+ * @typedef {{ title?: string, brief?: string, mode?: string, task?: string, checkpointBranch?: string, checkpointEvery?: number, checkpointPublic?: string }} HeldStart
+ */
+
 /** Events worth waking somebody for. The rest are for the log. */
 const NOTIFIABLE = new Set([
+  // A SESSION WHOSE CHECKPOINTS STOPPED BEING PUSHED (protocol 35). Its
+  // person was told their work is being saved to a branch, and it is not. A
+  // box says it when it begins, once, not on every pass that fails.
+  'session.checkpoint-failed',
   // A MESSAGE THAT WAS NEVER TYPED (protocol 34). A queue that forgets
   // without saying so is a queue that lies: the person was told `queued`,
   // and this is the only other thing they will ever hear of that message.
@@ -13968,6 +14080,9 @@ export function describeEvent(event) {
       return event.text || 'is reporting normally again';
     case 'session.egress-blocked':
       return event.text === EGRESS_LAN_BLOCKED_SAYS ? EGRESS_LAN_BLOCKED_SAYS : EGRESS_BLOCKED_SAYS;
+    case 'session.checkpoint-failed':
+      // The coordinator's own sentence (checkpointEventText), never a box's.
+      return event.text || 'is not pushing its checkpoints';
     case 'session.message-dropped':
     case 'session.message-queued':
     case 'session.message-delivered':
@@ -13976,6 +14091,20 @@ export function describeEvent(event) {
     default:
       return event.event;
   }
+}
+
+/**
+ * What the feed and a phone say of a session whose checkpoints are not being
+ * pushed (protocol 35), after its name: the fleet's own words for one of the
+ * codes a box may give (CHECKPOINT_WHY), or null for anything else.
+ *
+ * @param {any} msg
+ * @returns {string|null}
+ */
+export function checkpointEventText(msg) {
+  const why = typeof msg?.why === 'string' && Object.hasOwn(CHECKPOINT_WHY, msg.why) ? CHECKPOINT_WHY[/** @type {keyof typeof CHECKPOINT_WHY} */ (msg.why)] : null;
+  if (!why) return null;
+  return `is not pushing its checkpoints: ${why.says}. Its page in the app says what the machine found.`;
 }
 
 /** What a box may report about a message sent to one of its sessions (protocol 34). */

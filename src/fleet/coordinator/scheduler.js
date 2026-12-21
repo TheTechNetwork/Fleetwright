@@ -54,6 +54,7 @@
 // than the one holding the session. The hub answers whatever it is sent and
 // asks nobody whose prompt it is, so this check is the only one.
 import { runsNoSessions } from './registry.js';
+import { CHECKPOINT_PROTOCOL } from '../protocol/checkpoint.js';
 import { mayActFor, administers, runsSessionsFor } from './hosts.js';
 
 //
@@ -1179,7 +1180,16 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
   const speaks = withRoom.filter((h) => Number(h.health?.protocol) >= OWN_ENGINES_PROTOCOL);
   const able = own && speaks.length ? speaks : withRoom;
   const runsFirst = able.filter((h) => Array.isArray(/** @type {any} */ (h.health)?.engines) && /** @type {any} */ (h.health).engines.includes(first));
-  const pool = own && runsFirst.length ? runsFirst : able;
+  const engined = own && runsFirst.length ? runsFirst : able;
+  // A START WITH A CHECKPOINT GOES WHERE ONE CAN BE PUSHED (v35,
+  // docs/checkpoints.md), while there is such a box: one that speaks 35 and
+  // says it takes them. A preference, as the engines' is: with none, the
+  // start goes where it would have and is refused there by name
+  // (core.js #cannotCarry), never sent with the setting dropped.
+  const checkpointing = verb === 'start' && intent.params?.checkpointBranch !== undefined
+    ? engined.filter((h) => Number(h.health?.protocol) >= CHECKPOINT_PROTOCOL && /** @type {any} */ (h.health)?.checkpoints === true)
+    : [];
+  const pool = checkpointing.length ? checkpointing : engined;
 
   // Most free slots first; then lowest 1-minute load, because two boxes with
   // the same free count are not equally able to take work; then round robin so

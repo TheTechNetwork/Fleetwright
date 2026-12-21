@@ -27,6 +27,7 @@ import { hostReported, rcLink } from '../fleet/coordinator/core.js';
 import { packetWords, RESULT_FILE } from '../fleet/protocol/tasks.js';
 import { routeWords } from '../fleet/protocol/routing.js';
 import { fromMarkdown } from '../fleet/protocol/members.js';
+import { checkpointFromWords } from '../fleet/protocol/checkpoint.js';
 import { ENGINES, API_PROVIDERS, checkEngines, decodeEngines, enginesWords } from '../fleet/protocol/engines.js';
 
 /**
@@ -955,11 +956,22 @@ export class McpServer {
       'TEMPORARY HOSTS COST MONEY WHILE THEY LIVE. A host named gha-… is a CI runner: it exists for',
       'one job, belongs to whoever started it, and is destroyed when its job ends — taking any session',
       'on it with it. It is never chosen for you, so reaching one means naming it. Work left running',
-      'there is not saved anywhere and is billed until the runner expires.',
+      'there is billed until the runner expires, and is not saved anywhere unless the session was started',
+      'with a `checkpoint` (below): then what it had committed or changed by its last checkpoint is on GitHub.',
       'A runner of yours you no longer need is ended with fleet_endrunner, naming it in `runner`: its run is',
       'cancelled with your own GitHub connection, and it goes within about a minute with every session on it.',
       'Collect what you need with fleet_read_log first. A Mac that is only busy (a simulator booting, above) is',
       'waited out, not ended.',
+      '',
+      'CHECKPOINTS SAVE WORK A MACHINE WOULD TAKE WITH IT. fleet_start with `checkpoint: { branch:',
+      '"cloud-work", every: "15m" }` has the machine commit what changed in the session\u2019s git checkout and',
+      'push it to that branch of the checkout\u2019s own GitHub repository on that interval, and once more when',
+      'the session is stopped. A branch of its own: never main, master, gh-pages or the repository\u2019s default',
+      'branch, never the branch the session is working on, and never forced over commits that are not the',
+      'session\u2019s. A PUBLIC repository is refused unless the setting says `public: true`, and then anyone can',
+      'read what is pushed there, uncommitted work included: say so to the person before you set it. Files',
+      'whose names look like credentials are left out. A machine that cannot push checkpoints refuses the',
+      'start by name. fleet_list says, for each session, what was last pushed or why nothing was.',
       '',
       'TAGS PICK A KIND OF MACHINE. Pass `tag: "macos"` or `tag: "linux"` and the fleet finds a permanent',
       'host carrying it. If the only match is temporary you are told its name rather than sent there — a',
@@ -1270,6 +1282,20 @@ export class McpServer {
       if (interrupt === true || interrupt === 'yes') params = { ...rest, interrupt: 'yes' };
       else if (interrupt === false || interrupt === null) params = rest;
       else return this.#text('fleet_send takes `interrupt` as true or false.', true);
+    }
+
+    // A CHECKPOINT IS ONE SETTING TO AN AGENT AND THREE PARAMETERS ON THE WIRE
+    // (tools.js, OVERRIDE.start). Flattened here, with `every` read as the
+    // words it was written in; one that cannot be read is said, rather than
+    // sent for the fleet to refuse a parameter the agent was never shown.
+    if (tool.verb === 'start' && 'checkpoint' in params) {
+      const { checkpoint, ...rest } = params;
+      if (checkpoint === undefined || checkpoint === null) params = rest;
+      else {
+        const flat = checkpointFromWords(checkpoint);
+        if (!flat.ok) return this.#text(flat.text, true);
+        params = { ...rest, ...flat.params };
+      }
     }
 
     // A MACHINE FROM THIS COMPUTER, with no permanent box, when the person's

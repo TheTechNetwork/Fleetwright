@@ -394,6 +394,9 @@ export const SESSION_VERBS = Object.freeze([
   'send',
 ]);
 
+/** The parameters of `start` that are a checkpoint setting (intents.js, v35). */
+const CHECKPOINT_PARAMS = Object.freeze(['checkpointBranch', 'checkpointEvery', 'checkpointPublic']);
+
 /**
  * Why a grant does not cover the member a start or an engine sign-in names,
  * or null when it does or when the intent names no member. Apart from
@@ -449,6 +452,24 @@ export function delegationGap(grant, intent, host, now) {
     return 'it does not cover a session started by a session';
   }
   if (!(grant.hosts[0] === '*' || grant.hosts.includes(host))) return `it does not cover ${host}`;
+  // A CHECKPOINT SETTING IS COVERED ONLY AS SIGNED (v35, docs/checkpoints.md).
+  // `match` below says what a request must carry, and says nothing of what
+  // else it may: a grant for one start, signed over its words, would hold
+  // for the same start with a checkpoint added to it, and a checkpoint is
+  // work pushed where its person did not ask, to a public repository if
+  // `checkpointPublic` came with it. So: a session's grant covers none (its
+  // person gave leave to start sessions, not to publish their work); a grant
+  // that names what it is for covers one only when it names every checkpoint
+  // parameter the request carries, which the loop below then holds to its
+  // value; and a grant that names nothing (an MCP client's standing one) is
+  // leave for any start, this among them.
+  if (intent.verb === 'start') {
+    const carried = CHECKPOINT_PARAMS.filter((k) => params[k] !== undefined);
+    if (carried.length) {
+      if (spawn) return 'it does not cover a checkpoint: a session cannot give one to a session it starts';
+      if (Object.keys(grant.match).length && carried.some((k) => !Object.hasOwn(grant.match, k))) return 'it covers start only with the checkpoint setting as signed';
+    }
+  }
   for (const [k, v] of Object.entries(grant.match)) {
     if (!Object.hasOwn(params, k) || String(params[k]) !== String(v)) return `it covers ${intent.verb} only with ${k} as signed`;
   }
