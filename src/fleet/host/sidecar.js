@@ -5498,7 +5498,22 @@ export function sendFacts(r) {
     ...(waiting !== null ? { queuedMessages: waiting } : {}),
     ...(typeof r?.interrupted === 'boolean' ? { interrupted: r.interrupted } : {}),
     ...(['working', 'asking', 'typing', 'starting', 'unseen'].includes(r?.why) ? { why: r.why } : {}),
+    // WHICH MESSAGE (protocol 36): the hub's id for it, held to an id's
+    // shape and nothing more, which its events carry too (watcher.js).
+    ...(messageIdOf(r?.messageId) ? { messageId: r.messageId } : {}),
   };
+}
+
+/**
+ * The hub's id for a message, as a box may say it (protocol 36): a short
+ * string of the characters an id is made of, or null. The coordinator holds
+ * it to the same shape again (mcp-tasks.js MESSAGE_ID_RE).
+ *
+ * @param {unknown} v
+ * @returns {string|null}
+ */
+export function messageIdOf(v) {
+  return typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v) ? v : null;
 }
 
 /**

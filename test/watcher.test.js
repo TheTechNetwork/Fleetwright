@@ -174,9 +174,11 @@ test('what became of a message is told once each, as fields and no sentence; a r
   stub.setFacts({
     messageEvents: [
       ...before,
-      { key: 'm3:queued', kind: 'queued', name: 'live', by: BY, bytes: 9, at, position: 2, text: 'never forwarded', words: 'nor this' },
-      { key: 'm3:delivered', kind: 'delivered', name: 'live', by: BY, bytes: 9, at, waitedMs: 4_200, interrupted: true, confirmed: 'hook' },
-      { key: 'm4:dropped', kind: 'dropped', name: 'live', by: BY, bytes: 3, at, why: 'expired' },
+      // From 36, which message it was: the id the reply to `send` carried.
+      { key: 'm3:queued', kind: 'queued', name: 'live', messageId: 'm3', by: BY, bytes: 9, at, position: 2, text: 'never forwarded', words: 'nor this' },
+      { key: 'm3:delivered', kind: 'delivered', name: 'live', messageId: 'm3', by: BY, bytes: 9, at, waitedMs: 4_200, interrupted: true, confirmed: 'hook' },
+      // An id that is not one is not passed on.
+      { key: 'm4:dropped', kind: 'dropped', name: 'live', messageId: 'not an id\nat all', by: BY, bytes: 3, at, why: 'expired' },
       // Not one of the three things that happen to a message: not passed on.
       { key: 'm5:exploded', kind: 'exploded', name: 'live', by: BY, bytes: 3, at },
       'not an event',
@@ -186,8 +188,8 @@ test('what became of a message is told once each, as fields and no sentence; a r
   await watcher.tick();
   await watcher.tick();
   assert.deepEqual(events, [
-    { event: 'session.message-queued', name: 'live', by: BY, bytes: 9, position: 2 },
-    { event: 'session.message-delivered', name: 'live', by: BY, bytes: 9, waitedMs: 4_200, interrupted: true, confirmed: 'hook' },
+    { event: 'session.message-queued', name: 'live', messageId: 'm3', by: BY, bytes: 9, position: 2 },
+    { event: 'session.message-delivered', name: 'live', messageId: 'm3', by: BY, bytes: 9, waitedMs: 4_200, interrupted: true, confirmed: 'hook' },
     { event: 'session.message-dropped', name: 'live', by: BY, bytes: 3, why: 'expired' },
   ]);
 

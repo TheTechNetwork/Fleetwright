@@ -10,7 +10,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { Sidecar, toCommandLine, REPLAY_TTL_MS } from '../src/fleet/host/sidecar.js';
+import { Sidecar, toCommandLine, REPLAY_TTL_MS, sendFacts } from '../src/fleet/host/sidecar.js';
 import { HubClient } from '../src/fleet/host/hub-client.js';
 import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
 import { startStubHub, sessionRecord } from './helpers/stub-hub.js';
@@ -1309,4 +1309,13 @@ test('a hub that says egressSeen is null is null in health, and one that says no
   const quiet = await setup(t, { facts: { egress: 'allowlist' } });
   quiet.sidecar.coordinatorSpeaks = 30;
   assert.equal('egressSeen' in (await quiet.sidecar.handle(intent({ verb: 'health' }))).health, false);
+});
+
+test('a send’s reply carries the hub’s id for the message, held to an id’s shape, and nothing else the hub said (protocol 36)', () => {
+  // What the coordinator matches the message's later events to, to tell an
+  // MCP client it was typed (docs/mcp.md, "MCP tasks").
+  assert.deepEqual(sendFacts({ ok: true, sent: 'queued', position: 1, queuedMessages: 1, why: 'working', messageId: 'send-1', text: 'the words' }), { sent: 'queued', position: 1, queuedMessages: 1, why: 'working', messageId: 'send-1' });
+  for (const bad of ['', 'two words', 'x'.repeat(129), 42, null, '-leading']) {
+    assert.equal('messageId' in sendFacts({ ok: true, sent: 'queued', messageId: bad }), false, String(bad));
+  }
 });

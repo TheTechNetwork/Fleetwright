@@ -1935,6 +1935,8 @@ export const COMMANDS = {
         ...(typeof r.queuedMessages === 'number' ? { queuedMessages: r.queuedMessages } : {}),
         ...(typeof r.interrupted === 'boolean' ? { interrupted: r.interrupted } : {}),
         ...(r.why ? { why: r.why } : {}),
+        // Which message it was (protocol 36), as its events say it.
+        ...(typeof r.messageId === 'string' ? { messageId: r.messageId } : {}),
       };
     },
   },

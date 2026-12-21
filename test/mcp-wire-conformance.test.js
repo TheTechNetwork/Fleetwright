@@ -22,8 +22,12 @@ import { createInterface } from 'node:readline';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+
 import { Coordinator } from './helpers/node-coordinator.js';
 import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
+import { FleetAsks, HookSocketServer } from '../src/core/hook-socket.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const QUIET = { info() {}, warn() {}, error() {}, debug() {} };
@@ -38,12 +42,13 @@ const meta = (tasks = false) => ({
 /**
  * A server, started as a client starts it, and a way to talk to it: `ask`
  * for a request and its reply, `send` for anything, `lines` for every line
- * it wrote.
+ * it wrote. `node`, Node's own options before the file, for a clock a test
+ * moves (test/helpers/clock-file.mjs).
  *
- * @param {string} file @param {Record<string, string>} env
+ * @param {string} file @param {Record<string, string>} env @param {string[]} [node]
  */
-function stdio(file, env) {
-  const child = spawn(process.execPath, [file], { env: { PATH: process.env.PATH, ...env }, stdio: ['pipe', 'pipe', 'ignore'] });
+function stdio(file, env, node = []) {
+  const child = spawn(process.execPath, [...node, file], { env: { PATH: process.env.PATH, ...env }, stdio: ['pipe', 'pipe', 'ignore'] });
   /** @type {any[]} */
   const lines = [];
   /** @type {Array<{ match: (m: any) => boolean, resolve: (m: any) => void }>} */
@@ -104,6 +109,40 @@ async function fleet(t) {
 }
 
 /**
+ * A session's own socket, as the box opens one for a session in a tree,
+ * answered here as the fleet answers its asks: a start names the child it
+ * started, and the list says what state each child is in, which a test may
+ * change (src/core/hook-socket.js, FleetAsks).
+ *
+ * @param {import('node:test').TestContext} t
+ */
+async function sessionSocket(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'mcp-wire-'));
+  const fleetAsks = new FleetAsks({ record: () => ({ tree: 'k3J9-xQ2_mZ8vR4tL7wN1pYb', treeDepth: 0 }) });
+  const hooks = new HookSocketServer({ dir, onSessionStart: () => ({ ok: true }), fleetAsks });
+  const sock = await hooks.open('root-1');
+  // `gone`, when a test sets it, leaves the child out of the list, as the
+  // box's list does once a session has been forgotten.
+  const child = { name: 'kid-2', hostId: 'box-c', depth: 1, title: null, state: 'running', gone: false };
+  let open = true;
+  void (async () => {
+    while (open) {
+      for (const a of await fleetAsks.collect(200)) {
+        if (a.op === 'start') fleetAsks.answer(a.id, { ok: true, text: 'Started kid-2 on box-c.', started: { name: child.name, hostId: child.hostId } });
+        else if (a.op === 'list') fleetAsks.answer(a.id, child.gone ? { ok: true, text: 'Nothing in this tree.', sessions: [] } : { ok: true, text: `kid-2 on box-c, ${child.state}.`, sessions: [{ name: child.name, hostId: child.hostId, depth: child.depth, title: child.title, state: child.state }] });
+        else fleetAsks.answer(a.id, { ok: true, text: 'done' });
+      }
+    }
+  })();
+  t.after(() => {
+    open = false;
+    hooks.closeAll();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { sock, child };
+}
+
+/**
  * @typedef {object} Server
  * @property {string} name
  * @property {(t: import('node:test').TestContext) => Promise<{ server: ReturnType<typeof stdio>, finish?: (ask: ReturnType<typeof stdio>['ask']) => Promise<void>, done?: (ask: ReturnType<typeof stdio>['ask'], said: any) => Promise<void> }>} start
@@ -154,7 +193,103 @@ const SERVERS = [
     slow: { name: 'fleet_await', arguments: { name: 'probe', seconds: 300 } },
     task: { name: 'fleet_send', arguments: { name: 'probe', text: 'hello' } },
   },
+  {
+    name: 'a session’s tool for starting sessions (sandbox/session-fleet-mcp.mjs)',
+    start: async (t) => {
+      const { sock, child } = await sessionSocket(t);
+      const server = stdio(path.join(root, 'sandbox/session-fleet-mcp.mjs'), { AGENT_SESSION_HOOK_SOCKET: sock });
+      t.after(() => server.close());
+      return {
+        server,
+        finish: async () => {
+          child.state = 'ready';
+        },
+        // The child comes back to its prompt: the next poll says so.
+        done: async (ask, said) => {
+          child.state = 'ready';
+          const r = await ask('tasks/get', { taskId: said.taskId, _meta: meta(true) });
+          assert.equal(r.result.status, 'completed', JSON.stringify(r));
+          assert.match(r.result.result.content[0].text, /^kid-2 on box-c is back at its prompt after working\./);
+        },
+      };
+    },
+    unknownTool: -32602,
+    strictTool: 'fleet_session_list',
+    slow: { name: 'fleet_session_wait', arguments: { name: 'kid-2', seconds: 600 } },
+    task: { name: 'fleet_session_start', arguments: { task: 'write the docs' } },
+  },
 ];
+
+test('a session’s tool: a handle it did not make is unknown', async (t) => {
+  // A handle was the child's name, its box and a time, in base64, beside
+  // random bits nothing checked: anybody could write one for any name. Now
+  // the bits are a MAC under a key the server made when it started.
+  const { sock } = await sessionSocket(t);
+  const server = stdio(path.join(root, 'sandbox/session-fleet-mcp.mjs'), { AGENT_SESSION_HOOK_SOCKET: sock });
+  t.after(() => server.close());
+  const facts = Buffer.from(JSON.stringify({ n: 'kid-2', h: 'box-c', t: Date.now() })).toString('base64url');
+  const forged = `fst_${facts}.${'A'.repeat(22)}`;
+  const f = await server.ask('tasks/get', { taskId: forged, _meta: meta(true) });
+  assert.equal(f.error?.code, -32602, `a handle this server did not make: ${JSON.stringify(f).slice(0, 200)}`);
+});
+
+test('a session’s tool: an MCP task whose child has left the list ends, saying it cannot tell how', async (t) => {
+  // It was "no such task", as if the handle had never been made, when what
+  // is true is that the box no longer says (C-5).
+  const { sock, child } = await sessionSocket(t);
+  const server = stdio(path.join(root, 'sandbox/session-fleet-mcp.mjs'), { AGENT_SESSION_HOOK_SOCKET: sock });
+  t.after(() => server.close());
+  const made = await server.ask('tools/call', { name: 'fleet_session_start', arguments: { task: 'write the docs' }, _meta: meta(true) });
+  assert.equal(made.result.resultType, 'task');
+  child.gone = true;
+  const gone = await server.ask('tasks/get', { taskId: made.result.taskId, _meta: meta(true) });
+  assert.equal(gone.result?.status, 'completed', JSON.stringify(gone).slice(0, 300));
+  assert.match(gone.result.result.content[0].text, /^kid-2 on box-c is no longer in this tree’s list, so the fleet cannot tell how it ended\./);
+});
+
+test('a session’s tool: an MCP task that has ended says the same from then on, and a cancel stays, until its time is up', async (t) => {
+  // Every poll read the box's list afresh, and the two-hour check came
+  // before it: a child that was back at its prompt, then given more work,
+  // read `working` again, and two hours on a completed result was rewritten
+  // to say the box never said it stopped working, which it had. And a
+  // cancel was forgotten two hours after it was made, or past 4096 others,
+  // and the handle read as the child then was. The first end seen is the
+  // answer from then on (SEP-2663: a terminal status is final), and a
+  // handle past its `ttlMs` is unknown, as the spec lets it be, never
+  // another answer. The clock is moved at the process boundary.
+  const { sock, child } = await sessionSocket(t);
+  const dir = mkdtempSync(path.join(tmpdir(), 'mcp-clock-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const clock = path.join(dir, 'ahead');
+  writeFileSync(clock, '0');
+  const server = stdio(path.join(root, 'sandbox/session-fleet-mcp.mjs'), { AGENT_SESSION_HOOK_SOCKET: sock, FLEETWRIGHT_TEST_CLOCK_FILE: clock }, ['--import', path.join(root, 'test/helpers/clock-file.mjs')]);
+  t.after(() => server.close());
+  const start = async () => (await server.ask('tools/call', { name: 'fleet_session_start', arguments: { task: 'write the docs' }, _meta: meta(true) })).result;
+  const get = async (/** @type {string} */ taskId) => (await server.ask('tasks/get', { taskId, _meta: meta(true) })).result;
+  const done = await start();
+  const followed = await start();
+  assert.deepEqual([done.resultType, followed.resultType], ['task', 'task']);
+  await server.ask('tasks/cancel', { taskId: followed.taskId, _meta: meta(true) });
+  child.state = 'ready';
+  const first = await get(done.taskId);
+  assert.equal(first.status, 'completed', JSON.stringify(first).slice(0, 300));
+  assert.match(first.result.content[0].text, /^kid-2 on box-c is back at its prompt after working\./);
+  // Given more work: still the answer it was.
+  child.state = 'running';
+  assert.deepEqual(await get(done.taskId), first);
+  // Two hours and a minute on, past the two hours a working child is followed.
+  writeFileSync(clock, String(2 * 3_600_000 + 60_000));
+  child.state = 'ready';
+  assert.deepEqual(await get(done.taskId), first);
+  // A later cancel, which is when cancels were let go of, and the first is still cancelled.
+  await server.ask('tasks/cancel', { taskId: (await start()).taskId, _meta: meta(true) });
+  const still = await get(followed.taskId);
+  assert.equal(still.status, 'cancelled', JSON.stringify(still).slice(0, 300));
+  // Past its ttlMs it is unknown, never a different end.
+  writeFileSync(clock, String(first.ttlMs + 60_000));
+  const gone = await server.ask('tasks/get', { taskId: done.taskId, _meta: meta(true) });
+  assert.equal(gone.error?.code, -32602, JSON.stringify(gone).slice(0, 300));
+});
 
 for (const s of SERVERS) {
   test(`${s.name}: the legacy handshake answers a version it supports, never an echo`, async (t) => {
