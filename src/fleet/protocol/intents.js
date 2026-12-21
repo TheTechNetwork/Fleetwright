@@ -2601,7 +2601,7 @@ export const VERBS = Object.freeze({
         since: 16,
         describe:
           'Which GitHub image the runner boots, for macos, linux, android and windows. Absent is the newest. ' +
-          'macos: xcode-27 (macOS 26 with Xcode 27 and the iPhone Duo simulator), macos-26, macos-15; ' +
+          'macos: xcode-27 (macOS 27 with Xcode 27 and the iPhone Duo simulator), macos-26, macos-15; ' +
           'xcode-27-xlarge and macos-26-xlarge are those on GitHub\u2019s larger machine, billed by the minute, ' +
           'and refused unless whoever pays for the runner repository allowed them. ' +
           'linux and android: ubuntu-26.04, ubuntu-24.04. windows: windows-2025, windows-2022.',

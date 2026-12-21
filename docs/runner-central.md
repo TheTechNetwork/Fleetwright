@@ -365,7 +365,7 @@ booting a simulator is waited out, not ended.
 A person picks the image when they ask for the machine: the Image choice under
 New session on either phone, `image` on `fleet_provision`, or
 `/provision macos --image xcode-27` on a box. Nobody choosing gets the newest,
-and the newest is always the default. `xcode-27` is macOS 26 with Xcode 27, and
+and the newest is always the default. `xcode-27` is macOS 27 with Xcode 27, and
 it is the only image with the iPhone Duo simulator; `macos-26` carries Xcode 26
 alone. `xcode-27-xlarge` and `macos-26-xlarge` are the same two images on
 GitHub's larger arm64 runner, 5 cores and 14 GB against the standard 3 and 7,
