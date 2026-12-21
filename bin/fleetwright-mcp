@@ -42,7 +42,6 @@
 // stdout desynchronises the client, and the symptom is a server that "does not
 // work" with nothing to read.
 
-import { createInterface } from 'node:readline';
 import { McpServer } from '../src/mcp/server.js';
 import { localGithubToken } from '../src/mcp/local-github.js';
 
@@ -77,13 +76,10 @@ const server = new McpServer({
   githubToken: () => localGithubToken(),
 });
 
-const lines = createInterface({ input: process.stdin });
-// Serialised. Handling two calls at once would interleave replies, and the
-// client matches on id but the fleet does not need the concurrency.
-let queue = Promise.resolve();
-lines.on('line', (line) => {
-  queue = queue.then(() => server.handleLine(line)).catch((e) => {
-    process.stderr.write(`mcp: ${e.message}\n`);
-  });
-});
-lines.on('close', () => process.exit(0));
+// EACH REQUEST ON ITS OWN, answered when it is done. This was serialised,
+// on the reasoning that two calls at once would interleave replies and the
+// fleet did not need the concurrency. A reply is one write of one line, so
+// nothing interleaves; and the fleet did need it: a cancel for a five-minute
+// fleet_await was not even read until the await returned, and a `ping` sent
+// meanwhile went unanswered for as long (sandbox/mcp-wire.mjs attachStdio).
+server.attach(process.stdin, () => process.exit(0));

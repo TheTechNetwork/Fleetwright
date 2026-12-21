@@ -12,10 +12,13 @@
 // If the credential belongs to somebody who can see three sessions, so does the
 // agent using this.
 //
-// NO SDK. MCP over stdio is JSON-RPC 2.0 with three methods that matter, and
-// this repository ships one runtime dependency on purpose. A dependency is
-// worth adding when it does something hard; framing `{"jsonrpc":"2.0"}` is not
-// hard, and the protocol is small enough to read in one sitting.
+// NO SDK. MCP over stdio is JSON-RPC 2.0 with a handful of methods that
+// matter, and this repository ships one runtime dependency on purpose. A
+// dependency is worth adding when it does something hard; framing
+// `{"jsonrpc":"2.0"}` is not hard, and the protocol is small enough to read in
+// one sitting. It is read in sandbox/mcp-wire.mjs, which the two MCP servers
+// inside sessions use too: both eras of the protocol, MCP tasks, and the
+// framing, once for all three. This file is the fleet's tools and words.
 //
 // Framing is newline-delimited JSON, which is what the stdio transport uses.
 
@@ -28,6 +31,8 @@ import { packetWords, RESULT_FILE } from '../fleet/protocol/tasks.js';
 import { routeWords } from '../fleet/protocol/routing.js';
 import { fromMarkdown } from '../fleet/protocol/members.js';
 import { checkpointFromWords } from '../fleet/protocol/checkpoint.js';
+import { serveMcp, McpError, CODES } from '../../sandbox/mcp-wire.mjs';
+import { backAtPrompt, awaitingSince, askingFrom, describeStillness, runOutcome, delegateOutcome, MCP_TASK_ID_RE } from '../fleet/coordinator/mcp-tasks.js';
 import { ENGINES, API_PROVIDERS, checkEngines, decodeEngines, enginesWords } from '../fleet/protocol/engines.js';
 
 /**
@@ -49,6 +54,29 @@ import { ENGINES, API_PROVIDERS, checkEngines, decodeEngines, enginesWords } fro
  * of saying so.
  */
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+
+/** The legacy log levels, least to most severe, as logging/setLevel names them. */
+const LOG_LEVELS = Object.freeze({ debug: 0, info: 1, notice: 2, warning: 3, error: 4, critical: 5, alert: 6, emergency: 7 });
+
+/**
+ * What a client is told about each tool besides its words, under the modern
+ * revision (MCP tool annotations): hints, which Claude Code acts on. A read
+ * is run in parallel with other reads, and retried once over HTTP after a
+ * dropped connection; so is a call that is safe to repeat. A call that ends
+ * or throws away somebody's work says so.
+ *
+ * NOT FOR A LEGACY CLIENT, whose tool list is exactly what it was
+ * (test/mcp-legacy-wire.test.js).
+ *
+ * @param {{ verb: string|null, mutating: boolean, name: string }} tool
+ */
+function annotationsFor(tool) {
+  if (!tool.mutating) return { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
+  return { readOnlyHint: false, destructiveHint: DESTRUCTIVE.has(String(tool.verb)), idempotentHint: false };
+}
+
+/** The verbs whose work cannot be had back: a session ended, binned, a machine gone. */
+const DESTRUCTIVE = new Set(['stop', 'forget', 'purge', 'endrunner', 'reboot', 'deletefile', 'vmctl', 'lasting', 'unlink']);
 
 /**
  * @typedef {object} Options
@@ -119,24 +147,10 @@ function describeFailure(e) {
     : `Could not reach the fleet: ${message}. The fleet may be down or this coordinator unreachable; retrying is reasonable.`;
 }
 
-/**
- * Has this session come back to its own prompt after working, in this run?
- *
- * Both timestamps are the host's, so comparing them is sound; a host too old
- * to send `readyAt` answers null and this is false, which is the behaviour
- * before it existed. `atRest` is required as well: readyAt says it came back,
- * atRest says it is still there now, and a session that has since been given
- * more to do is not done.
- *
- * @param {any} session
- */
-export function backAtPrompt(session) {
-  if (!session || session.atRest !== true) return false;
-  const readyAt = Number(session.readyAt);
-  if (!Number.isFinite(readyAt) || readyAt <= 0) return false;
-  const started = Number(session.createdAt ?? session.startedAt ?? 0);
-  return readyAt > started;
-}
+// fleet_await's words and the evidence they rest on are shared with the
+// coordinator, which says the same of a session in an MCP task
+// (src/fleet/coordinator/mcp-tasks.js). Exported here as they always were.
+export { backAtPrompt };
 
 /** What an older coordinator, with no tasks, is said to be. */
 const NO_TASKS = 'This coordinator does not keep tasks yet, so there are none to list, make or hand on.';
@@ -500,92 +514,6 @@ function describeHealth(h) {
 }
 
 /**
- * What the watcher has OBSERVED about a pane, as evidence rather than a verdict.
- *
- * A beta tester's sharpest request: "await detects ended-or-errored only, a
- * finished session looks exactly like an idle one, and I peeked in a loop like
- * everyone will. The fleet already watches panes well enough to answer resume
- * dialogs — the same watcher could publish its OBSERVATION. Judgement stays
- * mine; today even the evidence is manual."
- *
- * That is the right shape and the data was already here: `idleSince` and
- * `atRest` have travelled on every reply since idle tracking shipped, and
- * nothing rendered them. This does not decide a session is finished — deciding
- * is the caller's, which is docs/mcp.md's whole argument — it says how long the
- * pane has looked the same and whether it is sitting at a prompt.
- *
- * @param {any} session
- */
-function describeStillness(session) {
-  if (!session || typeof session !== 'object') return '';
-  const since = Number(session.idleSince);
-  if (!Number.isFinite(since) || since <= 0) return '';
-  const how = howLong(Date.now() - since);
-  return session.atRest
-    ? `The pane has been unchanged for ${how}, sitting at a ready prompt — which usually means it finished, ` +
-        'and can also mean it is wedged. Reading it is the only way to tell.'
-    : `The pane has been unchanged for ${how}, and is not at a prompt.`;
-}
-
-/** @param {number} ms */
-function howLong(ms) {
-  const mins = Math.max(0, Math.round(ms / 60_000));
-  return mins < 1 ? 'less than a minute' : mins === 1 ? 'a minute' : mins < 90 ? `${mins} minutes` : `${Math.round(mins / 60)} hours`;
-}
-
-/**
- * Since when this session has been blocked on a person, or null when it is not.
- *
- * THE FIELD THIS USED TO READ WAS NEVER SENT. Both the watcher below and
- * fleet_await asked `session.awaiting`, and no layer of the fleet has ever
- * put that key on a reply: the host's watcher knew, raised an event, and
- * kept the answer to itself. So "returns when the session needs a person",
- * the second of the four things fleet_await promises, was a branch no live
- * fleet could reach — and the tests reached it only because their fake fleet
- * invented the key, which is the fourth way that fake has certified a bug
- * (scripts/check-mcp-client.mjs records the other three).
- *
- * `awaitingSince` is what the host sends now, on every reply that carries
- * sessions: a timestamp from its own clock, the earlier of the session's hook
- * reporting a dialog and the watcher first seeing one. A host older than that
- * sends nothing, and this answers null, which is what every host did before.
- *
- * A TIMESTAMP, AND ONLY ONE. This took whatever `Number()` made of the
- * field, a string included, and the box chooses it; a millisecond count a
- * Date can hold is the whole of what the host sends (eighth audit).
- *
- * @param {any} session
- * @returns {number|null}
- */
-function awaitingSince(session) {
-  const since = session?.awaitingSince;
-  return Number.isSafeInteger(since) && since > 0 && since <= 8.64e15 ? since : null;
-}
-
-/**
- * What it is asking, in the host's words — or '' when the host could not read
- * the question.
- *
- * Only `prompt.question`, which prompt.js writes from a fixed vocabulary. The
- * `detail` this used to fall back to is the registry's last lifecycle string,
- * so a session waiting on a trust dialog was announced as saying "resumed
- * (summary)" — the same bug watcher.js records fixing for the phone.
- *
- * AS THE BOX'S WORD, on one line and no longer than a question is. A box a
- * member enrolled writes this field however it likes, and it was printed
- * trimmed and nothing else, on a line of its own in fleet_await's reply and
- * after "It says:" in the watcher's notification, where its newlines laid
- * out lines of the server's own and an instruction read as this server's
- * (eighth audit). Both now quote it and say whose it is.
- *
- * @param {any} session
- */
-function askingFrom(session) {
-  const q = session?.prompt?.question;
-  return typeof q === 'string' ? oneLine(q, 300) : '';
-}
-
-/**
  * What every answer to an engine sign-in that is not a refusal says after it
  * (callTool).
  *
@@ -674,6 +602,49 @@ export class McpServer {
     this.watching = false;
     /** @type {Map<string, string>} */
     this.seen = new Map();
+    // THE PROTOCOL, in sandbox/mcp-wire.mjs: both eras, MCP tasks, and the
+    // framing. What it hands back here is the fleet's to answer.
+    this.wire = serveMcp({
+      serverInfo: { name: 'fleetwright', version: '1' },
+      legacyVersions: PROTOCOLS,
+      // LOGGING, for a legacy client, because that is the convention for a
+      // server with something to say. Support varies — some clients surface
+      // these to the model, some show them to the person, some drop them —
+      // and that is the ordinary shape of an MCP capability rather than a
+      // reason to skip one. Declaring it is how a client that DOES support
+      // it finds out. NOT FOR A MODERN ONE: from 2026-07-28 a server MUST NOT
+      // send a notification a request did not ask for, and an MCP task is
+      // what that watcher was for (#watchStarted).
+      //
+      // fleet_await stays the guaranteed path. This is the courtesy on top.
+      legacyCapabilities: { tools: {}, logging: {} },
+      // THE CONTRACT, HANDED TO THE MODEL. This is the answer to "nothing
+      // reports completion": the fleet does not need a new signal if the
+      // thing driving it is told what it owns and what it costs. A deadline
+      // in prose that the agent can act on beats a callback that has to be
+      // built, and it is honest about who is deciding.
+      instructions: (era) => this.#instructions(era),
+      tools: (era) => this.#toolList(era),
+      call: (params, ctx) => this.#toolsCall(params, ctx),
+      tasks: {
+        get: (taskId, ctx) => this.#mcpTaskRoute('GET', taskId, ctx),
+        cancel: (taskId, ctx) => this.#mcpTaskRoute('POST', taskId, ctx),
+      },
+      legacyMethods: {
+        'logging/setLevel': async (params) => {
+          // HONOURED, for a legacy client: the watcher's notifications below
+          // this level are not sent (#notify). This said "Accepted and
+          // honoured" for a long time and stored the level where nothing read
+          // it, so a client that asked for errors only was sent every
+          // `info` and `warning` all the same.
+          const level = String(params?.level || 'info');
+          this.logLevel = Object.hasOwn(LOG_LEVELS, level) ? level : 'info';
+          return {};
+        },
+      },
+    });
+    /** What this stdio conversation agreed, and the calls still being answered. */
+    this.conversation = this.wire.conversation();
   }
 
   /**
@@ -695,6 +666,8 @@ export class McpServer {
    */
   /** @param {string} level @param {string} text @param {Record<string, any>} data */
   #notify(level, text, data) {
+    // BELOW THE LEVEL THE CLIENT SET, NOTHING (logging/setLevel above).
+    if ((LOG_LEVELS[/** @type {keyof typeof LOG_LEVELS} */ (level)] ?? 0) < (LOG_LEVELS[/** @type {keyof typeof LOG_LEVELS} */ (this.logLevel)] ?? 0)) return;
     this.write(
       JSON.stringify({
         jsonrpc: '2.0',
@@ -791,10 +764,20 @@ export class McpServer {
    * through a Worker; asking every few seconds is unglamorous and cannot
    * silently stop working.
    *
+   * AN MCP TASK, WHERE THE CLIENT DECLARED THEM. A session still going is
+   * then answered with a handle at once, over the same record a start made,
+   * and the client is told when it is decided: no wait cut at the 25 s an
+   * HTTP request is given, and none lost when the person exits and resumes.
+   *
+   * AND A CANCEL ENDS IT. The client's `notifications/cancelled` aborts
+   * `ctx.signal` (sandbox/mcp-wire.mjs), and the polling stops at the next
+   * check rather than running out its five minutes against the fleet.
+   *
    * @param {Record<string, any>} params
    * @param {string|null} host
+   * @param {import('../../sandbox/mcp-wire.mjs').CallContext} ctx
    */
-  async #await(params, host) {
+  async #await(params, host, ctx) {
     const name = String(params.name || '');
     // The ceiling is the transport's, not the caller's. Asking for ten minutes
     // over a connection that will be cut at thirty seconds is a request that
@@ -802,8 +785,12 @@ export class McpServer {
     const ceiling = this.maxWaitMs ? this.maxWaitMs / 1000 : 900;
     const seconds = Math.min(ceiling, Math.max(5, Number(params.seconds) || 300));
     const deadline = this.now() + seconds * 1000;
+    /** Resolves when the client cancels: a sleep is cut short by it. */
+    const cancelled = new Promise((resolve) => ctx.signal.addEventListener('abort', () => resolve(undefined), { once: true }));
 
-    for (;;) {
+    for (let first = true; ; first = false) {
+      // CANCELLED: nobody is waiting for the answer, and the wire sends none.
+      if (ctx.signal.aborted) return this.#text('cancelled', true);
       /** @type {any} */
       let reply;
       try {
@@ -814,56 +801,45 @@ export class McpServer {
       if (reply?.ok === false) return this.#text(String(reply.text ?? 'refused'), true);
 
       const session = sessionFrom(reply, name);
-      const status = String(session?.status ?? '');
-      // NEEDS A PERSON. The one state where waiting longer changes nothing:
-      // something is blocking on an answer, and nobody is going to give it.
+      // THE FOUR STATES IT RETURNS ON, in the order it checks them, in words
+      // the coordinator also says of an MCP task (runOutcome):
       //
-      // SINCE WHEN, because it changes what to do next: a dialog that went up
-      // a moment ago is somebody's to answer, and one that has sat for an hour
-      // is a person who is not coming. "At least", because the host's figure
-      // is a lower bound — see awaitingSince.
-      const since = awaitingSince(session);
-      if (since !== null) {
-        const asking = askingFrom(session);
-        const waited = this.now() - since;
-        return this.#text(
-          (waited < 60_000
-            ? `${name} is waiting for an answer`
-            : `${name} has been waiting for an answer for at least ${howLong(waited)}`) +
-            `${asking ? `, and its box reports the question as “${asking}”.` : ', and the host could not read the question off its pane.'}\n\n` +
-            'It will not go further until somebody answers. Read it with fleet_read_log if you need the whole story.',
-        );
-      }
-      if (status === 'stopped' || status === 'error') {
-        return this.#text(
-          `${name} has ${status === 'error' ? 'failed' : 'ended'}. ` +
-            'Its output is still readable with fleet_read_log — that survives the session, unlike the pane.',
-          status === 'error',
-        );
-      }
-      // BACK AT ITS PROMPT, AFTER WORKING, SINCE IT STARTED. This is the "done"
-      // the fleet can see, and the loop this server teaches — start with a
-      // profile, await, read the log — used to dead-end here: a finished
-      // session does not end, so an await on one ran out the clock and said
-      // "still running" about a job that was done twenty minutes ago.
+      //  - NEEDS A PERSON. The one state where waiting longer changes nothing:
+      //    something is blocking on an answer, and nobody is going to give
+      //    it. SINCE WHEN, because it changes what to do next: a dialog that
+      //    went up a moment ago is somebody's to answer, and one that has sat
+      //    for an hour is a person who is not coming. "At least", because the
+      //    host's figure is a lower bound — see awaitingSince.
+      //  - ENDED OR FAILED.
+      //  - BACK AT ITS PROMPT, AFTER WORKING, SINCE IT STARTED. This is the
+      //    "done" the fleet can see, and the loop this server teaches — start
+      //    with a profile, await, read the log — used to dead-end here: a
+      //    finished session does not end, so an await on one ran out the clock
+      //    and said "still running" about a job that was done twenty minutes
+      //    ago. Two facts, both from the host's own clock: `readyAt`, the tick
+      //    the watcher saw the session return to the CLI's prompt after being
+      //    away from it, cleared on a restart, and `createdAt`, when this run
+      //    began. A fresh session sitting at its prompt before anybody types
+      //    has no readyAt and keeps waiting; one that finished before the
+      //    first poll has one and returns at once. A host too old to send
+      //    readyAt answers as it always did, by ending or by running out the
+      //    clock. "DONE" IS STILL A JUDGEMENT, and the reply says so: back at
+      //    its prompt means it stopped working, not that it did what was
+      //    asked. The log is the evidence.
+      const outcome = runOutcome(session, name, this.now());
+      if (outcome) return this.#text(outcome.text, outcome.isError);
+      // STILL GOING ON THE FIRST LOOK, AND THE CLIENT TAKES MCP TASKS: a
+      // handle now, and the answer in a turn of its own when it is decided.
+      // The box is the reply's, from a single box; a record may say it too.
       //
-      // Two facts, both from the host's own clock. `readyAt` is the tick the
-      // watcher saw the session return to the CLI's prompt after being away
-      // from it, and it is cleared on a restart; `createdAt` is when this run
-      // began. A fresh session sitting at its prompt before anybody types has
-      // no readyAt and keeps waiting; a session that finished before the first
-      // poll has one and returns at once. A host too old to send readyAt
-      // answers as it always did, by ending or by running out the clock.
-      //
-      // "DONE" IS STILL A JUDGEMENT, and the reply says so: back at its prompt
-      // means it stopped working, not that it did what was asked. The log is
-      // the evidence.
-      if (backAtPrompt(session)) {
-        return this.#text(
-          `${name} is back at its prompt after working. That is as much "done" as the fleet can see: it ` +
-            'stopped working, not that it did what you asked. Read what it produced with fleet_read_log — ' +
-            'before stopping it, because stopping discards the container output — and judge for yourself.',
-        );
+      // NOT FOR A SESSION SITTING AT ITS PROMPT THAT HAS NOT WORKED: it
+      // started idle, or has done nothing since it started, and never comes
+      // back to a prompt it never left. Its MCP task would never end, so it
+      // is waited on as before, which runs out the clock and says so.
+      const box = String(session?.hostId || reply?.hostId || '');
+      if (first && ctx.tasks && box && session?.atRest !== true) {
+        const made = await this.#mcpTask({ kind: 'run', session: name, hostId: box, statusMessage: `${name} is working on ${box}.` });
+        if ('handle' in made) return made.handle;
       }
       if (this.now() >= deadline) {
         // NOT AN ERROR. Still running after the time asked for is an answer,
@@ -879,7 +855,7 @@ export class McpServer {
             'Or read it with fleet_read_log, or stop it if you have what you need.',
         );
       }
-      await this.sleep(Math.min(5000, Math.max(1000, deadline - this.now())));
+      await Promise.race([this.sleep(Math.min(5000, Math.max(1000, deadline - this.now()))), cancelled]);
     }
   }
 
@@ -889,8 +865,14 @@ export class McpServer {
    * Deliberately about OWNERSHIP AND COST rather than about the API. An agent
    * that knows the verbs and not the consequences will start a runner, get its
    * answer, and leave a Mac idling until a timer nobody mentioned kills it.
+   *
+   * A MODERN CLIENT IS TOLD ONE THING MORE: that a start on work, or a
+   * message that has to wait, comes back as an MCP task, and not to wait on
+   * it a second time. A legacy client's words are what they always were.
+   *
+   * @param {'legacy'|'modern'} [era]
    */
-  #instructions() {
+  #instructions(era = 'legacy') {
     return [
       'This fleet runs Claude Code sessions on real machines. You are a member of it, with one',
       "person's visibility — you see and can do exactly what they can.",
@@ -979,43 +961,42 @@ export class McpServer {
       '',
       'Refusals name a reason. Read it — "claude is not logged in on deb132" is a different problem',
       'from "no hosts", and retrying will fix neither.',
+      ...(era === 'modern'
+        ? [
+            '',
+            'MCP TASKS, WHERE YOUR CLIENT TAKES THEM. A start on work, a message that has to wait its turn,',
+            'a delegation, or a wait on a session still going, comes back as an MCP task: you are told when it',
+            'ends, with the same words fleet_await would have said. Do not also call fleet_await on it. An MCP',
+            'task is your client following one call, not a task on the fleet’s board (fleet_tasks); cancelling',
+            'one stops following it and leaves the session and any waiting message as they are.',
+          ]
+        : []),
       ...(this.notice ? ['', this.notice] : []),
     ].join('\n');
   }
 
-  /** @param {string} line */
+  /**
+   * One line of the stdio transport, answered through `write` once it is
+   * done. Kept for the tests that drive a conversation a line at a time;
+   * bin/fleetwright-mcp reads its stream with `attach`, which answers each
+   * request on its own.
+   *
+   * @param {string} line
+   */
   async handleLine(line) {
-    const text = line.trim();
-    if (!text) return;
-    let message;
-    try {
-      message = JSON.parse(text);
-    } catch {
-      // No id to answer against, so there is nobody to tell. Logging to stderr
-      // rather than stdout matters: stdout IS the protocol, and a stray line
-      // there desynchronises the client.
-      this.log('mcp: ignored a line that was not JSON');
-      return;
-    }
-    // A BATCH IS A LIST, on this transport too. The array was handed straight
-    // to handleMessage, where `array.id` is undefined — so it was treated as a
-    // notification, answered with nothing, and the error swallowed. Silently:
-    // no reply, no stderr. The HTTP transport handled the same batch correctly,
-    // which made "the identical conversation in a different envelope" false in
-    // the one place it is written down. The revisions this server advertises
-    // require a server to accept one.
-    if (Array.isArray(message)) {
-      const replies = [];
-      for (const one of message) {
-        const reply = await this.handleMessage(one);
-        if (reply) replies.push(reply);
-      }
-      // All notifications: nothing to write. Answering `[]` is a JSON-RPC error.
-      if (replies.length) this.write(JSON.stringify(replies));
-      return;
-    }
-    const reply = await this.handleMessage(message);
-    if (reply) this.write(JSON.stringify(reply));
+    await this.wire.line(line, { write: (l) => this.write(l), conversation: this.conversation, log: this.log });
+  }
+
+  /**
+   * Serve a stream, as bin/fleetwright-mcp does with its stdin: every request
+   * at once rather than each behind the one before, so a `ping` is answered
+   * during a five-minute fleet_await, and a client's cancel reaches the
+   * await it names and ends its polling (sandbox/mcp-wire.mjs attachStdio).
+   *
+   * @param {NodeJS.ReadableStream} input @param {() => void} [onClose]
+   */
+  attach(input, onClose) {
+    return this.wire.attachStdio(input, { write: (l) => this.write(l), log: this.log, onClose });
   }
 
   /**
@@ -1028,86 +1009,115 @@ export class McpServer {
    * thing to get wrong.
    *
    * @param {any} message
+   * @param {{ signal?: AbortSignal }} [opts]
    * @returns {Promise<any|null>}
    */
-  async handleMessage(message) {
-    // A NOTIFICATION HAS NO ID AND GETS NO REPLY. Answering one is a protocol
-    // error that some clients tolerate and others hang on.
-    const isNotification = message.id === undefined || message.id === null;
+  async handleMessage(message, opts = {}) {
+    return this.wire.handle(message, { conversation: this.conversation, ...opts });
+  }
+
+  /**
+   * The tools, as each era lists them. A legacy client gets the three fields
+   * it always got; a modern one the annotations as well (annotationsFor).
+   *
+   * @param {'legacy'|'modern'} era
+   */
+  #toolList(era) {
+    if (era === 'legacy') return this.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+    return this.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: annotationsFor(t) }));
+  }
+
+  /**
+   * `tools/call`, with what the transport says after every answer.
+   *
+   * @param {any} params @param {import('../../sandbox/mcp-wire.mjs').CallContext} ctx
+   */
+  async #toolsCall(params, ctx) {
+    const result = await this.#call(params || {}, ctx);
+    // THE FLEET HAS MOVED, said after every answer as well as in the
+    // instructions, which a client reads once and may not show again.
+    if (!this.notice || !result || !Array.isArray(result.content)) return result;
+    return { ...result, content: [...result.content, { type: 'text', text: this.notice }] };
+  }
+
+  /**
+   * Make an MCP task for what this call started, on the coordinator, before
+   * its id is given to anybody (src/fleet/coordinator/mcp-tasks.js), and
+   * answer with its handle. `{ handle }` when it was made; `{ why }` when the
+   * coordinator said why not, which the caller says beside the answer it
+   * gives instead; `{ why: null }` when there is nothing to say: a
+   * coordinator too old for MCP tasks, or one that could not be reached.
+   *
+   * @param {{ kind: 'send'|'run'|'delegate', session?: string, hostId?: string, messageId?: string, fleetTask?: string, statusMessage?: string, lead?: string }} what
+   * @returns {Promise<{ handle: any } | { why: string|null }>}
+   */
+  async #mcpTask(what) {
+    /** @type {any} */
+    let body;
+    let res;
     try {
-      const result = await this.#dispatch(message);
-      if (isNotification || result === undefined) return null;
-      return { jsonrpc: '2.0', id: message.id, result };
+      res = await this.fetch(`${this.coordinator}/api/mcp/tasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${this.credential}` },
+        body: JSON.stringify(what),
+      });
+      body = await res.json();
+    } catch {
+      return { why: null };
+    }
+    // A COORDINATOR FROM BEFORE MCP TASKS has no such route, and answers as
+    // it always did, with no handle and nothing to apologise for.
+    if (res.status === 404) return { why: null };
+    if (body?.ok !== true || !body.task) return { why: typeof body?.text === 'string' ? body.text : null };
+    return { handle: { resultType: 'task', ...body.task } };
+  }
+
+  /**
+   * `tasks/get` and `tasks/cancel`, asked of the coordinator as this
+   * credential's person, every time. Null for anything it will not show:
+   * unknown, expired, somebody else's, or a session they can no longer see,
+   * which the wire answers in one sentence for all of them.
+   *
+   * @param {'GET'|'POST'} method @param {string} taskId @param {import('../../sandbox/mcp-wire.mjs').CallContext} _ctx
+   */
+  async #mcpTaskRoute(method, taskId, _ctx) {
+    if (!MCP_TASK_ID_RE.test(taskId)) return null;
+    let res;
+    try {
+      const at = method === 'POST' ? `${this.coordinator}/api/mcp/tasks/${taskId}/cancel` : `${this.coordinator}/api/mcp/tasks/${taskId}`;
+      res = await this.fetch(at, {
+        method,
+        headers: { authorization: `Bearer ${this.credential}`, ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) },
+        ...(method === 'POST' ? { body: '{}' } : {}),
+      });
     } catch (e) {
-      if (isNotification) return null;
-      const err = /** @type {any} */ (e);
-      return {
-        jsonrpc: '2.0',
-        id: message.id,
-        error: { code: typeof err.code === 'number' ? err.code : -32603, message: String(err.message || err) },
-      };
+      // NOT "NO SUCH TASK". The fleet was not reached, which says nothing
+      // about the MCP task, and a client told -32602 gives up on it.
+      throw new McpError(CODES.internal, describeFailure(e));
     }
+    // NOT SHOWN TO THIS PERSON: unknown, expired, somebody else's, or a
+    // credential that names nobody or was revoked, which the wire answers
+    // in one sentence. ANY OTHER FAILURE is the fleet's, not the MCP task's:
+    // a 502 from in front of the coordinator or a 500 inside it said "no
+    // such task", and a client told that gives up on an MCP task that is
+    // still there.
+    if (res.status === 404 || res.status === 401 || res.status === 403) return null;
+    if (res.status !== 200) throw new McpError(CODES.internal, `The fleet answered ${res.status} when asked about that MCP task, which says nothing about it. Ask again.`);
+    /** @type {any} */
+    let body;
+    try {
+      body = await res.json();
+    } catch (e) {
+      throw new McpError(CODES.internal, describeFailure(e));
+    }
+    return body?.ok === true && body.task ? body.task : null;
   }
 
-  /** @param {any} message */
-  async #dispatch(message) {
-    switch (message.method) {
-      case 'initialize': {
-        // The client's revision when it is one we know; ours otherwise, which
-        // is what tells a client it is talking to something older.
-        const asked = String(message.params?.protocolVersion || '');
-        const agreed = PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0];
-        return {
-          protocolVersion: agreed,
-          // LOGGING, because that is the convention for a server with something
-          // to say. Support varies — some clients surface these to the model,
-          // some show them to the person, some drop them — and that is the
-          // ordinary shape of an MCP capability rather than a reason to skip
-          // one. Declaring it is how a client that DOES support it finds out.
-          //
-          // fleet_await stays the guaranteed path. This is the courtesy on top.
-          capabilities: { tools: {}, logging: {} },
-          serverInfo: { name: 'fleetwright', version: '1' },
-          // THE CONTRACT, HANDED TO THE MODEL. This is the answer to "nothing
-          // reports completion": the fleet does not need a new signal if the
-          // thing driving it is told what it owns and what it costs. A deadline
-          // in prose that the agent can act on beats a callback that has to be
-          // built, and it is honest about who is deciding.
-          instructions: this.#instructions(),
-        };
-      }
-      // Notifications. Answered with undefined so nothing is written.
-      case 'notifications/initialized':
-      case 'notifications/cancelled':
-        return undefined;
-      case 'tools/list':
-        return {
-          tools: this.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
-        };
-      case 'tools/call': {
-        const result = await this.#call(message.params || {});
-        // THE FLEET HAS MOVED, said after every answer as well as in the
-        // instructions, which a client reads once and may not show again.
-        if (!this.notice || !result || !Array.isArray(result.content)) return result;
-        return { ...result, content: [...result.content, { type: 'text', text: this.notice }] };
-      }
-      case 'logging/setLevel':
-        // Accepted and honoured. A server that declares the capability and
-        // then ignores the level is worse than one that never declared it.
-        this.logLevel = String(message.params?.level || 'info');
-        return {};
-      case 'ping':
-        return {};
-      default: {
-        const e = new Error(`unknown method ${message.method}`);
-        /** @type {any} */ (e).code = -32601;
-        throw e;
-      }
-    }
-  }
-
-  /** @param {{ name?: string, arguments?: Record<string, any> }} params */
-  async #call({ name, arguments: args = {} }) {
+  /**
+   * @param {{ name?: string, arguments?: Record<string, any> }} params
+   * @param {import('../../sandbox/mcp-wire.mjs').CallContext} ctx  which era, and whether this call may answer with an MCP task
+   */
+  async #call({ name, arguments: args = {} }, ctx) {
     const tool = this.tools.find((t) => t.name === name);
     if (!tool) {
       // NAMES WHAT IS AVAILABLE. A verb left out on purpose and a verb that
@@ -1165,7 +1175,9 @@ export class McpServer {
     // placed by one (fleet_engine_signin) went on beside the intent and was
     // read by nothing. It is a parameter the tool does not take, and is said
     // to be one.
-    const unknown = [...Object.keys(params), ...(tag !== undefined && !('tag' in declared) ? ['tag'] : [])].filter((k) => !(k in declared));
+    // OWN PROPERTIES ONLY: `in` also finds what every object inherits, so an
+    // argument named `constructor` or `toString` passed as declared.
+    const unknown = [...Object.keys(params), ...(tag !== undefined && !Object.hasOwn(declared, 'tag') ? ['tag'] : [])].filter((k) => !Object.hasOwn(declared, k));
     if (unknown.length) {
       const near = (/** @type {string} */ bad) => {
         // Name the likely intent rather than only the mistake. `session` and
@@ -1198,7 +1210,7 @@ export class McpServer {
     // THE FLEET'S TASKS (docs/tasks.md): read, written, and handed on.
     if (tool.name === 'fleet_tasks') return await this.#tasks(params);
     if (tool.name === 'fleet_task') return await this.#task(params);
-    if (tool.name === 'fleet_delegate') return await this.#delegate(params);
+    if (tool.name === 'fleet_delegate') return await this.#delegate(params, ctx);
     // WHAT MEMBERS HAVE SPENT, AND THE APPROVALS A START WAITS ON (docs/budgets.md). Read only.
     if (tool.name === 'fleet_budgets') return await this.#budgets();
     if (tool.name === 'fleet_approvals') return await this.#approvals();
@@ -1208,7 +1220,7 @@ export class McpServer {
     if (tool.coordinator) return await this.#coordinatorRead(tool.coordinator);
 
     // A LOCAL TOOL — the waiting happens here, not in the fleet.
-    if (tool.local) return await this.#await(params, host ? String(host) : null);
+    if (tool.local) return await this.#await(params, host ? String(host) : null, ctx);
 
     // ONLY WHAT THIS CONVERSATION STARTED. The instructions ask the agent to
     // clean up after itself, which means `stop` has to be available — and an
@@ -1335,6 +1347,8 @@ export class McpServer {
     // #vmImages never rejects; it answers null when it cannot say.
     const vmImages = tool.verb === 'status' && !params.name ? this.#vmImages() : null;
 
+    /** Why this call is not answered as an MCP task, when the coordinator said. @type {string|null} */
+    let notTask = null;
     /** @type {any} */
     let reply;
     try {
@@ -1374,7 +1388,10 @@ export class McpServer {
       const named = String(params.name || sessionFrom(reply)?.name || '');
       if (named && (tool.verb === 'start' || tool.verb === 'resume')) {
         this.started.add(named);
-        this.#watchStarted();
+        // THE WATCHER IS A LEGACY CLIENT'S. A modern one is told by an MCP
+        // task, where it declared them, and is sent nothing unsolicited in
+        // any case: the 2026-07-28 revision says a server MUST NOT.
+        if (ctx.era === 'legacy') this.#watchStarted();
       }
       if (tool.verb === 'stop' || tool.verb === 'forget') this.started.delete(named);
     }
@@ -1392,6 +1409,25 @@ export class McpServer {
       const landed = reply?.hostId || sessionFrom(reply)?.hostId;
       if (landed && !String(reply?.text ?? '').includes(landed)) {
         reply = { ...reply, text: `${reply?.text ?? ''}\nOn ${landed}.` };
+      }
+      // AN MCP TASK FOR A START THAT WENT TO WORK, where the client declared
+      // them (docs/mcp.md, "MCP tasks"): it is told, in a turn of its own,
+      // when the session comes back to its prompt, needs a person, ends or
+      // fails, with fleet_await's words. The start's own sentence leads the
+      // result. An idle start has nothing to come back from and is answered
+      // at once, as before.
+      //
+      // ONLY WHEN THE CALLER NAMED IT. A handle carries no words until it
+      // ends, so a start the fleet named answered with one kept the name and
+      // the box from the caller for as long as the work took, which is the
+      // whole of what it needs to read the session or stop it meanwhile.
+      // Named, the caller has both already: the name it chose, and the box
+      // in the handle's status.
+      const named = String(params.name || '');
+      if (ctx.tasks && tool.verb === 'start' && (params.task || params.profile) && named && landed) {
+        const made = await this.#mcpTask({ kind: 'run', session: named, hostId: String(landed), lead: String(reply?.text ?? '').trim(), statusMessage: `${named} is working on ${landed}.` });
+        if ('handle' in made) return made.handle;
+        if (made.why) notTask = made.why;
       }
       // AND IT SAYS WHETHER THE SESSION HAS ANYTHING TO DO, which is the part
       // nothing said.
@@ -1458,6 +1494,24 @@ export class McpServer {
       reply = { ...(reply && typeof reply === 'object' ? reply : {}), text: `${reply?.text ?? JSON.stringify(reply, null, 1)}\n\n${SIGNIN_UNVERIFIED}` };
     }
 
+    // AN MCP TASK FOR A MESSAGE THAT HAS TO WAIT (protocol 36), where the
+    // client declared them: it is told when the message is typed, or that
+    // it never was, in the sentence the feed writes, and never its words. A
+    // message typed at once is answered at once, as before, and so is one
+    // queued by a box under 36, which does not say which message it was.
+    if (ctx.tasks && tool.verb === 'send' && reply?.ok !== false && reply?.sent === 'queued' && typeof reply?.messageId === 'string' && reply?.hostId) {
+      const made = await this.#mcpTask({
+        kind: 'send',
+        session: String(params.name),
+        hostId: String(reply.hostId),
+        messageId: reply.messageId,
+        lead: `Your message to ${String(params.name)}, which had to wait:`,
+        statusMessage: String(reply.text ?? ''),
+      });
+      if ('handle' in made) return made.handle;
+      if (made.why) notTask = made.why;
+    }
+
     const failed = reply?.ok === false;
     // THE PAYLOAD, WHEN THE TEXT DOES NOT CARRY IT. `health` answers
     // `{ ok: true, text: 'ok', health: {…} }`, and rendering `text` alone made
@@ -1468,7 +1522,7 @@ export class McpServer {
       return this.#text(describeHealth(reply.health), false);
     }
     const body = reply?.text ?? JSON.stringify(reply, null, 1);
-    return this.#text(String(body), failed);
+    return this.#text(notTask ? `${String(body)}\n\nThis is answered now rather than as an MCP task: ${notTask}` : String(body), failed);
   }
 
   /**
@@ -1804,9 +1858,15 @@ export class McpServer {
    * leaves work in flight, and `task` picks the wait back up. The session it
    * started is this conversation's to stop, as any it starts is.
    *
+   * AN MCP TASK, WHERE THE CLIENT DECLARED THEM: once the session is
+   * started, or when `task` picks up work already handed over, the answer
+   * is a handle, and the result comes in a turn of its own when the fleet
+   * task is settled, in the words below (delegateOutcome).
+   *
    * @param {Record<string, unknown>} params
+   * @param {import('../../sandbox/mcp-wire.mjs').CallContext} ctx
    */
-  async #delegate(params) {
+  async #delegate(params, ctx) {
     let id = String(params.task ?? '').trim().toLowerCase();
     let lead = '';
     if (!id) {
@@ -1880,12 +1940,16 @@ export class McpServer {
       const named = String(session?.name || '');
       if (named) {
         this.started.add(named);
-        this.#watchStarted();
+        if (ctx.era === 'legacy') this.#watchStarted();
       }
       const landed = reply?.hostId || session?.hostId;
       // Who it went to is the task's assignee, which routing may have chosen.
       const to = String(made.body.task.assignee);
       lead = `Handed ${id} to ${to}${params.to ? '' : `, chosen by routing (${String(made.body.task.route?.how ?? 'unknown')})`}${named ? `: ${named}${landed ? ` on ${landed}` : ''}` : ''}.\n\n`;
+    }
+    if (ctx.tasks) {
+      const made = await this.#mcpTask({ kind: 'delegate', fleetTask: id, lead: lead.trim(), statusMessage: `${id} is being worked on.` });
+      if ('handle' in made) return made.handle;
     }
 
     const ceiling = this.maxWaitMs ? this.maxWaitMs / 1000 : 900;
@@ -1896,34 +1960,9 @@ export class McpServer {
       if ('failed' in got) return got.failed;
       if (got.body?.ok !== true || !got.body.task) return this.#text(`${lead}${String(got.body?.text || 'The fleet did not find that task.')}`, true);
       const task = got.body.task;
-      if (task.result && (task.state === 'returned' || task.state === 'done')) {
-        return this.#text(
-          `${lead}${packetWords(task)}\n\n` +
-            (task.state === 'done'
-              ? `${id} has been accepted.`
-              : `That is the session’s own account: it stopped and said this, and nothing checked the work. Accept it or reopen it with fleet_task.`) +
-            (task.lock?.session ? ` ${task.lock.session} is still at its prompt: stop it with fleet_stop when you have what you need.` : ''),
-          task.result.outcome === 'failed',
-        );
-      }
-      if (task.state === 'cancelled') return this.#text(`${lead}${id} was cancelled, so no result is coming.`, true);
-      if (!task.lock) {
-        // Open with no lock: the session ended and wrote nothing, or the
-        // lock was released by hand. The last handoff says which.
-        const last = Array.isArray(task.handoffs) ? task.handoffs[task.handoffs.length - 1] : null;
-        return this.#text(
-          `${lead}${id} is ${task.state} and no session holds it${last?.note ? ` (${last.note})` : ''}, so no result is coming from the session that was started. ` +
-            `Start it again with fleet_start and \`taskId\`, or cancel it with fleet_task.`,
-          true,
-        );
-      }
-      if (task.lock.readyAt) {
-        return this.#text(
-          `${lead}${task.lock.session} is back at its prompt on ${task.lock.hostId} and wrote no ${RESULT_FILE}, so ${id} has no result. ` +
-            'fleet_read_log shows what it did. Release the task with fleet_task to start it again, or stop the session.',
-          true,
-        );
-      }
+      // SETTLED, in the words an MCP task for it ends with too.
+      const outcome = delegateOutcome(task, id, lead);
+      if (outcome) return this.#text(outcome.text, outcome.isError);
       if (this.now() >= deadline) {
         return this.#text(
           `${lead}${id} is still being worked on after ${seconds}s${task.lock.session ? `, by ${task.lock.session} on ${task.lock.hostId}` : ''}` +

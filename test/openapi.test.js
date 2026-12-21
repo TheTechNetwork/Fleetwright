@@ -58,7 +58,7 @@ function bodyFor(path) {
 
 /** A path with its parameters filled in, so it can actually be requested. */
 function concrete(path, ids = {}) {
-  const id = path.startsWith('/api/runner-tokens') ? ids.runnerTokenId : path.startsWith('/api/join-tokens/') ? ids.joinTokenId : path.startsWith('/api/enroll/') ? ids.pinId : path.startsWith('/api/members/') ? ids.memberId : path.startsWith('/api/tasks/') ? ids.taskId : path.startsWith('/api/approvals/') ? ids.approvalId : ids.clientId;
+  const id = path.startsWith('/api/mcp/tasks/') ? ids.mcpTaskId : path.startsWith('/api/runner-tokens') ? ids.runnerTokenId : path.startsWith('/api/join-tokens/') ? ids.joinTokenId : path.startsWith('/api/enroll/') ? ids.pinId : path.startsWith('/api/members/') ? ids.memberId : path.startsWith('/api/tasks/') ? ids.taskId : path.startsWith('/api/approvals/') ? ids.approvalId : ids.clientId;
   return path
     .replace('{hostId}', (path.startsWith('/api/holders/') ? ids.holderId : ids.hostId) || 'some-host')
     .replace('{id}', id || 'some-id')
@@ -96,7 +96,11 @@ async function seed(core) {
   // A pool's machine waiting on the Worker's signed-in admin, so the routes
   // that answer one are routed to one that is theirs (holder-joins.js).
   core.holderJoins.reserve({ hostId: 'holder-0a0b0c', owner: 'admin@example.com', address: '10.10.10.230' });
-  return { holderId: 'holder-0a0b0c', approvalId: asked.approval.id, taskId: made.ok ? made.task.id : 't1', memberId: 'seeded-member', hostId: 'seeded-host', clientId: client.id, email: 'invited@example.com', runnerTokenId: runner.id, pinId: pin.id, joinTokenId: joinToken.id };
+  // An MCP task of the Worker's signed-in admin, so the routes under its id
+  // are routed to one that is theirs (mcp-tasks.js). The Node stand-in's
+  // admin token names nobody, which those routes refuse with 403, not 404.
+  const followed = core.mcpTasks.create('admin@example.com', { kind: 'run', session: 'seeded', hostId: 'seeded-host' });
+  return { mcpTaskId: followed.ok ? followed.task.id : 'mcpt_aaaaaaaaaaaaaaaaaaaaaaaaaa', holderId: 'holder-0a0b0c', approvalId: asked.approval.id, taskId: made.ok ? made.task.id : 't1', memberId: 'seeded-member', hostId: 'seeded-host', clientId: client.id, email: 'invited@example.com', runnerTokenId: runner.id, pinId: pin.id, joinTokenId: joinToken.id };
 }
 
 /** The Worker, wired to a real Durable Object rather than a stub. */

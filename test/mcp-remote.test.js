@@ -1275,3 +1275,174 @@ test('a revoked credential on /mcp is told where to sign in again', async () => 
   assert.ok(mcp > 0 && credential > 0);
   assert.ok(mcp < credential, 'the MCP dispatch must come before the device-credential check');
 });
+
+// --- the 2026-07-28 revision over Streamable HTTP ---------------------------
+
+/** A modern request's `_meta`, declaring MCP tasks. */
+const MODERN_META = {
+  'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+  'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/tasks': {} } },
+};
+
+test('a modern request over HTTP is held to its headers, and answered with the statuses the revision gives', async (t) => {
+  // SEP-2243: MCP-Protocol-Version, Mcp-Method and Mcp-Name say what the
+  // body says, so something in front of the server can route by them, and a
+  // request whose headers disagree is refused 400 with -32020 rather than
+  // answered from the body. An unknown method is 404, an unsupported version
+  // 400 with the versions that are, a batch 400, and a browser page on
+  // another site 403. Through the coordinator's own HTTP server, over a
+  // socket, as a client reaches it.
+  const { c, base } = await coordinator(t);
+  const { token } = await c.core.issueClient({ email: 'owner@example.com', name: 'The Owner' }, 'a test');
+  /** @param {any} body @param {Record<string, string>} [headers] */
+  const post = async (body, headers = {}) => {
+    const res = await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...headers }, body: JSON.stringify(body) });
+    const text = await res.text();
+    return { status: res.status, json: text ? JSON.parse(text) : null };
+  };
+  const list = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: MODERN_META } };
+  const right = { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list' };
+
+  const ok = await post(list, right);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.result.resultType, 'complete');
+  assert.deepEqual([ok.json.result.ttlMs, ok.json.result.cacheScope], [0, 'private']);
+  assert.deepEqual(ok.json.result.tools.find((/** @type {any} */ x) => x.name === 'fleet_stop').annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false });
+
+  const noVersion = await post(list, { 'Mcp-Method': 'tools/list' });
+  assert.deepEqual([noVersion.status, noVersion.json.error.code], [400, -32020]);
+  const wrongMethod = await post(list, { ...right, 'Mcp-Method': 'tools/call' });
+  assert.deepEqual([wrongMethod.status, wrongMethod.json.error.code], [400, -32020]);
+  const wrongName = await post({ jsonrpc: '2.0', id: 2, method: 'tasks/get', params: { taskId: 'mcpt_aaaaaaaaaaaaaaaaaaaaaaaaaa', _meta: MODERN_META } }, { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tasks/get', 'Mcp-Name': 'mcpt_bbbbbbbbbbbbbbbbbbbbbbbbbb' });
+  assert.deepEqual([wrongName.status, wrongName.json.error.code], [400, -32020]);
+  // Named right, it is answered in-band: an unknown MCP task is -32602 on 200.
+  const unknown = await post({ jsonrpc: '2.0', id: 3, method: 'tasks/get', params: { taskId: 'mcpt_aaaaaaaaaaaaaaaaaaaaaaaaaa', _meta: MODERN_META } }, { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tasks/get', 'Mcp-Name': 'mcpt_aaaaaaaaaaaaaaaaaaaaaaaaaa' });
+  assert.deepEqual([unknown.status, unknown.json.error.code], [200, -32602]);
+
+  const nonesuch = await post({ jsonrpc: '2.0', id: 4, method: 'resources/list', params: { _meta: MODERN_META } }, { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'resources/list' });
+  assert.deepEqual([nonesuch.status, nonesuch.json.error.code], [404, -32601]);
+  const future = { ...MODERN_META, 'io.modelcontextprotocol/protocolVersion': '2099-01-01' };
+  const unsupported = await post({ jsonrpc: '2.0', id: 5, method: 'tools/list', params: { _meta: future } }, { 'MCP-Protocol-Version': '2099-01-01', 'Mcp-Method': 'tools/list' });
+  assert.deepEqual([unsupported.status, unsupported.json.error.code, unsupported.json.error.data.supported], [400, -32022, ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']]);
+  // An MCP task method from a client that did not declare the extension:
+  // -32021, which the revision says is 400 on HTTP, as the other
+  // refusals of a request that could not be served as sent are.
+  const undeclared = { ...MODERN_META, 'io.modelcontextprotocol/clientCapabilities': {} };
+  const missing = await post({ jsonrpc: '2.0', id: 6, method: 'tasks/get', params: { taskId: 'mcpt_aaaaaaaaaaaaaaaaaaaaaaaaaa', _meta: undeclared } }, { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tasks/get', 'Mcp-Name': 'mcpt_aaaaaaaaaaaaaaaaaaaaaaaaaa' });
+  assert.deepEqual([missing.status, missing.json.error.code, missing.json.error.data?.requiredCapabilities], [400, -32021, { extensions: { 'io.modelcontextprotocol/tasks': {} } }]);
+  const batch = await post([list], right);
+  assert.deepEqual([batch.status, batch.json.error.code], [400, -32600]);
+  // A legacy batch from a client that agreed 2025-06-18 or later is refused
+  // too: batches were removed in that revision. One with no header is not.
+  const lateBatch = await post([{ jsonrpc: '2.0', id: 6, method: 'ping' }], { 'MCP-Protocol-Version': '2025-11-25' });
+  assert.equal(lateBatch.status, 400);
+
+  // A page on another site, through the person's browser: 403, before
+  // anything is believed. This server's own address is allowed, and no
+  // Origin at all, which is every client that is not a browser.
+  const elsewhere = await post(list, { ...right, Origin: 'https://evil.example' });
+  assert.equal(elsewhere.status, 403);
+  assert.equal((await post(list, { ...right, Origin: base })).status, 200);
+});
+
+/**
+ * A coordinator, a credential, and a POST to its `/mcp` with the headers a
+ * modern request carries.
+ *
+ * @param {import('node:test').TestContext} t
+ */
+async function modernPost(t) {
+  const { c, base } = await coordinator(t);
+  const { token } = await c.core.issueClient({ email: 'owner@example.com', name: 'The Owner' }, 'a test');
+  /** @param {any} body @param {Record<string, string>} [headers] */
+  return async (body, headers = {}) => {
+    const res = await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...headers }, body: JSON.stringify(body) });
+    const text = await res.text();
+    return { status: res.status, json: text ? JSON.parse(text) : null };
+  };
+}
+
+test('Anthropic’s own clients may say where they come from, and a look-alike may not', async (t) => {
+  const post = await modernPost(t);
+  const list = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: MODERN_META } };
+  const right = { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list' };
+  // A claude.ai connector may send its Origin, and was refused 403 for
+  // saying where it came from. Named exactly, so a look-alike is still a
+  // page elsewhere.
+  for (const from of ['https://claude.ai', 'https://claude.com', 'https://www.claude.com']) {
+    assert.equal((await post(list, { ...right, Origin: from })).status, 200, from);
+  }
+  for (const from of ['https://claude.ai.evil.example', 'http://claude.ai', 'https://evil-claude.ai']) {
+    assert.equal((await post(list, { ...right, Origin: from })).status, 403, from);
+  }
+
+});
+
+test('an Mcp-Name is read the one way the revision writes one, so what reads the header and what reads the body agree', async (t) => {
+  const post = await modernPost(t);
+  // SEP-2243 gives a header value two forms: as it is, when every character
+  // is one a header carries, or `=?base64?…?=`, lower case, with the UTF-8
+  // in base64. A name it encodes right is the name it encodes. And nothing
+  // else: this also read a percent-escape, and the markers in any case, so
+  // a gateway that refuses `fleet_stop` by its header let `fleet_sto%70`
+  // through to a server that read it as `fleet_stop` (SEP-2243, "Server
+  // Validation", which exists to stop exactly that split).
+  const named = (/** @type {string} */ name, /** @type {string} */ header) => post(
+    { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name, arguments: {}, _meta: MODERN_META } },
+    { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': header },
+  );
+  const tool = 'fleet_list_ü';
+  const encoded = await named(tool, `=?base64?${Buffer.from(tool).toString('base64')}?=`);
+  assert.equal(encoded.status, 200, JSON.stringify(encoded.json).slice(0, 200));
+  assert.notEqual(encoded.json.error?.code, -32020);
+  for (const [name, header] of /** @type {Array<[string, string]>} */ ([
+    // Another name, encoded right.
+    [tool, `=?base64?${Buffer.from('fleet_stop').toString('base64')}?=`],
+    // Percent-escapes, which the revision does not define.
+    ['fleet_stop', 'fleet_sto%70'],
+    [tool, encodeURIComponent(tool)],
+    // The markers in another case, which the revision does not define.
+    ['fleet_stop', `=?BASE64?${Buffer.from('fleet_stop').toString('base64')}?=`],
+    // A character a header does not carry as it is, sent as it is.
+    [tool, tool],
+    // A wrapper that is not base64 of UTF-8.
+    ['fleet_stop', '=?base64?/w==?='],
+  ])) {
+    const r = await named(name, header);
+    assert.deepEqual([r.status, r.json?.error?.code], [400, -32020], `${JSON.stringify(header)} for ${name}`);
+  }
+});
+
+test('a modern client over HTTP is given an MCP task, and polls it past the 25 seconds one request is allowed', async (t) => {
+  // The cap is MAX_REMOTE_WAIT_MS: over HTTP a fleet_await answers "still
+  // running, call again" before the platform cuts the request. With MCP
+  // tasks each poll is a short request of its own, and the wait is as long
+  // as the work.
+  const { c, base } = await coordinator(t);
+  const { token } = await c.core.issueClient({ email: 'owner@example.com', name: 'The Owner' }, 'a test');
+  // One box, in the registry, holding the owner's session that is working.
+  c.core.registry.connect('box', { send: () => {} });
+  c.core.registry.recordHealth('box', { hostId: 'box', protocol: 36, labels: [], maxSessions: 5, running: 1, free: 4, resumable: [], sessions: [{ name: 'probe', status: 'running', createdBy: 'fleet:owner@example.com' }], loadavg: [0, 0, 0], loggedIn: true, claudeAccounts: 1, hub: { reachable: true } });
+  const made = c.core.mcpTaskCreate({ email: 'owner@example.com', admin: false }, { kind: 'run', session: 'probe', hostId: 'box' });
+  assert.equal(made.ok, true, made.text);
+  const taskId = made.task.taskId;
+  const get = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tasks/get', 'Mcp-Name': taskId },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tasks/get', params: { taskId, _meta: MODERN_META } }),
+  });
+  assert.equal(get.status, 200);
+  const r = /** @type {any} */ (await get.json());
+  assert.deepEqual([r.result.resultType, r.result.taskId, r.result.status], ['complete', taskId, 'working']);
+  // The box says the session came back to its prompt, and the next poll says so.
+  c.core.onHostMessage('box', { v: 36, kind: 'event', event: 'session.ready', name: 'probe' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const after = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tasks/get', 'Mcp-Name': taskId },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tasks/get', params: { taskId, _meta: MODERN_META } }),
+  });
+  const done = /** @type {any} */ (await after.json());
+  assert.equal(done.result.status, 'completed');
+  assert.match(done.result.result.content[0].text, /^probe is back at its prompt after working\./);
+});

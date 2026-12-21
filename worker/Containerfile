@@ -57,6 +57,13 @@ RUN npm ci --no-audit --no-fund --ignore-scripts \
  && (cd worker/node_modules/workerd && node install.js) \
  && (cd worker/node_modules/esbuild && node install.js)
 COPY src ./src
+# THE ONE FILE OF sandbox/ THE BUNDLE HOLDS: the MCP protocol's plumbing,
+# which src/mcp/server.js and src/mcp/routes.js import from ../../sandbox
+# (docs/mcp.md, "Two eras"). Only that file, never the directory: the rest of
+# sandbox/ is the session image's, and it imports nothing at all, so nothing
+# else comes with it. scripts/check-worker-filter.mjs fails a bundled file
+# this stage does not copy, which is how its absence broke this build.
+COPY sandbox/mcp-wire.mjs ./sandbox/
 COPY openapi.json ./
 COPY worker/src ./worker/src
 COPY worker/workerd.capnp ./worker/

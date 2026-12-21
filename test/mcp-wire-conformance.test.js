@@ -1,0 +1,307 @@
+// Every MCP server this repository ships, held to one script at its wire
+// (docs/mcp.md, "Two eras"; sandbox/mcp-wire.mjs).
+//
+//   node --test test/mcp-wire-conformance.test.js
+//
+// The servers share their protocol plumbing so that they cannot come to
+// disagree again, and this is what says they do not: each is started as the
+// program a client starts, and each is asked the same questions over stdio.
+// The legacy handshake answers a version the server supports, never an echo;
+// the modern revision's `server/discover`, its `-32022`, and `resultType` on
+// every result; an unknown method; a message with no `jsonrpc`; a line that
+// is not JSON; a batch, by era; a cancel during a slow call, with a `ping`
+// answered meanwhile; and, where a server offers MCP tasks, a round trip.
+//
+// Each server is a row in SERVERS, with what is its own: how it is started,
+// what it answers an unknown tool with, which call is slow, and its MCP task.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { Coordinator } from './helpers/node-coordinator.js';
+import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const QUIET = { info() {}, warn() {}, error() {}, debug() {} };
+const MODERN = '2026-07-28';
+/** @param {boolean} [tasks] */
+const meta = (tasks = false) => ({
+  'io.modelcontextprotocol/protocolVersion': MODERN,
+  'io.modelcontextprotocol/clientInfo': { name: 'conformance', version: '1' },
+  'io.modelcontextprotocol/clientCapabilities': tasks ? { extensions: { 'io.modelcontextprotocol/tasks': {} } } : {},
+});
+
+/**
+ * A server, started as a client starts it, and a way to talk to it: `ask`
+ * for a request and its reply, `send` for anything, `lines` for every line
+ * it wrote.
+ *
+ * @param {string} file @param {Record<string, string>} env
+ */
+function stdio(file, env) {
+  const child = spawn(process.execPath, [file], { env: { PATH: process.env.PATH, ...env }, stdio: ['pipe', 'pipe', 'ignore'] });
+  /** @type {any[]} */
+  const lines = [];
+  /** @type {Array<{ match: (m: any) => boolean, resolve: (m: any) => void }>} */
+  const waiting = [];
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    const m = JSON.parse(line);
+    lines.push(m);
+    const at = waiting.findIndex((w) => w.match(m));
+    if (at >= 0) waiting.splice(at, 1)[0].resolve(m);
+  });
+  /** @param {any} m */
+  const send = (m) => child.stdin.write(`${typeof m === 'string' ? m : JSON.stringify(m)}\n`);
+  /** @param {(m: any) => boolean} match */
+  const next = (match) => new Promise((resolve, reject) => {
+    const have = lines.find(match);
+    if (have) return resolve(have);
+    const timer = setTimeout(() => reject(new Error('no answer in 10 s')), 10_000);
+    waiting.push({ match, resolve: (m) => { clearTimeout(timer); resolve(m); } });
+  });
+  let id = 1000;
+  /** @param {string} method @param {any} [params] */
+  const ask = (method, params) => {
+    const n = ++id;
+    send({ jsonrpc: '2.0', id: n, method, ...(params ? { params } : {}) });
+    return next((m) => m.id === n);
+  };
+  return { send, ask, next, lines, close: () => child.kill() };
+}
+
+/**
+ * A coordinator on loopback with one box, `box`, at this protocol, holding a
+ * session of the owner's that is working, and answering as a sidecar does.
+ *
+ * @param {import('node:test').TestContext} t
+ */
+async function fleet(t) {
+  const before = { ...process.env };
+  process.env.FLEETWRIGHT_AUTH_ISSUERS = 'https://accounts.google.com';
+  process.env.FLEETWRIGHT_AUTH_AUDIENCES = 'conformance';
+  process.env.FLEETWRIGHT_AUTH_ALLOW = 'owner@example.com';
+  const c = new Coordinator({ logger: QUIET });
+  const port = await c.listen(0, '127.0.0.1');
+  t.after(async () => {
+    await c.close();
+    process.env = before;
+  });
+  const { token } = await c.core.issueClient({ email: 'owner@example.com', name: 'The Owner' }, 'an MCP client');
+  const session = { name: 'probe', status: 'running', createdBy: 'fleet:owner@example.com', createdAt: 1 };
+  c.core.hostConnected('box', (/** @type {any} */ msg) => {
+    if (msg.kind !== 'intent') return;
+    const reply = msg.verb === 'send'
+      ? { ok: true, text: 'probe is working, so nothing was typed. Your message is next in line.', sent: 'queued', position: 1, queuedMessages: 1, why: 'working', messageId: 'msg-1' }
+      : { ok: true, text: 'probe', sessions: [session] };
+    queueMicrotask(() => void c.core.onHostMessage('box', { v: PROTOCOL_VERSION, kind: 'reply', id: msg.id, ...reply }));
+  });
+  await c.core.onHostMessage('box', { v: PROTOCOL_VERSION, kind: 'health', hostId: 'box', health: { hostId: 'box', protocol: PROTOCOL_VERSION, labels: [], maxSessions: 5, running: 1, free: 4, resumable: [], sessions: [session], loadavg: [0, 0, 0], loggedIn: true, claudeAccounts: 1, hub: { reachable: true }, sandboxed: true } });
+  return { c, base: `http://127.0.0.1:${port}`, token };
+}
+
+/**
+ * @typedef {object} Server
+ * @property {string} name
+ * @property {(t: import('node:test').TestContext) => Promise<{ server: ReturnType<typeof stdio>, finish?: (ask: ReturnType<typeof stdio>['ask']) => Promise<void>, done?: (ask: ReturnType<typeof stdio>['ask'], said: any) => Promise<void> }>} start
+ *   `finish` ends the work an MCP task follows, and returns once it has; `done` does that and holds the MCP task to what it then says
+ * @property {'isError'|number} unknownTool   what an unknown tool is answered with
+ * @property {{ name: string, arguments: any }} slow  a call that takes long enough to cancel
+ * @property {{ name: string, arguments: any }|null} task  a call answered with an MCP task, where one is
+ * @property {string} [strictTool]  a tool that refuses an argument it does not declare, for the names below
+ */
+
+/**
+ * NAMES EVERY PLAIN OBJECT ALREADY HAS. A method, a tool or an argument named
+ * one of these was looked up on a table that inherits them: `constructor`
+ * reached Object and was called with the client's params, which answered
+ * them back as a result; `hasOwnProperty` and `__proto__` were a -32603; and
+ * an argument called `constructor` passed a schema that does not declare it
+ * (CodeQL, "Unvalidated dynamic method call", sandbox/mcp-wire.mjs). Each is
+ * answered as the unknown name it is.
+ */
+const INHERITED = ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf', '__defineGetter__'];
+
+/** @type {Server[]} */
+const SERVERS = [
+  {
+    name: 'the fleet (bin/fleetwright-mcp)',
+    start: async (t) => {
+      const { base, token, c } = await fleet(t);
+      const server = stdio(path.join(root, 'bin/fleetwright-mcp'), { FLEETWRIGHT_COORDINATOR_URL: base, FLEETWRIGHT_CREDENTIAL: token, FLEETWRIGHT_MCP_WATCH_SECONDS: '0' });
+      t.after(() => server.close());
+      // The box says the message was typed.
+      const finish = () => c.core.onHostMessage('box', { v: PROTOCOL_VERSION, kind: 'event', event: 'session.message-delivered', name: 'probe', by: 'fleet:owner@example.com', bytes: 5, waitedMs: 2000, confirmed: 'hook', messageId: 'msg-1' });
+      return {
+        server,
+        finish,
+        // And the MCP task ends, in the feed's words.
+        done: async (ask, said) => {
+          await finish();
+          const r = await ask('tasks/get', { taskId: said.taskId, _meta: meta(true) });
+          assert.equal(r.result.status, 'completed', JSON.stringify(r));
+          assert.match(r.result.result.content[0].text, /was typed at its prompt after waiting 2 seconds, and the session took it\.$/);
+        },
+      };
+    },
+    // A DELIBERATE DEVIATION, recorded in docs/mcp.md: the spec says -32602,
+    // and this server answers a tool result that names the lift.
+    unknownTool: 'isError',
+    strictTool: 'fleet_status',
+    slow: { name: 'fleet_await', arguments: { name: 'probe', seconds: 300 } },
+    task: { name: 'fleet_send', arguments: { name: 'probe', text: 'hello' } },
+  },
+];
+
+for (const s of SERVERS) {
+  test(`${s.name}: the legacy handshake answers a version it supports, never an echo`, async (t) => {
+    const { server } = await s.start(t);
+    const known = await server.ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'c', version: '1' } });
+    assert.equal(known.result.protocolVersion, '2025-06-18');
+    assert.ok(known.result.capabilities.tools);
+    assert.equal(known.result.resultType, undefined, 'a legacy result carries no resultType');
+    const unknown = await server.ask('initialize', { protocolVersion: '2099-01-01', capabilities: {}, clientInfo: { name: 'c', version: '1' } });
+    assert.equal(unknown.result.protocolVersion, '2025-11-25', 'it claimed a version it does not speak');
+  });
+
+  test(`${s.name}: the 2026-07-28 revision, its discover, its errors and resultType on every result`, async (t) => {
+    const { server } = await s.start(t);
+    const d = await server.ask('server/discover', { _meta: meta() });
+    assert.equal(d.result.resultType, 'complete');
+    assert.ok(d.result.supportedVersions.includes(MODERN) && d.result.supportedVersions.includes('2025-11-25'));
+    assert.ok(d.result.capabilities.tools);
+    assert.ok(d.result.ttlMs >= 0 && ['public', 'private'].includes(d.result.cacheScope));
+    assert.equal(typeof d.result._meta['io.modelcontextprotocol/serverInfo'].name, 'string');
+    assert.equal(Boolean(d.result.capabilities.extensions?.['io.modelcontextprotocol/tasks']), Boolean(s.task));
+    const list = await server.ask('tools/list', { _meta: meta() });
+    assert.deepEqual([list.result.resultType, list.result.cacheScope, typeof list.result.ttlMs], ['complete', 'private', 'number']);
+    assert.ok(list.result.tools.every((/** @type {any} */ x) => x.annotations && typeof x.annotations.readOnlyHint === 'boolean'), 'a tool with no annotations');
+    // Refused with EVERY version it speaks, as discover lists them, so the
+    // client can choose again from all of them.
+    const old = await server.ask('tools/list', { _meta: { ...meta(), 'io.modelcontextprotocol/protocolVersion': '1900-01-01' } });
+    assert.deepEqual([old.error.code, old.error.data.supported], [-32022, d.result.supportedVersions]);
+    assert.equal((await server.ask('ping', { _meta: meta() })).error.code, -32601, 'ping is not a method of the modern revision');
+    assert.equal((await server.ask('nonesuch/method', { _meta: meta() })).error.code, -32601);
+    assert.equal((await server.ask('nonesuch/method')).error.code, -32601);
+    const tool = await server.ask('tools/call', { name: 'nonesuch_tool', arguments: {}, _meta: meta() });
+    if (s.unknownTool === 'isError') assert.equal(tool.result.isError, true);
+    else assert.equal(tool.error.code, s.unknownTool);
+  });
+
+  test(`${s.name}: a method, a tool or an argument named for what every object inherits is unknown, in both eras`, async (t) => {
+    const { server } = await s.start(t);
+    await server.ask('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'c', version: '1' } });
+    for (const [era, extra] of /** @type {const} */ ([['legacy', {}], ['modern', { _meta: meta(true) }]])) {
+      for (const name of INHERITED) {
+        const said = `${era} ${name}`;
+        const method = await server.ask(name, { ...extra });
+        assert.equal(method.error?.code, -32601, `${said} as a method: ${JSON.stringify(method).slice(0, 200)}`);
+        assert.ok(method.error.message.includes(name), `${said}: ${method.error.message}`);
+        const tool = await server.ask('tools/call', { name, arguments: {}, ...extra });
+        if (s.unknownTool === 'isError') {
+          assert.equal(tool.result?.isError, true, `${said} as a tool: ${JSON.stringify(tool).slice(0, 200)}`);
+          assert.match(tool.result.content[0].text, new RegExp(`^No such tool: ${name}\\.`), said);
+        } else {
+          assert.equal(tool.error?.code, s.unknownTool, `${said} as a tool: ${JSON.stringify(tool).slice(0, 200)}`);
+        }
+        if (s.strictTool && name !== '__proto__') {
+          // `__proto__` as a key in JSON is an own property, but an object
+          // literal here would set the prototype instead; it is sent as text.
+          const arg = await server.ask('tools/call', { name: s.strictTool, arguments: { [name]: 'x' }, ...extra });
+          assert.equal(arg.result?.isError, true, `${said} as an argument: ${JSON.stringify(arg).slice(0, 200)}`);
+          assert.match(arg.result.content[0].text, new RegExp(`takes no parameter \`${name}\``), said);
+        }
+      }
+      if (s.strictTool) {
+        const id = era === 'legacy' ? 77 : 78;
+        server.send(`{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":{"name":"${s.strictTool}","arguments":{"__proto__":"x"}${era === 'modern' ? `,"_meta":${JSON.stringify(meta(true))}` : ''}}}`);
+        const proto = await server.next((m) => m.id === id);
+        assert.match(proto.result?.content?.[0]?.text ?? '', /takes no parameter `__proto__`/, `${era} __proto__ as an argument: ${JSON.stringify(proto).slice(0, 200)}`);
+      }
+    }
+  });
+
+  test(`${s.name}: a message with no jsonrpc, a line that is not JSON, and a batch by era`, async (t) => {
+    const { server } = await s.start(t);
+    server.send({ id: 7, method: 'tools/list' });
+    assert.equal((await server.next((m) => m.id === 7)).error.code, -32600);
+    server.send('this is not json');
+    assert.equal((await server.next((m) => m.id === null && m.error?.code === -32700)).error.code, -32700);
+    // Before any version is agreed, a batch is answered as one, which is what
+    // every server here did.
+    server.send([{ jsonrpc: '2.0', id: 8, method: 'ping' }, { jsonrpc: '2.0', id: 9, method: 'tools/list' }]);
+    const batch = await server.next((m) => Array.isArray(m));
+    assert.deepEqual(batch.map((/** @type {any} */ m) => m.id), [8, 9]);
+    // A modern batch is not: batches were removed in 2025-06-18.
+    server.send([{ jsonrpc: '2.0', id: 10, method: 'tools/list', params: { _meta: meta() } }]);
+    assert.equal((await server.next((m) => !Array.isArray(m) && m.id === null && m.error?.code === -32600)).error.code, -32600);
+    // Nor once a conversation has agreed 2025-06-18 or later.
+    await server.ask('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'c', version: '1' } });
+    const before = server.lines.length;
+    server.send([{ jsonrpc: '2.0', id: 11, method: 'ping' }]);
+    const refused = await server.next((m) => server.lines.indexOf(m) >= before && !Array.isArray(m) && m.id === null);
+    assert.equal(refused.error.code, -32600);
+  });
+
+  test(`${s.name}: a cancel ends a slow call, which answers nothing, and a ping is answered while it runs`, async (t) => {
+    const { server } = await s.start(t);
+    server.send({ jsonrpc: '2.0', id: 20, method: 'tools/call', params: s.slow });
+    await new Promise((r) => setTimeout(r, 300));
+    const ping = await server.ask('ping');
+    assert.deepEqual(ping.result, {});
+    server.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 20, reason: 'Esc' } });
+    await new Promise((r) => setTimeout(r, 1_500));
+    assert.equal(server.lines.some((m) => m.id === 20), false, 'a cancelled request was answered');
+  });
+
+  if (s.task) {
+    const task = s.task;
+    test(`${s.name}: an MCP task round trip, offered only to a request that declared the extension`, async (t) => {
+      const { server, done } = await s.start(t);
+      const plain = await server.ask('tools/call', { ...task, _meta: meta(false) });
+      assert.equal(plain.result.resultType, 'complete', 'a handle for a request that did not declare MCP tasks');
+      const handle = await server.ask('tools/call', { ...task, _meta: meta(true) });
+      assert.equal(handle.result.resultType, 'task', JSON.stringify(handle).slice(0, 300));
+      assert.equal(handle.result.status, 'working');
+      assert.ok(handle.result.pollIntervalMs >= 250 && handle.result.pollIntervalMs <= 30_000);
+      const polled = await server.ask('tasks/get', { taskId: handle.result.taskId, _meta: meta(true) });
+      assert.equal(polled.result.taskId, handle.result.taskId);
+      // A CLIENT THAT DID NOT DECLARE THE EXTENSION is told which capability
+      // it is missing, for every MCP task method (SEP-2663, MUST).
+      for (const method of ['tasks/get', 'tasks/update', 'tasks/cancel']) {
+        const r = await server.ask(method, { taskId: handle.result.taskId, _meta: meta(false) });
+        assert.equal(r.error?.code, -32021, `${method}: ${JSON.stringify(r).slice(0, 200)}`);
+        assert.deepEqual(r.error.data, { requiredCapabilities: { extensions: { 'io.modelcontextprotocol/tasks': {} } } }, method);
+      }
+      // An update to one it knows is acknowledged, and with nothing else.
+      const updated = await server.ask('tasks/update', { taskId: handle.result.taskId, inputResponses: {}, _meta: meta(true) });
+      assert.deepEqual(Object.keys(updated.result ?? {}).filter((k) => k !== '_meta'), ['resultType'], JSON.stringify(updated).slice(0, 200));
+      assert.equal(updated.result.resultType, 'complete');
+      await done?.(server.ask, handle.result);
+      const unknown = await server.ask('tasks/get', { taskId: 'nonesuch', _meta: meta(true) });
+      assert.equal(unknown.error.code, -32602);
+      assert.equal((await server.ask('tasks/result', { taskId: handle.result.taskId, _meta: meta(true) })).error.code, -32601);
+    });
+
+    test(`${s.name}: a cancel is acknowledged with an empty result, and a cancelled MCP task stays cancelled when the work ends`, async (t) => {
+      // SEP-2663: "the server MUST acknowledge the request with an empty
+      // result", and a `tasks/get` on a cancelled task MUST say `cancelled`.
+      // Answering the cancel with the task, and then letting the work's own
+      // end overwrite it, told a client two different things.
+      const { server, finish } = await s.start(t);
+      const handle = await server.ask('tools/call', { ...task, _meta: meta(true) });
+      assert.equal(handle.result.resultType, 'task', JSON.stringify(handle).slice(0, 300));
+      const cancelled = await server.ask('tasks/cancel', { taskId: handle.result.taskId, _meta: meta(true) });
+      assert.deepEqual(Object.keys(cancelled.result ?? {}).filter((k) => k !== '_meta'), ['resultType'], JSON.stringify(cancelled).slice(0, 300));
+      assert.equal(cancelled.result.resultType, 'complete');
+      assert.equal((await server.ask('tasks/get', { taskId: handle.result.taskId, _meta: meta(true) })).result.status, 'cancelled');
+      await finish?.(server.ask);
+      const after = await server.ask('tasks/get', { taskId: handle.result.taskId, _meta: meta(true) });
+      assert.equal(after.result?.status, 'cancelled', JSON.stringify(after).slice(0, 300));
+      assert.equal(after.result.result, undefined, 'a cancelled MCP task was given a result');
+    });
+  }
+}

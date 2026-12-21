@@ -28,6 +28,7 @@ import { credentialFrom, isClientCredential, viewsAsMember } from '../../src/fle
 import { RunnerTickets } from '../../src/fleet/coordinator/runner-tickets.js';
 import { MEMBERS_PREFIX, membersRoute } from '../../src/fleet/coordinator/org-members.js';
 import { TASKS_PREFIX, tasksRoute } from '../../src/fleet/coordinator/org-tasks.js';
+import { MCP_TASKS_PREFIX, mcpTasksRoute } from '../../src/fleet/coordinator/mcp-tasks.js';
 import { routingRoute } from '../../src/fleet/coordinator/org-routing.js';
 import { limitKey, SINGLE_FLEET } from './limit-key.js';
 import { spawningRoute } from '../../src/fleet/coordinator/org-spawning.js';
@@ -418,6 +419,11 @@ export class Fleet {
         // reason (org-tasks.js): a task with its brief, result and handoffs
         // is up to about 20 KiB, and MAX_TASKS of them are kept.
         this.#writeTasks(),
+        // MCP tasks, one row each under `mcptasks:` (mcp-tasks.js): written
+        // before a handle is given out, because the spec says one exists
+        // before its id does. MCP_TASKS_KEPT rows at most, each a checked
+        // record of a few hundred bytes, and none kept past a day and an hour.
+        this.#writeMcpTasks(),
         // What members have spent, the approvals a start waits on, and what a
         // budget does: only the rows that changed (org-budgets.js).
         this.#writeBudgets(),
@@ -573,6 +579,9 @@ export class Fleet {
         this.state.storage.list ? await this.state.storage.list({ prefix: TASKS_PREFIX }) : [],
         await this.state.storage.get('taskSeq'),
       );
+      // One row an MCP task (mcp-tasks.js), so a client polling across an
+      // eviction is answered from where it was.
+      this.core.mcpTasks.restore(this.state.storage.list ? await this.state.storage.list({ prefix: MCP_TASKS_PREFIX }) : []);
       this.core.routing.restore(await this.state.storage.get('routing'));
       this.core.spawning.restore(await this.state.storage.get('spawning'));
       // One row a member's month and one an approval (org-budgets.js).
@@ -2320,6 +2329,9 @@ export class Fleet {
           query: url.searchParams,
           body: request.method === 'POST' ? await readMcpBody(request) : null,
           authorization: request.headers.get('authorization'),
+          // The rest of what `/mcp` reads: `Origin`, and a modern request's
+          // MCP-Protocol-Version, Mcp-Method and Mcp-Name (routes.js).
+          headers: request.headers,
         },
         this.#mcpDeps(url, via, moved ? mcpNotice(moved) : null),
       );
@@ -2949,6 +2961,15 @@ export class Fleet {
     // coordinator.
     if (url.pathname === '/api/tasks' || url.pathname.startsWith('/api/tasks/')) {
       const answer = await tasksRoute(this.core, request.method, url.pathname, url.searchParams, requesterFor(client), () => readJson(request));
+      if (answer) return json(answer.body, answer.status);
+    }
+
+    // MCP TASKS (mcp-tasks.js, docs/mcp.md): made by the MCP server right
+    // after a start, a send that had to wait or a delegate, and polled by it,
+    // for the person the credential acts for and nobody else. The rules are
+    // the core's, and the same on the Node coordinator.
+    if (url.pathname === '/api/mcp/tasks' || url.pathname.startsWith('/api/mcp/tasks/')) {
+      const answer = await mcpTasksRoute(this.core, request.method, url.pathname, requesterFor(client), () => readJson(request));
       if (answer) return json(answer.body, answer.status);
     }
 
@@ -3856,6 +3877,15 @@ export class Fleet {
       ...Object.entries(put).map(([key, task]) => this.state.storage.put(key, task)),
       ...del.map((key) => this.state.storage.delete?.(key)),
       ...(seq === null ? [] : [this.state.storage.put('taskSeq', seq)]),
+    ]);
+  }
+
+  /** The MCP task rows that changed, one key each. As #writeMembers. */
+  async #writeMcpTasks() {
+    const { put, del } = this.core.mcpTasks.takeChanges();
+    await Promise.all([
+      ...Object.entries(put).map(([key, rec]) => this.state.storage.put(key, rec)),
+      ...del.map((key) => this.state.storage.delete?.(key)),
     ]);
   }
 

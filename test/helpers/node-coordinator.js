@@ -49,6 +49,7 @@ import { credentialFrom, isClientCredential, viewsAsMember } from '../../src/fle
 import { RunnerTickets } from '../../src/fleet/coordinator/runner-tickets.js';
 import { membersRoute } from '../../src/fleet/coordinator/org-members.js';
 import { tasksRoute } from '../../src/fleet/coordinator/org-tasks.js';
+import { mcpTasksRoute } from '../../src/fleet/coordinator/mcp-tasks.js';
 import { routingRoute } from '../../src/fleet/coordinator/org-routing.js';
 import { spawningRoute } from '../../src/fleet/coordinator/org-spawning.js';
 import { budgetsRoute } from '../../src/fleet/coordinator/org-budgets.js';
@@ -228,6 +229,7 @@ export class Coordinator {
     this.core.linkedRepos.restore(state.linkedRepos);
     this.core.org.restore(state.orgMembers);
     this.core.tasks.restore(state.orgTasks?.tasks, state.orgTasks?.seq);
+    this.core.mcpTasks.restore(state.mcpTasks);
     this.core.routing.restore(state.routing);
     this.core.spawning.restore(state.spawning);
     this.core.budgets.restore(state.budgets ?? {});
@@ -341,6 +343,7 @@ export class Coordinator {
         orgMembers: this.core.org.serialise(),
         // And the tasks, with the counter that numbers them (org-tasks.js).
         orgTasks: this.core.tasks.serialise(),
+        mcpTasks: this.core.mcpTasks.serialise(),
         routing: this.core.routing.serialise(),
         spawning: this.core.spawning.serialise(),
         budgets: this.core.budgets.serialise(),
@@ -1040,6 +1043,8 @@ export class Coordinator {
           query: url.searchParams,
           body: req.method === 'POST' ? await readMcpBody(req) : null,
           authorization: req.headers.authorization || null,
+          // See the Worker's copy.
+          headers: { get: (/** @type {string} */ name) => { const v = req.headers[name.toLowerCase()]; return v === undefined ? null : Array.isArray(v) ? v.join(', ') : v; } },
         },
         this.#mcpDeps(),
       );
@@ -1390,6 +1395,12 @@ export class Coordinator {
     // The fleet's tasks — see the Worker's copy.
     if (p === '/api/tasks' || p.startsWith('/api/tasks/')) {
       const answer = await tasksRoute(this.core, req.method, p, url.searchParams, requesterFor(client), () => readJson(req));
+      if (answer) return json(res, answer.status, answer.body);
+    }
+
+    // MCP tasks — see the Worker's copy.
+    if (p === '/api/mcp/tasks' || p.startsWith('/api/mcp/tasks/')) {
+      const answer = await mcpTasksRoute(this.core, req.method ?? 'GET', p, requesterFor(client), () => readJson(req));
       if (answer) return json(res, answer.status, answer.body);
     }
 

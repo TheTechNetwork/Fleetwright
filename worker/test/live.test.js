@@ -551,3 +551,50 @@ test('what sessions started by sessions run on, set by an admin, survives the Du
   const read = await fetch(`${origin}/api/spawning`, { headers: auth }).then((r) => r.json());
   assert.deepEqual([read.ok, read.engines, read.text], [true, 'claude-code,codex=house-model', 'Sessions started by sessions run on Claude Code, then Codex (house-model). A change applies to leave given after it.']);
 });
+
+test('an MCP task made through /mcp is answered from Durable Object storage after the object is rebuilt, and polled by its Mcp-Name', async () => {
+  // docs/mcp.md, "MCP tasks". In workerd because the record is the Durable
+  // Object's own rows, written by its persistence and read back by its
+  // restore, and because the hosted server reaches the coordinator
+  // in-process here (localFetch), on a path Node does not have. Last, with
+  // the other test that restarts workerd.
+  const email = 'mcp-tasks@example.test';
+  const credential = await signIn(email);
+  const words = 'LIVE-MCP-TASK-WORDS: run the tests again';
+  const ws = await connectHost('mcp-box', { running: 1, free: 4, sessions: [{ name: 'followed', status: 'running', createdBy: `fleet:${email}` }] });
+  ws.on('message', (text) => {
+    const intent = JSON.parse(String(text));
+    if (intent.kind !== 'intent') return;
+    const answer = intent.verb === 'send'
+      ? { ok: true, text: 'It is working. Your message is next in line.', sent: 'queued', position: 1, queuedMessages: 1, why: 'working', messageId: 'live-msg-1' }
+      : { ok: true, text: 'followed', sessions: [{ name: 'followed', status: 'running', createdBy: `fleet:${email}` }] };
+    ws.send(JSON.stringify({ v: intent.v, kind: 'reply', id: intent.id, ...answer }));
+  });
+  await new Promise((r) => setTimeout(r, 400));
+  const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/tasks': {} } } };
+  const mcp = (body, name) => fetch(`${origin}/mcp`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${credential}`, 'content-type': 'application/json', 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': body.method, ...(name ? { 'Mcp-Name': name } : {}) },
+    body: JSON.stringify(body),
+  }).then(async (r) => ({ status: r.status, json: await r.json() }));
+
+  const sent = await mcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'fleet_send', arguments: { name: 'followed', text: words }, _meta: meta } }, 'fleet_send');
+  assert.equal(sent.status, 200);
+  assert.equal(sent.json.result?.resultType, 'task', JSON.stringify(sent.json).slice(0, 400));
+  const { taskId } = sent.json.result;
+
+  ws.send(JSON.stringify({ kind: 'event', event: 'session.message-delivered', name: 'followed', by: `fleet:${email}`, bytes: new TextEncoder().encode(words).length, waitedMs: 3000, confirmed: 'hook', messageId: 'live-msg-1' }));
+  await new Promise((r) => setTimeout(r, 400));
+  const poll = () => mcp({ jsonrpc: '2.0', id: 2, method: 'tasks/get', params: { taskId, _meta: meta } }, taskId);
+  const done = await poll();
+  assert.equal(done.json.result?.status, 'completed', JSON.stringify(done.json).slice(0, 400));
+  assert.match(done.json.result.result.content[0].text, /was typed at its prompt after waiting 3 seconds, and the session took it\.$/);
+
+  ws.close();
+  await worker.stop();
+  await boot();
+  const after = await poll();
+  assert.deepEqual([after.status, after.json.result?.status], [200, 'completed'], JSON.stringify(after.json).slice(0, 400));
+  assert.equal(after.json.result.result.content[0].text, done.json.result.result.content[0].text);
+  assert.doesNotMatch(JSON.stringify([sent.json, done.json, after.json]), /LIVE-MCP-TASK-WORDS/);
+});

@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { load } from 'js-yaml';
 
-import { uncovered, prefixes } from './worker-filter.mjs';
+import { uncovered, prefixes, buildStageCopies, notCopied } from './worker-filter.mjs';
 
 const WORKFLOW = '.github/workflows/worker.yml';
 const ESBUILD = path.join('worker', 'node_modules', '.bin', 'esbuild');
@@ -125,5 +125,24 @@ if (!changesRun) {
   }
 }
 
+// THE CONTAINER BUNDLES THE SAME GRAPH FROM WHAT IT COPIED, so the third list
+// is worker/Containerfile's build stage (worker-filter.mjs, buildStageCopies).
+// A file in the bundle that the stage does not copy is an image that does not
+// build, found otherwise only by a registry build on CI.
+const CONTAINERFILE = 'worker/Containerfile';
+try {
+  const lost = notCopied(buildStageCopies(readFileSync(CONTAINERFILE, 'utf8')), bundled);
+  if (lost.length) {
+    fail(
+      `${CONTAINERFILE}: the build stage does not copy ${lost.length} file${lost.length === 1 ? '' : 's'} that are IN the Worker bundle:\n` +
+        lost.map((f) => `    ${f}`).join('\n') +
+        `\n\n  esbuild in the image fails with "Could not resolve" on each. COPY the file\n` +
+        `  itself to its own path (COPY ${lost[0]} ./${lost[0].split('/').slice(0, -1).join('/')}/), not its directory.`,
+    );
+  }
+} catch (err) {
+  fail(`${CONTAINERFILE}: ${/** @type {Error} */ (err).message}`);
+}
+
 if (failures) process.exit(1);
-console.log(`${bundled.length} bundled files, all named`);
+console.log(`${bundled.length} bundled files, all named, all copied into the container's build`);

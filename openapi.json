@@ -4604,6 +4604,145 @@
         }
       }
     },
+    "/api/mcp/tasks": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Make an MCP task for a call that has not finished",
+        "description": "Asked by the MCP server and nobody else, as the person its credential acts for, right after a start that went to work (`run`), a message that has to wait (`send`, from a box at protocol 36, with the box's `messageId`), a delegation (`delegate`, with the fleet task's id in `fleetTask`), or a `fleet_await` on a session still going (`run` again, answered with the MCP task already following it). Written before it is answered: an MCP client is given the id only once it exists. An MCP task is an MCP client following one call (docs/mcp.md, \"MCP tasks\"), never a task on the fleet's board.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "send",
+                      "run",
+                      "delegate"
+                    ]
+                  },
+                  "session": {
+                    "type": "string",
+                    "description": "The session it follows"
+                  },
+                  "hostId": {
+                    "type": "string",
+                    "description": "The box the session is on"
+                  },
+                  "messageId": {
+                    "type": "string",
+                    "description": "For `send`: the box's own id for the message (protocol 36)"
+                  },
+                  "fleetTask": {
+                    "type": "string",
+                    "description": "For `delegate`: the fleet task's id"
+                  },
+                  "lead": {
+                    "type": "string",
+                    "description": "What the call said first, put before the result when it ends"
+                  },
+                  "statusMessage": {
+                    "type": "string",
+                    "description": "What it says while it is working"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "the MCP task, as `tasks/get` answers it: `taskId`, `status` (`working`, `completed` or `cancelled`), `statusMessage`, `createdAt`, `lastUpdatedAt`, `ttlMs`, `pollIntervalMs`, and `result`, a tool result, once completed"
+          },
+          "400": {
+            "description": "not a kind of MCP task, not a session you can follow, a box under protocol 36 for a send, or as many open as one person may have"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "a credential that names nobody"
+          }
+        }
+      }
+    },
+    "/api/mcp/tasks/{id}": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Read an MCP task",
+        "description": "For the person it is theirs and nobody else, with whether they can still see the session asked again. Where no event has said anything for a poll interval, the coordinator asks the session's box first, as `fleet_await` would. Unknown, expired, somebody else's and no longer visible are one answer, 404.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^mcpt_[a-z2-7]{26}$"
+            },
+            "description": "The MCP task\u2019s id: `mcpt_` and 26 characters of base 32. Not a fleet task\u2019s id (`/api/tasks`)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the MCP task, as `tasks/get` answers it: `taskId`, `status` (`working`, `completed` or `cancelled`), `statusMessage`, `createdAt`, `lastUpdatedAt`, `ttlMs`, `pollIntervalMs`, and `result`, a tool result, once completed"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "a credential that names nobody"
+          },
+          "404": {
+            "description": "no MCP task by that id that is yours to follow"
+          }
+        }
+      }
+    },
+    "/api/mcp/tasks/{id}/cancel": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Stop following an MCP task",
+        "description": "Stops following it, and nothing else: the session is untouched, and a message that is waiting still waits. Ending a session is `stop`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^mcpt_[a-z2-7]{26}$"
+            },
+            "description": "The MCP task\u2019s id: `mcpt_` and 26 characters of base 32. Not a fleet task\u2019s id (`/api/tasks`)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the MCP task, as `tasks/get` answers it: `taskId`, `status` (`working`, `completed` or `cancelled`), `statusMessage`, `createdAt`, `lastUpdatedAt`, `ttlMs`, `pollIntervalMs`, and `result`, a tool result, once completed"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "a credential that names nobody"
+          },
+          "404": {
+            "description": "no MCP task by that id that is yours to follow"
+          }
+        }
+      }
+    },
     "/api/tasks": {
       "get": {
         "tags": [

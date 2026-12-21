@@ -45,6 +45,10 @@ on:
       # actually holds, because this is the third time a human has been asked
       # to keep a list in step with an import graph.
       - 'src/mcp/**'
+      # And the MCP protocol's plumbing the remote MCP server imports from the
+      # sandbox directory (docs/mcp.md, "Two eras"): the one file of sandbox/
+      # that is in the bundle.
+      - 'sandbox/mcp-wire.mjs'
       # push-apn-relay, a Worker of its own deployed from here while it lives
       # in this repository (push-relay/README.md). Not in the coordinator's
       # bundle; named so a change to it runs its checks and, when the owner
@@ -185,7 +189,7 @@ jobs:
           for f in $files; do
             case "$f" in
               *.md) ;;
-              worker/*|src/fleet/*|src/core/*|src/mcp/*|push-relay/*|package.json|package-lock.json|.github/workflows/worker.yml)
+              worker/*|src/fleet/*|src/core/*|src/mcp/*|sandbox/mcp-wire.mjs|push-relay/*|package.json|package-lock.json|.github/workflows/worker.yml)
                 bundle=true; break ;;
               # Not in the bundle and not in the push filter — it deploys
               # nothing — but the container job below runs it, so a change to
