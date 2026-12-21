@@ -125,6 +125,29 @@ Codex first cannot start sessions of its own.
 It holds nothing and decides nothing. Each answer is the box's or the
 fleet's own words, passed on.
 
+**Told when a child is done, as an MCP task.** It speaks both eras of MCP
+through `sandbox/mcp-wire.mjs`, the same file as the fleet's own server
+([mcp.md](./mcp.md), "Two eras"), mounted beside it at
+`/run/fleetwright/mcp-wire.mjs`. Where Claude Code declares MCP tasks on the
+call (in a terminal, which is how a session runs), `fleet_session_start`
+answers with a handle instead of the start's sentence, and `fleet_session_wait`
+does the same on its first look if the child is still working. Claude Code then
+polls `tasks/get` every 5 s and, when the child is back at its prompt, waiting
+for an answer, ended or failed, starts a turn of the parent's own with the
+same words `fleet_session_wait` would have used and the tree's list. A failed
+child is a tool error; a call that declared nothing is answered as before.
+
+**The handle holds almost nothing either.** It carries the child's name, its
+box and when it was asked for, signed with a key the tool makes when it
+starts, and `tasks/get` asks the box's list again. So a parent can only follow
+a child its own tree holds, the socket still decides which tree that is, and a
+handle the tool did not make is unknown, the same `-32602` as any. A
+restarted tool has a new key, so its old handles are unknown too, and the
+children are untouched. After two hours a handle ends, saying the tool stopped
+following; one whose child has left the list ends saying the fleet cannot tell
+how. Cancelling one stops following the child, and `tasks/get` says
+`cancelled` from then on; the child goes on, and `fleet_session_stop` ends it.
+
 **The socket.** The tool posts `{ op, params }` to `POST /internal/fleet` on
 the session's own hook socket ([hook-socket.md](./hook-socket.md)), and
 nothing else in the body is read. Which session asks is the socket; which

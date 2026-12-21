@@ -11,6 +11,7 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `ci.yml` — `root` | every push and PR — the root-gated tests, under `sudo`, on Node 24 and 26; see [below](#the-tests-only-root-can-run) | none |
 | `ci.yml` — `gate` (`CI passed`) | every push, PR and merge-queue run | none |
 | `ci.yml` — `checks` | the same, and `scripts/claude-dialog-check.mjs`: the Claude Code release the macOS hosts and the session image pin, read for the dialogs the fleet watches for; see [below](#the-pinned-claude-codes-dialogs) | none |
+| `ci.yml` — `checks`, MCP tasks | the same: `scripts/claude-mcp-tasks-check.mjs`, the pinned Claude Code against the real `bin/fleetwright-mcp` and coordinator core, held to being told when an **MCP task** finishes; see [below](#the-pinned-claude-code-told-when-an-mcp-task-finishes) | none |
 | `ci.yml` — `checks`, a checkpoint in a real container | the same: `test/checkpoint-container.test.js` under Docker, as `test/files-container.test.js` is. The half of a [checkpoint](./checkpoints.md) that reads a session's checkout, in a throwaway container over the workspace volume, built here from `debian:13-slim` with git, node and tini: the workspace read-only, no network, no capability, no token anywhere the container can read, and the system's own `git` whatever the session left on the image's `PATH`. The suite runs the same file under podman and never skips it in CI. That image has no entrypoint, so the session image's own is met in `sandbox.yml`, which runs this file again on it | none |
 | `ci.yml` — `checks`, unlisted dialogs | the same; advisory, never red: dialogs of the pinned Claude Code that `DIALOGS` does not list, read by the decision model; see [below](#unlisted-dialogs-read-by-a-model) | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN`; skips with a notice without them |
 | `ios.yml` — `build` | PRs touching `apps/ios`, the parity table, `ios.yml` or the scripts its jobs run; a PR or push that changes only the parity table runs only the Swift classes that read it, on a plain iPhone ([below](#app-store-connect--testflight)) | **none** |
@@ -479,7 +480,11 @@ the Containerfile was not, and the coordinator image stopped building with
 `Could not resolve "../../sandbox/mcp-wire.mjs"` (#2223). So the same check
 reads the build stage's `COPY` lines and fails a bundled file none of them
 copies, naming the `COPY` to add. It copies that one file of `sandbox/`, not
-the directory, which is the session image's.
+the directory, which is the session image's. Where a `COPY` lands follows the
+`WORKDIR` in force at its line, as the builder resolves it, and the bundle has
+to be made in the repository's `worker/`: #2221 moved the esbuild step into
+`WORKDIR /src/worker`, and a check that knew only `WORKDIR /src` failed every
+deploy on a layout that builds.
 
 ## The pinned Claude Code, sent a message
 
@@ -512,6 +517,41 @@ pull request. Run it locally with `node scripts/claude-send-check.mjs`, or
 against another build with `CLAUDE_BIN=/path/to/claude`. The suite's own
 tests of typing (`test/send-pane.test.js`) use a stand-in that draws Claude
 Code's prompt; this is what holds the stand-in to the real thing.
+
+## The pinned Claude Code, told when an MCP task finishes
+
+An agent that hands the fleet a message which has to wait, or starts a session
+on a job, is told when it is done by an **MCP task**
+([mcp.md](./mcp.md), "MCP tasks"), and whether that reaches the model is a fact
+about one release of Claude Code. `scripts/claude-mcp-tasks-check.mjs` holds the
+release this repository pins to it, in the `checks` job after the send check,
+built the same way: the real binary, in tmux for a terminal and with `-p` for
+the other kind, a stub model on loopback, a network namespace of its own,
+nothing to bill. About seventy seconds once the binary is on disk, most of it
+the CLI's own poll interval.
+
+Behind the CLI is the real `bin/fleetwright-mcp` and the real coordinator core
+with its `/api/mcp/tasks` routes, on loopback, and one stand-in box that says a
+few seconds later that the message was typed or the session came back to its
+prompt. It fails when:
+
+- under `-p`, the CLI does not open with `server/discover`, or the call is not
+  answered as it always was: `-p` declares no MCP tasks, and must get no handle
+  and send no `tasks/get`;
+- in a terminal, a `fleet_send` that has to wait is not answered with a handle,
+  the CLI does not poll, or the model is not sent a turn of its own, with nobody
+  typing, holding the fleet's sentence; or that turn carries the message's
+  words;
+- the same for a `fleet_start` with a task, once the box says the session is
+  back at its prompt;
+- a `notifications/message`, which the 2026-07-28 revision forbids unasked,
+  appears anywhere on the wire.
+
+It prints what the model was sent. Run it locally with
+`node scripts/claude-mcp-tasks-check.mjs`, or against another build with
+`CLAUDE_BIN=/path/to/claude`; 2.1.346 and 2.1.353 both pass it. The unit tests of
+MCP tasks (`test/mcp-tasks.test.js`, `test/mcp-wire-conformance.test.js`) speak
+the protocol themselves; this is what holds them to the client people use.
 
 ## The pinned Claude Code's dialogs
 
