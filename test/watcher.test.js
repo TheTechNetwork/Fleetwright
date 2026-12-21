@@ -148,6 +148,56 @@ test('Remote Control coming online is announced with its URL', async (t) => {
   assert.equal(rc[0].url, 'https://claude.ai/code/session_016zfBs7LYmQwg7WqfD6dY3M');
 });
 
+test('what became of a message is told once each, as fields and no sentence; a restart says only what it just lost', async (t) => {
+  // The hub's list (core/messages.js): who, how many bytes, and what
+  // happened. This box's watcher adds no words of its own; the coordinator
+  // writes the sentence from the fields (core.js messageEventText).
+  const BY = 'fleet:e@example.com';
+  const at = Date.now();
+  const before = [
+    { key: 'm1:queued', kind: 'queued', name: 'live', by: BY, bytes: 40, at: at - 600_000, position: 1 },
+    { key: 'm0:dropped', kind: 'dropped', name: 'live', by: BY, bytes: 12, at: at - 600_000, why: 'restart' },
+    // Lost when this machine restarted a moment ago: somebody is waiting to hear.
+    { key: 'm2:dropped', kind: 'dropped', name: 'live', by: BY, bytes: 7, at: at - 5_000, why: 'restart' },
+  ];
+  const { stub, watcher, events } = await watcherFor(t, {
+    sessions: [sessionRecord('live', { status: 'running' })],
+    panes: { live: 'working away, nothing to see' },
+    facts: { messageEvents: before },
+  });
+
+  // THE FIRST, QUIET PASS: nothing that was already there, but the loss is said.
+  await watcher.tick({ quiet: true });
+  assert.deepEqual(events, [{ event: 'session.message-dropped', name: 'live', by: BY, bytes: 7, why: 'restart' }]);
+
+  // AFTER THAT, each new one once, with exactly its own fields.
+  stub.setFacts({
+    messageEvents: [
+      ...before,
+      { key: 'm3:queued', kind: 'queued', name: 'live', by: BY, bytes: 9, at, position: 2, text: 'never forwarded', words: 'nor this' },
+      { key: 'm3:delivered', kind: 'delivered', name: 'live', by: BY, bytes: 9, at, waitedMs: 4_200, interrupted: true, confirmed: 'hook' },
+      { key: 'm4:dropped', kind: 'dropped', name: 'live', by: BY, bytes: 3, at, why: 'expired' },
+      // Not one of the three things that happen to a message: not passed on.
+      { key: 'm5:exploded', kind: 'exploded', name: 'live', by: BY, bytes: 3, at },
+      'not an event',
+    ],
+  });
+  events.length = 0;
+  await watcher.tick();
+  await watcher.tick();
+  assert.deepEqual(events, [
+    { event: 'session.message-queued', name: 'live', by: BY, bytes: 9, position: 2 },
+    { event: 'session.message-delivered', name: 'live', by: BY, bytes: 9, waitedMs: 4_200, interrupted: true, confirmed: 'hook' },
+    { event: 'session.message-dropped', name: 'live', by: BY, bytes: 3, why: 'expired' },
+  ]);
+
+  // A hub from before messages publishes no list: nothing, and no error.
+  stub.setFacts({});
+  events.length = 0;
+  await watcher.tick();
+  assert.deepEqual(events, []);
+});
+
 test('the hub being unreachable is not an event, and forgets nothing', async (t) => {
   // The hub going down is already reported through health. If it cleared what
   // we know, every session would "start" again when it came back.

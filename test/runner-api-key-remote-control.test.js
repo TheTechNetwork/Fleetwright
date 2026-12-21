@@ -80,9 +80,13 @@ test('a runner session says at once that it has no Remote Control, on the key or
 
   assert.equal(reply.ok, true, reply.message);
   assert.match(reply.message, /runner repository’s API key, and an API key cannot open Remote Control/, reply.message);
-  // Started with neither a task nor a profile: nothing can ever give it work,
-  // and it says how to start one that has a job.
-  assert.match(reply.message, /start it again with a task/);
+  // Started with neither a task nor a profile, and with no link to drive it
+  // by: it says the one way it can be given work, which since protocol 34
+  // is a message. It used to say to stop it and start again with a task,
+  // when nothing could reach it; saying that now would send its person to
+  // throw away a session they can simply type to.
+  assert.match(reply.message, /sits at its prompt until it is sent a message/);
+  assert.doesNotMatch(reply.message, /start it again/);
   assert.doesNotMatch(reply.message, /did not come online/);
   // Before: two full timeouts, 8 s here. A second is generous for a tmux spawn.
   assert.ok(took < RC_TIMEOUT, `waited ${took} ms for a link an API key cannot have`);
