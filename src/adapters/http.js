@@ -30,6 +30,7 @@ import { dispatch, parse, canonicalCommand } from './commands.js';
 import { sidecarMayRun } from '../core/sidecar-scope.js';
 import { describe } from '../core/login.js';
 import { log } from '../log.js';
+import { checkpointsFact } from '../core/checkpoint.js';
 import { redactCommandLine } from '../core/redact.js';
 import { readCredentialState, describeCredential } from '../core/claude-credential.js';
 import { Accounts } from '../core/accounts.js';
@@ -365,6 +366,16 @@ export class HttpAdapter {
         // AND ONLY WITH A TOKEN OF THE SIDECAR'S OWN, which is the one thing
         // that may collect those sessions' asks or put a session in a tree.
         startsSessions: startsSessions(this.cfg) && Boolean(this.sidecarToken) && this.sidecarToken !== this.token,
+        // WHETHER THIS MACHINE CAN PUSH CHECKPOINTS (protocol 35,
+        // src/core/checkpoint.js), and why not when it cannot: a Windows
+        // runner is given no repository tokens, and a machine that runs
+        // sessions without a container needs git of its own. The fleet sends
+        // a start with a checkpoint only where this is true.
+        // Nothing where it could not be worked out: cannot tell is never no.
+        ...(() => {
+          const can = checkpointsFact(this.cfg);
+          return can.checkpoints === null ? {} : { checkpoints: can.checkpoints, ...(can.checkpointsWhy ? { checkpointsWhy: can.checkpointsWhy } : {}) };
+        })(),
         // AND WHAT ITS ADMINS SET FOR THOSE THAT LAND HERE: a line, `""` for
         // nothing set here, NULL WHEN IT CANNOT BE READ, which the fleet
         // reads as cannot tell and places no child here (C-5).
@@ -826,6 +837,10 @@ export class HttpAdapter {
         // set both from a start its asker signed.
         ['taskId', /^t[1-9][0-9]{0,8}$/],
         ['taskBranch', /^task\/t[1-9][0-9]{0,8}(?:-[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?)?$/],
+        // AND THE REPOSITORY THE TASK IS IN, when it names one: what a
+        // session's checkpoints are pinned to from the start, so the first
+        // checkout it makes is not what decides where they go (checkpoint.js).
+        ['taskRepo', /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/],
         // THE MEMBER'S ENGINES, in order (docs/engines.md), as the one line a
         // start carries. Read into a list, and each choice checked, where it
         // is used (commands.js).

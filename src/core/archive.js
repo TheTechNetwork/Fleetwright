@@ -40,14 +40,17 @@
 //                                     transcript has something new; at most
 //                                     once a PAUSE_GAP_MS (ArchivePacer)
 //   every ARCHIVE_EVERY_MS            a runner is killed when its job ends,
-//                                     and nothing gets to run first; a
-//                                     checkpoint ten minutes old is the bound
+//                                     and nothing gets to run first; a push
+//                                     ten minutes old is the bound
 //   when the hub is told to stop, on a runner   best effort, before the job
 //                                     takes the machine
 //
-// A checkpoint that would commit the same tree as the branch already holds is
-// skipped, so an idle session costs a few reads every ten minutes, not a
-// commit.
+// A ten-minute push that would commit the same tree as the branch already
+// holds is skipped, so an idle session costs a few reads every ten minutes,
+// not a commit. (Not to be confused with a CHECKPOINT, src/core/checkpoint.js:
+// the session's work as commits, in the work's own repository, on a branch
+// its start named. This module's reason for its periodic pass is still spelled
+// `checkpoint`; nothing a person reads calls it that.)
 //
 // PUSHED AS THE PERSON WHO STARTED IT, with their own GitHub credential and
 // nothing wider: on a permanent box their connection here (connectors.js), and
@@ -487,7 +490,11 @@ const REASONS = /** @type {Record<string, string>} */ ({
   stop: 'as it was stopped',
   forget: 'as it was forgotten',
   purge: 'as it was purged',
-  checkpoint: 'on its ten-minute checkpoint',
+  // The archive's own ten-minute pass. The reason is still spelled
+  // `checkpoint` on the wire of this module; what a person reads says
+  // "push", because a checkpoint is now a different thing (checkpoint.js):
+  // a commit of the session's work, in the work's own repository.
+  checkpoint: 'on its ten-minute push',
   pause: 'as it came back to its prompt',
   shutdown: 'as its machine was shutting down',
   asked: 'because somebody asked',
@@ -559,7 +566,7 @@ export async function pushArchive({ repo, branch, files, message, token, fetchIm
     // WHAT THE BRANCH ALREADY HOLDS, by content. A piece whose git id is in
     // the last commit's tree is not sent again: a long transcript is a new
     // last piece each push, not the whole conversation, and an idle session's
-    // checkpoint uploads nothing at all. Cannot-tell (a failed or truncated
+    // ten-minute push uploads nothing at all. Cannot-tell (a failed or truncated
     // listing) only means uploading what might have been reused.
     /** @type {Set<string>} */
     const held = new Set();
@@ -847,7 +854,7 @@ export const PAUSE_GAP_MS = 60_000;
  * PAUSE_GAP_MS: a turn that ends inside the gap is pushed when the gap is
  * over, once, however many ended in it. That is the live copy — a session
  * answering every few seconds is a commit a minute, not one per answer — and
- * the ten-minute checkpoint stays behind it for a session that works for an
+ * the ten-minute push stays behind it for a session that works for an
  * hour without stopping.
  */
 export class ArchivePacer {
@@ -893,8 +900,8 @@ export class ArchivePacer {
 let passing = false;
 
 /**
- * Push every running session that has an archive: the ten-minute checkpoint,
- * one session after another, and the last pass when a runner's hub is told
+ * Push every running session that has an archive: the ten-minute push, one
+ * session after another, and the last pass when a runner's hub is told
  * to stop (`reason` 'shutdown'). Unchanged sessions cost reads and no commit
  * (pushArchive). A ten-minute pass already under way is not doubled; it
  * answers 0.

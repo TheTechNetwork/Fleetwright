@@ -282,6 +282,10 @@ export function sandboxNames(name) {
     claude: `claude-${name}`,
     work: `work-${name}`,
     container: `agent-${name}`,
+    // THIS MACHINE'S OWN, never mounted into the session: the git directory
+    // its checkpoints are built in (checkpoint.js). Made by the first pass
+    // that needs it, and removed with the two above.
+    checkpoint: `ckpt-${name}`,
   };
 }
 
@@ -1290,11 +1294,11 @@ export function sharedAccountMetaFile(cfg) {
  * @returns {{ removed: string[], failed: Array<{volume: string, why: string}> }}
  */
 export function removeSandboxVolumes(cfg, name) {
-  const { claude, work } = sandboxNames(name);
+  const { claude, work, checkpoint } = sandboxNames(name);
   /** @type {string[]} */ const removed = [];
   /** @type {Array<{volume: string, why: string}>} */ const failed = [];
 
-  for (const volume of [claude, work]) {
+  for (const volume of [claude, work, checkpoint]) {
     if (!volumeExists(cfg, volume)) continue;
     // -f because the container may still be shutting down; the session was
     // killed a moment ago and podman's cleanup is asynchronous.

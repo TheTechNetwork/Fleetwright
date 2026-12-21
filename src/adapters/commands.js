@@ -65,6 +65,7 @@
  * @property {string} [startedBy]   who asked for a member's session, as `fleet:<address>`
  * @property {string} [taskId]      the fleet's task a start is work on, when it is (docs/tasks.md)
  * @property {string} [taskBranch]  and the branch that task's sessions are told
+ * @property {string} [taskRepo]  and the repository that task is in, when it names one: what the session's checkpoints are pinned to
  * @property {string} [memberEngines]  the member's engines, in order, as the one line a start carries (docs/engines.md)
  * @property {string} [tree]        the tree a session is in, when its person let it start sessions (docs/session-trees.md)
  * @property {number} [treeDepth]   how far below its person's own session it is, for one started by a session
@@ -168,6 +169,8 @@ import { dispatchRunner, cancelRunner, checkRunnerRepo, RUNNER_WORKFLOWS, DEFAUL
 import { checkRepoAccess } from '../core/repo-tokens.js';
 import { checkLinkedRepo } from '../core/linked-repo-check.js';
 import { archiveSession } from '../core/archive.js';
+import { checkpointSession, checkpointsFact } from '../core/checkpoint.js';
+import { checkpointFromWords, CHECKPOINT_MINUTES, CHECKPOINT_HOST_WHY } from '../fleet/protocol/checkpoint.js';
 import { egg } from './eggs.js';
 
 /**
@@ -311,6 +314,19 @@ function permissionCeiling(ctx, skipPermissions) {
 }
 
 /**
+ * A session's checkpoints, for /status: where they go and how often, and what
+ * the last pass came to. Nothing known yet is said as that, never as fine.
+ *
+ * @param {import('../core/registry.js').SessionRecord} s
+ */
+function describeCheckpoint(s) {
+  const every = s.checkpointEvery ?? CHECKPOINT_MINUTES.default;
+  const where = `to ${s.checkpointBranch}${s.checkpointRepo ? ` in ${s.checkpointRepo}` : ''} every ${every} minutes${s.checkpointPublic ? ', public repository allowed' : ''}`;
+  if (!s.checkpointAt) return `${where}. None taken yet.`;
+  return `${where}. ${s.checkpointText || 'Nothing is known of the last one.'}`;
+}
+
+/**
  * Push a running session to its archive before something ends its container
  * — a stop, a forget, a purge — and say how it went, as a line for the reply.
  *
@@ -342,6 +358,42 @@ async function archiveBefore(ctx, name, reason) {
       timer = setTimeout(
         () => resolve({ ok: false, text: `The push to ${rec.archive} was still going after ${ARCHIVE_WAIT_MS / 1000} seconds, so this did not wait for it.` }),
         ARCHIVE_WAIT_MS,
+      );
+      timer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(timer));
+  return /** @type {any} */ (r)?.text ? `\n${/** @type {any} */ (r).text}` : '';
+}
+
+/**
+ * One last checkpoint of a running session before something ends its
+ * container (a stop, a forget, a purge), and how it went, as a line for the
+ * reply. Beside the archive's push and inside the same wait: the work goes to
+ * its own repository, the session to its owner's archive. Only a RUNNING
+ * session started with a checkpoint branch; never a reason the stop does not
+ * happen.
+ *
+ * @param {Ctx} ctx @param {unknown} name @param {string} reason
+ * @returns {Promise<string>} empty, or a newline and a sentence
+ */
+async function checkpointBefore(ctx, name, reason) {
+  const rec = ctx.sessions.registry.get(String(name || ''));
+  if (!rec?.checkpointBranch || rec.status !== 'running') return '';
+  /** @type {ReturnType<typeof setTimeout>|undefined} */
+  let timer;
+  const r = await Promise.race([
+    checkpointSession({
+      cfg: ctx.cfg,
+      registry: ctx.sessions.registry,
+      name: rec.name,
+      reason,
+      budgetMs: ARCHIVE_WAIT_MS,
+      ...(ctx.fetch ? { fetchImpl: ctx.fetch } : {}),
+    }),
+    new Promise((resolve) => {
+      timer = setTimeout(
+        () => resolve({ ok: false, text: `The checkpoint to ${rec.checkpointBranch} was still going after ${ARCHIVE_WAIT_MS / 1000} seconds, so this did not wait for it.` }),
+        ARCHIVE_WAIT_MS + 5000,
       );
       timer.unref?.();
     }),
@@ -983,7 +1035,8 @@ export const COMMANDS = {
     // Telegram reserves a bare /start as the bot-intro command, so its adapter
     // mapped that one case to /help — see archive/telegram/telegram.js.
     aliases: ['start', 'launch', 'run'],
-    usage: '/new [name] [path] [--safe|--dangerous] [--profile=<name>] [--secret=<name>] [--archive=<owner/repo>]',
+    usage: '/new [name] [path] [--safe|--dangerous] [--profile=<name>] [--secret=<name>] [--archive=<owner/repo>] ' +
+      '[--checkpoint-branch=<branch>] [--checkpoint-every=<minutes>] [--checkpoint-public=yes]',
     // The other spellings permissionOverride reads, and the fleet's boxSecrets.
     unlisted: ['no-skip', 'prompt', 'skip', 'yolo', 'box-secrets'],
     short: 'Start a new Claude session',
@@ -994,7 +1047,11 @@ export const COMMANDS = {
       'Without either the session comes up idle, waiting for a person. ' +
       '--secret=<name> lets it fetch that named secret at runtime (fleet-secret <name>); ' +
       'the value stays on this box. --archive=<owner/repo> pushes it to that private repository, ' +
-      'on a branch of its own, before it stops and every ten minutes while it runs.',
+      'on a branch of its own, before it stops and every ten minutes while it runs. ' +
+      '--checkpoint-branch=<branch> commits what changed in its git checkout and pushes it to that branch of ' +
+      'the checkout’s own GitHub repository every --checkpoint-every (15m when left out; 5m to 4h), and once ' +
+      'more when it is stopped: never to main or the repository’s default branch, and never forced. ' +
+      '--checkpoint-public=yes lets that be a public repository, where anyone can read what is pushed.',
     run: async (ctx, args, flags, values) => {
       const [name, cwd] = args;
       const skipPermissions = permissionOverride(flags);
@@ -1011,6 +1068,23 @@ export const COMMANDS = {
       }
       const boxSecrets = boxSecretsFlag(values);
       if (boxSecrets === undefined) return { ok: false, text: BOX_SECRETS_WORDS };
+      // A CHECKPOINT SETTING (protocol 35, src/core/checkpoint.js), read from
+      // the words on the line and held to what the protocol holds a start's
+      // to, before anything is started: the fleet sends what a person signed,
+      // and a line typed here is checked by the same function.
+      /** @type {{ checkpointBranch: string, checkpointEvery?: number, checkpointPublic?: 'yes' }|null} */
+      let checkpoint = null;
+      if (values?.has('checkpoint-branch') || values?.has('checkpoint-every') || values?.has('checkpoint-public')) {
+        const read = checkpointFromWords({
+          branch: values.get('checkpoint-branch'),
+          ...(values.has('checkpoint-every') ? { every: values.get('checkpoint-every') } : {}),
+          ...(values.has('checkpoint-public') ? { public: values.get('checkpoint-public') } : {}),
+        });
+        if (!read.ok) return { ok: false, text: read.text };
+        const can = checkpointsFact(ctx.cfg);
+        if (can.checkpoints === false) return { ok: false, text: `${CHECKPOINT_HOST_WHY[/** @type {keyof typeof CHECKPOINT_HOST_WHY} */ (can.checkpointsWhy)] ?? 'This machine cannot push checkpoints.'} Nothing was started.` };
+        checkpoint = read.params;
+      }
       // title and brief arrive as FIELDS on the context, never parsed out of
       // the command line. A title is prose with spaces in it, and putting prose
       // into a line that is then split is the same mistake `answer` taking an
@@ -1072,10 +1146,30 @@ export const COMMANDS = {
           ...(typeof ctx.tree === 'string'
             ? { tree: ctx.tree, treeDepth: typeof ctx.treeDepth === 'number' ? ctx.treeDepth : null, treeParent: ctx.treeParent ?? null }
             : {}),
+          // ITS CHECKPOINT SETTING, fixed here for the life of the session:
+          // nothing the session does changes where its checkpoints go or
+          // whether a public repository is allowed. A start on a task pins
+          // the repository too, to the one the task names, so the first
+          // checkout the session makes is not what decides it.
+          ...(checkpoint
+            ? {
+                checkpointBranch: checkpoint.checkpointBranch,
+                checkpointEvery: checkpoint.checkpointEvery ?? CHECKPOINT_MINUTES.default,
+                checkpointPublic: checkpoint.checkpointPublic === 'yes',
+                ...(typeof ctx.taskId === 'string' && typeof ctx.taskRepo === 'string' && REPO_RE.test(ctx.taskRepo) ? { checkpointRepo: ctx.taskRepo } : {}),
+              }
+            : {}),
         },
       });
       let text = r.message;
       if (r.ok && archive) text += `\nIt is pushed to ${archive}, on a branch of its own, before it stops and every ten minutes while it runs.`;
+      if (r.ok && checkpoint) {
+        const every = checkpoint.checkpointEvery ?? CHECKPOINT_MINUTES.default;
+        text += `\nIts git checkout is committed and pushed to ${checkpoint.checkpointBranch} every ${every} minutes, and once more when it is stopped.` +
+          (checkpoint.checkpointPublic === 'yes'
+            ? ' A public repository is allowed: anyone can read what is pushed there.'
+            : ' A public repository is refused.');
+      }
       // SAID EITHER WAY, the box default included. A start that took the
       // default used to add nothing, and the default is bypassed unless the
       // operator turned it off, so the start that said least was the one that
@@ -1600,9 +1694,9 @@ export const COMMANDS = {
       }
       // ARCHIVED FIRST, while the container still holds what it made. The
       // stop goes ahead whatever the push says, and the reply carries both.
-      const archived = await archiveBefore(ctx, args[0], 'stop');
+      const [archived, checkpointed] = await Promise.all([archiveBefore(ctx, args[0], 'stop'), checkpointBefore(ctx, args[0], 'stop')]);
       const r = ctx.sessions.stop({ name: args[0], actor: ctx.actor });
-      return { ok: r.ok, text: `${r.message}${archived}`, sessions: r.session ? [r.session] : undefined };
+      return { ok: r.ok, text: `${r.message}${checkpointed}${archived}`, sessions: r.session ? [r.session] : undefined };
     },
   },
 
@@ -1711,6 +1805,7 @@ export const COMMANDS = {
         s.createdBy ? `started by: ${s.createdBy}` : null,
         s.status === 'running' ? `time: ${describePhases(/** @type {any} */ (s).phases)}` : null,
         `cost: ${describeSpent(/** @type {any} */ (s).spent)}`,
+        s.checkpointBranch ? `checkpoints: ${describeCheckpoint(s)}` : null,
       ].filter(Boolean);
       return { ok: true, text: /** @type {string[]} */ (lines).join('\n'), sessions: [s] };
     },
@@ -1851,9 +1946,9 @@ export const COMMANDS = {
       'because this used to be the one action here with no undo.',
     run: async (ctx, args) => {
       if (!args[0]) return { ok: false, text: 'Which session? Try /forget <name>.' };
-      const archived = await archiveBefore(ctx, args[0], 'forget');
+      const [archived, checkpointed] = await Promise.all([archiveBefore(ctx, args[0], 'forget'), checkpointBefore(ctx, args[0], 'forget')]);
       const r = ctx.sessions.forget({ name: args[0] });
-      return { ok: r.ok, text: `${r.message}${archived}` };
+      return { ok: r.ok, text: `${r.message}${checkpointed}${archived}` };
     },
   },
 
@@ -1881,9 +1976,9 @@ export const COMMANDS = {
     help: 'Delete the conversation and the workspace now, with no recovery. This is what /forget used to do.',
     run: async (ctx, args) => {
       if (!args[0]) return { ok: false, text: 'Which session? Try /purge <name>.' };
-      const archived = await archiveBefore(ctx, args[0], 'purge');
+      const [archived, checkpointed] = await Promise.all([archiveBefore(ctx, args[0], 'purge'), checkpointBefore(ctx, args[0], 'purge')]);
       const r = ctx.sessions.purge({ name: args[0] });
-      return { ok: r.ok, text: `${r.message}${archived}` };
+      return { ok: r.ok, text: `${r.message}${checkpointed}${archived}` };
     },
   },
 
@@ -2260,6 +2355,24 @@ export const COMMANDS = {
       }
       const check = await checkLinkedRepo({ role, repo, token, ...(ctx.fetch ? { fetchImpl: ctx.fetch } : {}) });
       return { ok: check.ok, text: check.message, linkedRepo: check };
+    },
+  },
+
+  checkpoint: {
+    usage: '/checkpoint <name>',
+    short: 'Commit and push a session’s checkout to its checkpoint branch now',
+    help:
+      'Commits what changed in the session’s git checkout and pushes it to the branch it was started with '
+      + '(/new --checkpoint-branch=<branch>), now rather than on its interval. Never to main or the repository’s '
+      + 'default branch, never forced, and files that look like credentials are left out. See docs/checkpoints.md.',
+    run: async (ctx, args) => {
+      const name = String(args[0] || '');
+      if (!name) return { ok: false, text: 'Which session? Try /checkpoint <name>.' };
+      const rec = ctx.sessions.registry.get(name);
+      if (!rec) return { ok: false, text: `No session named "${name}".` };
+      if (!rec.checkpointBranch) return { ok: false, text: `"${name}" has no checkpoint branch: it was started without one, and one is not added later.` };
+      const r = await checkpointSession({ cfg: ctx.cfg, registry: ctx.sessions.registry, name, reason: 'asked', ...(ctx.fetch ? { fetchImpl: ctx.fetch } : {}) });
+      return { ok: r.ok !== false, text: r.text };
     },
   },
 

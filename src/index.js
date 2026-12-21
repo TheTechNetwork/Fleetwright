@@ -28,6 +28,8 @@ import { sessionSecret } from './core/secret-store.js';
 import { proxied } from './core/egress.js';
 import { HttpAdapter } from './adapters/http.js';
 import { archiveRunning, archiveSession, ArchivePacer, ARCHIVE_EVERY_MS } from './core/archive.js';
+import { checkpointRunning, checkpointSession } from './core/checkpoint.js';
+import { CHECKPOINT_MINUTES } from './fleet/protocol/checkpoint.js';
 import { onRunner } from './core/runner-login.js';
 import { DEFAULT_CEILING } from './core/capacity.js';
 import { availableMemoryBytes } from './core/cgroup-memory.js';
@@ -35,8 +37,10 @@ import { availableMemoryBytes } from './core/cgroup-memory.js';
 /** The longest a runner's hub spends pushing sessions to their archives when
  * it is told to stop. GitHub gives a cancelled job's steps a few seconds and a
  * job that ran out of time none, so this is a best effort on top of the
- * ten-minute checkpoint, never the thing the archive relies on. */
+ * ten-minute push, never the thing the archive relies on. */
 const SHUTDOWN_ARCHIVE_MS = 20_000;
+/** How often the hub looks for sessions whose checkpoint is due. */
+const CHECKPOINT_TICK_MS = 60_000;
 
 export async function main() {
   const cfg = loadConfig();
@@ -303,8 +307,14 @@ export async function main() {
     // point GitHub kills it anyway. A permanent box's sessions outlive this
     // restart, so it pushes nothing here. See src/core/archive.js.
     if (signal !== 'revert' && onRunner(cfg)) {
+      // And one last checkpoint of each that has a checkpoint branch, beside
+      // it: the work and the session go to different repositories, and both
+      // share the one window.
       await Promise.race([
-        archiveRunning({ cfg, registry, reason: 'shutdown' }),
+        Promise.all([
+          checkpointRunning({ cfg, registry, reason: 'shutdown', all: true, budgetMs: SHUTDOWN_ARCHIVE_MS }),
+          archiveRunning({ cfg, registry, reason: 'shutdown' }),
+        ]),
         new Promise((resolve) => setTimeout(resolve, SHUTDOWN_ARCHIVE_MS).unref?.()),
       ]);
     }
@@ -344,7 +354,7 @@ export async function main() {
     }
   }, 30_000).unref?.();
 
-  // THE ARCHIVE CHECKPOINT. A push as a session stops is not enough on its
+  // THE ARCHIVE'S TEN-MINUTE PUSH. A push as a session stops is not enough on its
   // own: a runner is killed when its job ends and nothing gets to run first,
   // so a session with an archive is pushed every ten minutes while it runs —
   // the bound on what a runner can take with it. A pass that would commit
@@ -354,9 +364,31 @@ export async function main() {
   // archive is the conversation as of the last answer rather than as of the
   // last ten minutes. A session with no archive costs a registry read.
   const pacer = new ArchivePacer({ push: (name) => archiveSession({ cfg, registry, name, reason: 'pause' }) });
-  sessions.onPause = (name) => {
+  sessions.pauseListeners.push((name) => {
     if (registry.get(name)?.archive) pacer.poke(name);
-  };
+  });
+
+  // CHECKPOINT COMMITS (src/core/checkpoint.js): a session started with a
+  // checkpoint branch has its checkout committed and pushed there every
+  // `checkpointEvery` minutes. One look a minute decides who is due; a
+  // session with no checkpoint branch costs a registry read.
+  setInterval(() => void checkpointRunning({ cfg, registry }), CHECKPOINT_TICK_MS).unref?.();
+  // AND ON A RUNNER, EACH TIME ONE COMES BACK TO ITS PROMPT, at most once in
+  // the shortest interval a checkpoint may have. A runner ends when its job
+  // does, or when its owner ends it, and nothing gets to run first; a session
+  // back at its prompt has usually just finished what it was asked, which is
+  // the moment its work is most worth having and the machine most likely to
+  // go. A permanent machine pushes on the interval and when a session is
+  // stopped, as its owner asked.
+  if (onRunner(cfg)) {
+    const checkpoints = new ArchivePacer({
+      push: (name) => checkpointSession({ cfg, registry, name, reason: 'pause' }),
+      gapMs: CHECKPOINT_MINUTES.min * 60_000,
+    });
+    sessions.pauseListeners.push((name) => {
+      if (registry.get(name)?.checkpointBranch) checkpoints.poke(name);
+    });
+  }
 
   // The bin, on an hour.
   //

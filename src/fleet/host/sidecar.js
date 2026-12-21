@@ -86,6 +86,7 @@ import { runnerJobProblem, runnerJobRepoProblem, ownerAllowed, permissionsFor, m
 import { audienceOf } from '../minter/answer.js';
 import { CLAUDE_REFRESH_AHEAD_MS } from '../minter/claude-login.js';
 import { TREE_ID_RE, signedEngines } from '../protocol/spawn.js';
+import { CHECKPOINT_PROTOCOL, CHECKPOINT_HOST_WHY, checkpointProblem } from '../protocol/checkpoint.js';
 import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS, EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, EGRESS_LAN_PROTOCOL, ALLOW_SITE_RE, seenShape, allowedShape, lanShape } from '../protocol/egress.js';
 import { SpawnCount } from './spawn-count.js';
 import { FLEET_OPS, FLEET_WORDS, answerShape } from '../../core/hook-socket.js';
@@ -1048,6 +1049,11 @@ export class Sidecar {
     // phone has a label for; and such a coordinator cannot have sent the
     // message, so there is nobody there waiting to be told.
     if (typeof event?.event === 'string' && event.event.startsWith('session.message-') && (this.coordinatorSpeaks ?? 0) < SEND_PROTOCOL) return;
+    // A CHECKPOINT THAT STOPPED BEING PUSHED (protocol 35) is a code a
+    // coordinator from before it has no words for: it would put the kind's
+    // bare name in the feed and on a phone. It is told nothing, and the
+    // session's own record still says what happened.
+    if (event?.event === 'session.checkpoint-failed' && (this.coordinatorSpeaks ?? 0) < CHECKPOINT_PROTOCOL) return;
     try {
       this.transport.send({ v: PROTOCOL_VERSION, kind: 'event', hostId: this.hostId, ...event });
     } catch (e) {
@@ -4241,6 +4247,14 @@ export class Sidecar {
         // docs/session-trees.md), as the hub says: false from a hub from
         // before it, which serves no such session's asks.
         startsSessions: state.startsSessions === true,
+        // WHETHER THIS MACHINE CAN PUSH CHECKPOINTS (protocol 35), as its hub
+        // says, and why not: nothing from a hub from before it, which the
+        // fleet reads as cannot tell and sends no start with a checkpoint.
+        ...(state.checkpoints === true
+          ? { checkpoints: true }
+          : state.checkpoints === false
+            ? { checkpoints: false, ...(typeof state.checkpointsWhy === 'string' && Object.hasOwn(CHECKPOINT_HOST_WHY, state.checkpointsWhy) ? { checkpointsWhy: state.checkpointsWhy } : {}) }
+            : {}),
         hub: { reachable: true, host: state.host ?? null },
         maxSessions: state.maxSessions ?? null,
         // THE ENGINES THIS BOX RUNS (docs/engines.md), as its hub says. A hub
@@ -5170,6 +5184,16 @@ export function toCommandLine({ verb, params, actor }) {
       // space, quote or leading dash. The hub keeps it on the record and
       // pushes the session there before it goes (src/core/archive.js).
       if (p.archive && !REPO_RE.test(String(p.archive))) throw new Error('an archive is a repository, as owner/repo');
+      // A CHECKPOINT SETTING (v35) is here on `archive`'s terms: a branch
+      // held to a plain name by the protocol's pattern (no space, no quote,
+      // no leading dash, never `main`), an integer and one of two literals.
+      // Checked again here, by the protocol's own function, because this is
+      // the line a hub will run: a setting that is not one throws, and the
+      // start is not sent without it.
+      {
+        const wrong = checkpointProblem(p);
+        if (wrong) throw new Error(wrong);
+      }
       return [
         '/new',
         p.name,
@@ -5182,6 +5206,9 @@ export function toCommandLine({ verb, params, actor }) {
         // from who administers the box. Absent from an older coordinator, and
         // the hub then serves a fleet actor's session from its vault alone.
         p.boxSecrets ? `--box-secrets=${p.boxSecrets === 'yes' ? 'yes' : 'no'}` : null,
+        p.checkpointBranch ? `--checkpoint-branch=${p.checkpointBranch}` : null,
+        p.checkpointBranch && p.checkpointEvery !== undefined ? `--checkpoint-every=${Number(p.checkpointEvery)}` : null,
+        p.checkpointBranch && p.checkpointPublic === 'yes' ? '--checkpoint-public=yes' : null,
       ]
         .filter(Boolean)
         .join(' ');
@@ -5526,6 +5553,10 @@ export function commandMeta(verb, params = {}, actor = '') {
     // was told. The words are `task`, above, and are not kept.
     ...(verb === 'start' && typeof params?.taskId === 'string' ? { taskId: params.taskId } : {}),
     ...(verb === 'start' && typeof params?.taskId === 'string' && typeof params?.taskBranch === 'string' ? { taskBranch: params.taskBranch } : {}),
+    // AND THE REPOSITORY THE TASK IS IN, when it names one (signed, like the
+    // two above): what a session's checkpoints are pinned to from the start
+    // (v35, src/core/checkpoint.js).
+    ...(verb === 'start' && typeof params?.taskId === 'string' && typeof params?.taskRepo === 'string' ? { taskRepo: params.taskRepo } : {}),
     // THE MEMBER'S ENGINES, v21, in order: what the pane runs first, and
     // what takes over at a limit (docs/engines.md).
     ...(verb === 'start' && typeof params?.memberEngines === 'string' ? { memberEngines: params.memberEngines } : {}),

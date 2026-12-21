@@ -19,6 +19,7 @@
 // that mattered.
 
 import { maskPane } from '../../core/mask-pane.js';
+import { CHECKPOINT_WHY } from '../protocol/checkpoint.js';
 import { DECIDE_P_AWAITING } from '../../core/decide-questions.js';
 import { isRemoteControlOnline, extractRcUrl } from './pane.js';
 import { readPrompt, promptId, describePrompt, answerActions } from './prompt.js';
@@ -313,6 +314,11 @@ export class SessionWatcher {
     /** @type {Set<string>} */
     this.messagesSaid = new Set();
     this.messagesSeen = false;
+    // What each session's checkpoints were last said to be failing for, when
+    // its last pass was, and how many passes in a row have failed
+    // (#checkpoints).
+    /** @type {Map<string, { told: string|null, at: number|null, fails: number }>} */
+    this.checkpoints = new Map();
     /** @type {any} */
     this.timer = null;
     this.started = false;
@@ -354,6 +360,7 @@ export class SessionWatcher {
     this.#signins(quiet, state.engineSignins);
     this.#blocked(quiet, state.egressBlocked);
     this.#messages(quiet, state.messageEvents);
+    this.#checkpoints(quiet, state.sessions);
 
     const sessions = Array.isArray(state.sessions) ? state.sessions : [];
     const live = new Set();
@@ -1044,6 +1051,50 @@ export class SessionWatcher {
     // As many as the hub keeps, and no more: a key it has let go of will not
     // come back to be said twice.
     if (this.messagesSaid.size > 400) this.messagesSaid = new Set([...this.messagesSaid].slice(-200));
+  }
+
+  /**
+   * A session whose checkpoints stopped being pushed (protocol 35,
+   * src/core/checkpoint.js), SAID ONCE WHEN IT BEGINS and never once a pass:
+   * a session checkpointing every five minutes into a repository that went
+   * public would otherwise buzz its person twelve times an hour, and the one
+   * notification that matters would be switched off with the rest.
+   *
+   * WHEN. A reason nothing will change without a person (a public
+   * repository, a branch holding somebody else's commits: CHECKPOINT_WHY's
+   * `act`) is said on the first pass that finds it. One that can pass by
+   * itself (GitHub unreachable) is said on the second pass in a row. Either
+   * is said again only if the reason changes, or after a pass has landed in
+   * between. A session still waiting for a checkout is not failing.
+   *
+   * A CODE, NEVER THE MACHINE'S SENTENCE: the fleet writes the words a phone
+   * shows (core.js checkpointEventText).
+   *
+   * @param {boolean} quiet @param {unknown} sessions  the hub's sessions
+   */
+  #checkpoints(quiet, sessions) {
+    if (!Array.isArray(sessions)) return;
+    /** @type {Set<string>} */
+    const here = new Set();
+    for (const s of sessions.slice(0, 400)) {
+      if (!s || typeof s.name !== 'string' || typeof s.checkpointBranch !== 'string' || !s.checkpointBranch) continue;
+      here.add(s.name);
+      const was = this.checkpoints.get(s.name) ?? { told: null, at: null, fails: 0 };
+      const at = Number.isFinite(s.checkpointAt) ? Number(s.checkpointAt) : null;
+      const why = s.checkpointOk === false && typeof s.checkpointWhy === 'string' && Object.hasOwn(CHECKPOINT_WHY, s.checkpointWhy)
+        ? /** @type {keyof typeof CHECKPOINT_WHY} */ (s.checkpointWhy)
+        : null;
+      if (!why) {
+        // Pushed, nothing new, or nothing to push yet: whatever was failing is over.
+        this.checkpoints.set(s.name, { told: null, at, fails: 0 });
+        continue;
+      }
+      const fails = at !== was.at ? was.fails + 1 : Math.max(was.fails, 1);
+      const tell = (CHECKPOINT_WHY[why].act || fails >= 2) && was.told !== why;
+      this.checkpoints.set(s.name, { told: tell ? why : was.told, at, fails });
+      if (tell) this.#fire(quiet, { event: 'session.checkpoint-failed', name: s.name, why, text: 'is not pushing its checkpoints' });
+    }
+    for (const name of this.checkpoints.keys()) if (!here.has(name)) this.checkpoints.delete(name);
   }
 
   /** @param {boolean} quiet @param {Record<string, any>} event */
