@@ -296,6 +296,85 @@ jobs:
           # git remote.
           GH_REPO: ${{ github.repository }}
         run: |
+          # A RUN THAT HAS BEEN OVERTAKEN PUBLISHES NOTHING, AND SAYS SO.
+          #
+          # The concurrency group above runs these one at a time, in merge
+          # order: a newer merge's run waits for this one to finish, and the
+          # ones between them are cancelled. So by the time this step runs, main
+          # may already be several merges past the commit it is about to
+          # publish, with the run that will publish the newest of them queued
+          # behind it.
+          #
+          # GitHub REFUSES some of those moves. "Resource not accessible by
+          # integration (HTTP 403)" on the PATCH below, eleven times between 29
+          # November and 21 December, and every one of them on a commit main
+          # had already moved past; not once on a run at the head of main. Every
+          # refused commit also differed from main's head under
+          # .github/workflows, which this token may not write, but so did
+          # moves that went through, so that is a likely reason rather than a
+          # known one. What is known is that in six of the eleven the red X was
+          # noise: a newer run was already queued behind the refused one, and
+          # in run 50724904447 it moved the tag eight minutes later. The other
+          # five had nothing coming, and those stay red, because the channel
+          # really was stale until the next merge.
+          #
+          # So a push run asks first whether anything newer is coming, and if
+          # it is, it stops here, before the uploads as well as before the tag.
+          # Its files would only be replaced by the next run, and in the
+          # meantime the manifest would name a build the tag does not.
+          #
+          # NOT THE RECOVERY BUTTON. That run publishes main on purpose, often
+          # onto a tag that already reads main's head, and a person pressed it.
+          superseded_by() {
+            # A newer push run of THIS workflow on main that has not been
+            # cancelled or failed. Waiting counts: the concurrency group holds
+            # it until this one ends, and it builds main as it was when it was
+            # queued, which has this commit in it.
+            newer=$(gh api "repos/$GH_REPO/actions/workflows/host-release.yml/runs?branch=main&event=push&per_page=20" \
+                      --jq '[.workflow_runs[]
+                             | select(.run_number > ($ENV.GITHUB_RUN_NUMBER | tonumber))
+                             | select(.status != "completed" or .conclusion == "success")
+                            ][0].head_sha // empty') || return 1
+            [ -n "$newer" ] || return 1
+            # And its commit really does come after this one. On main it always
+            # does, unless main has been rewritten, and then nothing here is
+            # superseded: it is wrong, and should fail where somebody sees it.
+            [ "$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...$newer?per_page=1" --jq '.status')" = ahead ] || return 1
+            echo "$newer"
+          }
+
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # THE TAG ALREADY PAST THIS COMMIT is the other way to be overtaken:
+            # a re-run of an old run, started after a newer one published. It
+            # would put the old build's manifest back, and its sweep below
+            # would delete the newer tarball, so it stops before either.
+            #
+            # A tag that is not in this commit's history at all is neither
+            # older nor newer: something other than this job moved it, or main
+            # was rewritten. That fails, before anything is uploaded, rather
+            # than being forced back over by a build that cannot know which of
+            # the two it is.
+            tag_at=$(gh api "repos/$GH_REPO/git/refs/tags/rolling" --jq '.object.sha' 2>/dev/null || true)
+            if [ -n "$tag_at" ] && [ "$tag_at" != "$GITHUB_SHA" ]; then
+              ancestry=$(gh api "repos/$GH_REPO/compare/$tag_at...$GITHUB_SHA?per_page=1" --jq '.status') || ancestry="unknown"
+              case "$ancestry" in
+                ahead) ;;
+                behind)
+                  echo "::notice::superseded: rolling is already at $tag_at, which comes after $GITHUB_SHA, so this run publishes nothing"
+                  exit 0
+                  ;;
+                *)
+                  echo "::error::rolling is at $tag_at, which is not in the history of $GITHUB_SHA (compare says $ancestry) — something other than this job moved it"
+                  exit 1
+                  ;;
+              esac
+            fi
+            if newer=$(superseded_by); then
+              echo "::notice::superseded: the run for $newer is queued behind this one and publishes it, so this run publishes nothing"
+              exit 0
+            fi
+          fi
+
           # Created once, replaced for ever after. `gh release create` fails
           # when the tag exists, and that failure is the ordinary case here, so
           # it is tried and tolerated rather than branched on — a `view` first
@@ -359,8 +438,18 @@ jobs:
           # write. Checking it here separates "the move did not happen" from
           # "a later read had not caught up", which are different failures with
           # different fixes and were being reported as one.
+          #
+          # AND A REFUSED MOVE ASKS ONCE MORE WHETHER IT WAS OVERTAKEN, because
+          # a merge can land in the minute between the question at the top and
+          # this write. The files it uploaded are replaced by the run that
+          # overtook it. Nothing newer queued, and the refusal is the failure it
+          # always was: the channel is stale and only red says so.
           moved=$(gh api -X PATCH "repos/$GH_REPO/git/refs/tags/rolling" \
                     -f sha="$GITHUB_SHA" -F force=true --jq '.object.sha') || {
+            if [ "$GITHUB_EVENT_NAME" = push ] && newer=$(superseded_by); then
+              echo "::notice::superseded: the move to $GITHUB_SHA was refused, and the run for $newer is queued behind this one and publishes it"
+              exit 0
+            fi
             echo "::error::could not move the rolling tag to $GITHUB_SHA"
             exit 1
           }
