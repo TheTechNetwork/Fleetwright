@@ -34,14 +34,26 @@
 // a session is root and Chromium will not start as root with it; the
 // Containerfile says so where the settings are written.
 //
-// One file with Node's own modules only, for the reason the hook and the
-// engine runner are: the image is built from this directory alone.
-import { spawn, spawnSync } from 'node:child_process';
+// AN MCP TASK FOR A JOB, where the session's Claude Code declares them
+// (docs/mcp.md, "MCP tasks"): `capture` and `engineer` answer with a handle
+// whose id is the job's own, and the session is told in a turn of its own
+// when the job ends, with what `status` would have said. This was already a
+// task in all but name, with its own protocol inside tool results: a job, a
+// file on disk, and a status the model had to poll. The job file is the
+// MCP task's state, a cancel of it included, so it outlives this server and
+// the container both, because ~/.reverse-api is on the session's volume. A
+// job id is a UUID now, because an MCP task's id is not to be guessable.
+//
+// Node's own modules and one file beside this, sandbox/mcp-wire.mjs, the MCP
+// protocol's plumbing the fleet's servers share, for the reason the hook and
+// the engine runner are: the image is built from this directory alone.
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { serveMcp, McpError, CODES } from './mcp-wire.mjs';
 
 const CLI = 'reverse-api-engineer';
 const VERSION = '1';
@@ -79,7 +91,10 @@ function alive(pid) {
 }
 
 /**
- * @typedef {{ id: string, kind: 'capture'|'engineer', pid: number, started: string, goal: string, url?: string, runId?: string, stopped?: boolean }} Job
+ * @typedef {{ id: string, kind: 'capture'|'engineer', pid: number, started: string, goal: string, url?: string, runId?: string, stopped?: boolean, mcpEnded?: Record<string, unknown> }} Job
+ *   `mcpEnded`: what the MCP task following this job ended with, the first
+ *   time it was seen to end, a cancel included, which it then answers for
+ *   good (taskOf); the job itself is untouched by it.
  */
 
 /** @returns {Job[]} newest first */
@@ -103,20 +118,65 @@ function save(job) {
   writeFileSync(path.join(jobsDir(), `${job.id}.json`), `${JSON.stringify(job, null, 2)}\n`, { mode: 0o600 });
 }
 
+/** What a job has written so far. @param {Job} job */
+function eventsOf(job) {
+  const file = path.join(jobsDir(), `${job.id}.ndjson`);
+  return existsSync(file) ? readEvents(readFileSync(file, 'utf8')) : [];
+}
+
+/**
+ * IS A JOB STILL GOING, decided once for all three that ask. A job that has
+ * written its result is over, whether or not its process has exited yet: the
+ * browsing and the model are done, and that is what the one-at-a-time rule
+ * guards. Before this, `status` and the MCP task said "Finished" from the
+ * result line while `start` asked only whether the pid answered, so in the
+ * moment between the CLI writing its result and exiting, a client told the
+ * job had finished was refused the next one as "still running".
+ *
+ * @param {Job} job @param {any[]} [events]
+ */
+function isRunning(job, events = eventsOf(job)) {
+  return !job.stopped && alive(job.pid) && !events.some((e) => e?.event === 'result');
+}
+
+/**
+ * The start in progress, so the next waits for it. A job's file is written
+ * once its process has started, so two starts read in one chunk of stdin
+ * both found no job running and both ran: two browsers and two models'
+ * cost, which is what one at a time is for.
+ * @type {Promise<unknown>}
+ */
+let starting = Promise.resolve();
+
 /**
  * Starts the CLI in the background, its NDJSON to one file and its log to
- * another, and returns at once.
+ * another, and returns at once, with the job it began.
+ *
+ * THE JOB IS RETURNED, not left in a variable for the caller to read after
+ * awaiting this: two captures at once both read the second's job there, and
+ * both were handed an MCP task following it.
+ *
  * @param {'capture'|'engineer'} kind
  * @param {string[]} args
  * @param {{ goal: string, url?: string, runId?: string }} about
+ * @returns {Promise<{ result: { content: Array<{ type: string, text: string }>, isError?: boolean }, job: Job|null }>}
  */
 function start(kind, args, about) {
-  const running = jobs().find((j) => !j.stopped && alive(j.pid));
+  const mine = starting.then(() => startNow(kind, args, about));
+  starting = mine.catch(() => {});
+  return mine;
+}
+
+/** @param {'capture'|'engineer'} kind @param {string[]} args @param {{ goal: string, url?: string, runId?: string }} about */
+async function startNow(kind, args, about) {
+  const running = jobs().find((j) => isRunning(j));
   if (running) {
-    return fail(`${running.id} is still running (${running.kind}: ${running.goal}). Ask reverse_api_status for it, or reverse_api_stop to end it, before starting another: a second one repeats the browsing and the model's cost.`);
+    return { result: fail(`${running.id} is still running (${running.kind}: ${running.goal}). Ask reverse_api_status for it, or reverse_api_stop to end it, before starting another: a second one repeats the browsing and the model's cost.`), job: null };
   }
   mkdirSync(jobsDir(), { recursive: true, mode: 0o700 });
-  const id = `job-${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 6)}`;
+  // UNGUESSABLE, because it is an MCP task's id as well as the job's. It was
+  // the time and four characters of base 36.
+  const id = `job-${randomUUID()}`;
   const out = openSync(path.join(jobsDir(), `${id}.ndjson`), 'w', 0o600);
   const log = openSync(path.join(jobsDir(), `${id}.log`), 'w', 0o600);
   let child;
@@ -132,15 +192,17 @@ function start(kind, args, about) {
     child.once('spawn', () => resolve(null));
     child.once('error', (err) => resolve(err.message));
   }));
-  return spawned.then((error) => {
-    if (error || !child.pid) {
-      return fail(`${CLI} could not be started: ${error ?? 'no process'}. This tool needs the browser image, which carries it.`);
-    }
-    child.unref();
-    const job = { id, kind, pid: child.pid, started: new Date().toISOString(), ...about };
-    save(job);
-    return ok(`Started ${id}: ${kind === 'capture' ? 'a browser is working through the goal, then a model writes the client' : `the client for ${about.runId} is being written again from its recording`}. It takes minutes. Ask reverse_api_status with this job for how it is going and, when it ends, what it produced.`);
-  });
+  const error = await spawned;
+  if (error || !child.pid) {
+    return { result: fail(`${CLI} could not be started: ${error ?? 'no process'}. This tool needs the browser image, which carries it.`), job: null };
+  }
+  child.unref();
+  const job = { id, kind, pid: child.pid, started: new Date().toISOString(), ...about };
+  save(job);
+  return {
+    result: ok(`Started ${id}: ${kind === 'capture' ? 'a browser is working through the goal, then a model writes the client' : `the client for ${about.runId} is being written again from its recording`}. It takes minutes. Ask reverse_api_status with this job for how it is going and, when it ends, what it produced.`),
+    job,
+  };
 }
 
 /** @param {string} text */
@@ -163,9 +225,9 @@ function status(id) {
   const all = jobs();
   const job = id ? all.find((j) => j.id === id) : all[0];
   if (!job) return fail(id ? `There is no job ${id} in this session.` : 'No job has been started in this session.');
-  const events = readEvents(readFileSync(path.join(jobsDir(), `${job.id}.ndjson`), 'utf8'));
+  const events = eventsOf(job);
   const result = events.findLast((e) => e?.event === 'result');
-  const running = !job.stopped && alive(job.pid);
+  const running = isRunning(job, events);
   const steps = events.filter((e) => e?.event === 'tool_start').length;
   const lines = [`${job.id} (${job.kind}): ${job.goal}`];
   if (result) {
@@ -211,13 +273,33 @@ function stop(id) {
 
 /**
  * One of the CLI's quick, JSON-answering commands, run to the end.
- * @param {string[]} args
+ *
+ * NOT spawnSync, which it was: that held this whole server still while the
+ * CLI ran, up to a minute, so a `ping` went unanswered and a cancel could not
+ * even be read. Now the other requests are answered meanwhile, and a cancel
+ * ends the command it was for.
+ *
+ * @param {string[]} args @param {AbortSignal} [signal]
+ * @returns {Promise<{ content: Array<{ type: string, text: string }>, isError?: boolean }>}
  */
-function quick(args) {
-  const r = spawnSync(CLI, args, { cwd: process.cwd(), env: cliEnv(), encoding: 'utf8', timeout: 60_000 });
-  if (r.error) return fail(`${CLI} could not be run: ${r.error.message}`);
-  if (r.status !== 0) return fail(`${CLI} ${args[0]} exited ${r.status}: ${(r.stderr || r.stdout).trim().split('\n').slice(-5).join('\n')}`);
-  return ok(r.stdout.trim());
+function quick(args, signal) {
+  return new Promise((resolve) => {
+    const child = spawn(CLI, args, { cwd: process.cwd(), env: cliEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    let late = false;
+    const timer = setTimeout(() => { late = true; child.kill('SIGKILL'); }, 60_000);
+    signal?.addEventListener('abort', () => child.kill('SIGTERM'), { once: true });
+    child.stdout.setEncoding('utf8').on('data', (c) => (out += c));
+    child.stderr.setEncoding('utf8').on('data', (c) => (err += c));
+    child.once('error', (e) => { clearTimeout(timer); resolve(fail(`${CLI} could not be run: ${e.message}`)); });
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      if (late) return resolve(fail(`${CLI} ${args[0]} did not answer in a minute, and was stopped.`));
+      if (code !== 0) return resolve(fail(`${CLI} ${args[0]} exited ${code}: ${(err || out).trim().split('\n').slice(-5).join('\n')}`));
+      resolve(ok(out.trim()));
+    });
+  });
 }
 
 /** @param {string} text */
@@ -284,8 +366,8 @@ const TOOLS = [
   },
 ];
 
-/** @param {string} name @param {any} a */
-async function call(name, a = {}) {
+/** @param {string} name @param {any} a @param {AbortSignal} [signal] */
+async function call(name, a = {}, signal) {
   const str = (/** @type {unknown} */ v) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
   switch (name) {
     case 'reverse_api_capture': {
@@ -314,54 +396,117 @@ async function call(name, a = {}) {
       const args = ['list', '--json'];
       if (str(a.search)) args.push('--search', str(a.search));
       if (Number.isInteger(a.limit) && a.limit > 0) args.push('--limit', String(a.limit));
-      return quick(args);
+      return quick(args, signal);
     }
     case 'reverse_api_show': {
       const runId = str(a.run_id);
       if (!runId) return fail('reverse_api_show needs a run_id.');
-      return quick(['show', runId, '--json']);
+      return quick(['show', runId, '--json'], signal);
     }
     default:
       return null;
   }
 }
 
-/** @param {any} msg */
-async function handle(msg) {
-  const { id, method, params } = msg;
-  if (method === 'initialize') {
-    return {
-      protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-06-18',
-      capabilities: { tools: {} },
-      serverInfo: { name: 'fleetwright-reverse-api', version: VERSION },
-    };
-  }
-  if (method === 'ping') return {};
-  if (method === 'tools/list') return { tools: TOOLS };
-  if (method === 'tools/call') {
-    const result = await call(params?.name, params?.arguments);
-    if (result) return result;
-    throw Object.assign(new Error(`no tool called ${params?.name}`), { code: -32602 });
-  }
-  if (id === undefined) return undefined; // a notification
-  throw Object.assign(new Error(`no method ${method}`), { code: -32601 });
+/** How long a job's MCP task is good for: the longest a capture runs, and the hour after. */
+const TASK_TTL_MS = 3 * 3_600_000;
+/** How often the client is asked to poll: a capture takes minutes. */
+const TASK_POLL_MS = 10_000;
+
+/**
+ * A job as an MCP task, from its file and its output: working while it
+ * runs, and once it ends, completed with what `status` says, as a tool error
+ * when it ended without a client. Null for a job this session does not
+ * have: the one answer an unknown id gets.
+ *
+ * AN END IS FINAL (SEP-2663). What one ends with, the first time it is
+ * seen to end, is written to the job's file (`mcpEnded`), on the session's
+ * volume with the rest, and answered as it was from then on, whatever the
+ * job does after. A cancel answered "cancelled" and the next poll said
+ * working again, or completed once the job ended; and one that ended past
+ * its time saying this stopped following the job said "Finished" when the
+ * job then did. Each was a second end.
+ *
+ * PAST ITS TIME IT ENDS, SAYING SO. It was "no such task" three hours on,
+ * as if it had never been made, about a job whose file is right there. One
+ * that finished says how; one still running says this stopped following it.
+ *
+ * @param {string} id
+ */
+function taskOf(id) {
+  const job = jobs().find((j) => j.id === id);
+  if (!job) return null;
+  if (job.mcpEnded && typeof job.mcpEnded === 'object') return job.mcpEnded;
+  const events = eventsOf(job);
+  const result = events.findLast((e) => e?.event === 'result');
+  const running = isRunning(job, events);
+  const said = status(job.id).content[0].text;
+  const base = { taskId: job.id, createdAt: job.started, lastUpdatedAt: new Date().toISOString(), ttlMs: TASK_TTL_MS, pollIntervalMs: TASK_POLL_MS };
+  if (running && Date.now() - Date.parse(job.started) <= TASK_TTL_MS) return { ...base, status: 'working', statusMessage: said.split('\n').slice(1).join(' ').slice(0, 300) };
+  const ended = running
+    ? { ...base, status: 'completed', result: { content: [{ type: 'text', text: `This MCP task stopped following ${job.id} after three hours, while it was still running. reverse_api_status says how it is going; reverse_api_stop ends it.` }] } }
+    : { ...base, status: 'completed', result: { content: [{ type: 'text', text: said }], ...(result?.status === 'ok' ? {} : { isError: true }) } };
+  save({ ...job, mcpEnded: ended });
+  return ended;
 }
 
-const send = (/** @type {object} */ m) => process.stdout.write(`${JSON.stringify(m)}\n`);
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) readline.createInterface({ input: process.stdin }).on('line', async (line) => {
-  if (!line.trim()) return;
-  /** @type {any} */
-  let msg;
-  try {
-    msg = JSON.parse(line);
-  } catch {
-    send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'not JSON' } });
-    return;
-  }
-  try {
-    const result = await handle(msg);
-    if (msg.id !== undefined && result !== undefined) send({ jsonrpc: '2.0', id: msg.id, result });
-  } catch (err) {
-    if (msg.id !== undefined) send({ jsonrpc: '2.0', id: msg.id, error: { code: /** @type {any} */ (err).code ?? -32603, message: /** @type {Error} */ (err).message } });
-  }
+/**
+ * Stop following a job, for good, unless it has already ended, which a
+ * cancel does not undo. The job is written back with the mark and nothing
+ * else changed. Null for a job this session does not have.
+ *
+ * @param {string} id
+ */
+function cancelTask(id) {
+  const task = taskOf(id);
+  if (!task || task.status !== 'working') return task;
+  const job = /** @type {Job} */ (jobs().find((j) => j.id === id));
+  const cancelled = { ...task, lastUpdatedAt: new Date().toISOString(), status: 'cancelled', statusMessage: `Stopped following ${job.id}. The job is untouched: reverse_api_stop ends it.` };
+  save({ ...job, mcpEnded: cancelled });
+  return cancelled;
+}
+
+const TOOL_HINTS = /** @type {Record<string, { readOnlyHint: boolean, destructiveHint: boolean, idempotentHint: boolean }>} */ ({
+  reverse_api_capture: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  reverse_api_engineer: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  reverse_api_status: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+  reverse_api_stop: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+  reverse_api_runs: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+  reverse_api_show: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
 });
+
+const wire = serveMcp({
+  serverInfo: { name: 'fleetwright-reverse-api', version: VERSION },
+  // A legacy client's handshake is what it always was, but for the version,
+  // which is now one this server speaks and never the client's echoed back.
+  instructions: (era) =>
+    era === 'legacy'
+      ? null
+      : 'reverse-api-engineer, as tools: reverse_api_capture drives a headless browser through a goal and has a model write a client for the API the site uses; ' +
+        'it takes minutes and runs one at a time. Where your client takes MCP tasks, a capture or an engineer comes back as an MCP task and you are told when it ends: ' +
+        'do not also poll reverse_api_status. The skill in this image says how to use what it writes.',
+  tools: (era) => (era === 'legacy' ? TOOLS : TOOLS.map((t) => ({ ...t, annotations: TOOL_HINTS[t.name] }))),
+  call: async (params, ctx) => {
+    const answered = await call(params?.name, params?.arguments ?? {}, ctx.signal);
+    if (!answered) throw new McpError(CODES.invalidParams, `no tool called ${params?.name}`);
+    // A JOB THAT STARTED, to a client that takes MCP tasks: its handle, for
+    // the job this call's own start began (start, "the job is returned").
+    const { result, job } = 'result' in answered ? answered : { result: answered, job: null };
+    if (ctx.tasks && job && !result.isError) {
+      const task = taskOf(job.id);
+      if (task) return { resultType: 'task', ...task };
+    }
+    return result;
+  },
+  tasks: {
+    get: async (taskId) => taskOf(taskId),
+    // THE JOB GOES ON: the MCP task is the session's wait, and ending a job
+    // and the browser and model it started is reverse_api_stop's.
+    cancel: async (taskId) => cancelTask(taskId),
+  },
+  unknownMethod: (method) => `no method ${method}`,
+});
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  wire.attachStdio(process.stdin, { write: (line) => process.stdout.write(`${line}\n`) });
+}

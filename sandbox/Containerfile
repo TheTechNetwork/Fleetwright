@@ -335,6 +335,9 @@ RUN set -e; \
 # Copied into every image, and put where a session finds them only on this
 # one: a minimal session is offered no tool it has nothing to run.
 COPY reverse-api-mcp.mjs /usr/local/lib/fleetwright-reverse-api-mcp.mjs
+# And the MCP protocol's plumbing it imports, beside it, under the name it
+# imports: the one file the fleet's three MCP servers share (mcp-wire.mjs).
+COPY mcp-wire.mjs /usr/local/lib/mcp-wire.mjs
 COPY skills /usr/local/share/fleetwright/skills
 RUN if [ "$WITH_CHROMIUM" = "1" ]; then \
       set -e; \

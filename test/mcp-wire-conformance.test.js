@@ -22,7 +22,7 @@ import { createInterface } from 'node:readline';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 import { Coordinator } from './helpers/node-coordinator.js';
@@ -143,6 +143,36 @@ async function sessionSocket(t) {
 }
 
 /**
+ * A home and a PATH for the reverse API server, with a stand-in
+ * reverse-api-engineer that answers as the real one does: `list` slowly,
+ * so there is a call to cancel; a first capture that ends at once, since one
+ * job runs at a time; and later ones that end once `finish` is called, with
+ * a client (test/reverse-api-mcp.test.js has the real shapes).
+ *
+ * @param {import('node:test').TestContext} t
+ */
+function reverseApiWorld(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'mcp-wire-rae-'));
+  const bin = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  for (const d of [bin, home]) mkdirSync(d, { recursive: true });
+  const finish = path.join(dir, 'finish');
+  writeFileSync(path.join(bin, 'reverse-api-engineer'), `#!/bin/sh
+case "$1" in
+  list) sleep 30; echo '[]'; exit 0 ;;
+esac
+echo '{"event":"run_started","run_id":"r9"}'
+# The first capture ends at once; the next waits to be told, or for the
+# test's directory to go, so a test that fails first leaves nothing running.
+if [ -e '${finish}.first' ]; then while [ ! -e '${finish}' ] && [ -d '${dir}' ]; do sleep 0.1; done; else : > '${finish}.first'; fi
+echo '{"event":"result","status":"ok","run_id":"r9","script_path":"/root/.reverse-api/runs/scripts/r9/api_client.py"}'
+`);
+  chmodSync(path.join(bin, 'reverse-api-engineer'), 0o755);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return { env: { HOME: home, PATH: `${bin}:${process.env.PATH}` }, finish: () => writeFileSync(finish, '') };
+}
+
+/**
  * @typedef {object} Server
  * @property {string} name
  * @property {(t: import('node:test').TestContext) => Promise<{ server: ReturnType<typeof stdio>, finish?: (ask: ReturnType<typeof stdio>['ask']) => Promise<void>, done?: (ask: ReturnType<typeof stdio>['ask'], said: any) => Promise<void> }>} start
@@ -150,6 +180,7 @@ async function sessionSocket(t) {
  * @property {'isError'|number} unknownTool   what an unknown tool is answered with
  * @property {{ name: string, arguments: any }} slow  a call that takes long enough to cancel
  * @property {{ name: string, arguments: any }|null} task  a call answered with an MCP task, where one is
+ * @property {(ask: ReturnType<typeof stdio>['ask'], plain: any) => Promise<void>} [settle]  waits out what the plain call of the task began, where it began something the task call would meet
  * @property {string} [strictTool]  a tool that refuses an argument it does not declare, for the names below
  */
 
@@ -217,6 +248,62 @@ const SERVERS = [
     strictTool: 'fleet_session_list',
     slow: { name: 'fleet_session_wait', arguments: { name: 'kid-2', seconds: 600 } },
     task: { name: 'fleet_session_start', arguments: { task: 'write the docs' } },
+  },
+  {
+    name: 'the reverse API, in the browser image (sandbox/reverse-api-mcp.mjs)',
+    start: async (t) => {
+      const world = reverseApiWorld(t);
+      const server = stdio(path.join(root, 'sandbox/reverse-api-mcp.mjs'), world.env);
+      t.after(() => server.close());
+      return {
+        server,
+        // The job ends, and has, once the server's own status says Finished.
+        finish: async (ask) => {
+          world.finish();
+          /** @type {any} */
+          let r = null;
+          for (let i = 0; i < 100 && !/\nFinished\./.test(r?.result?.content?.[0]?.text ?? ''); i++) {
+            if (r) await new Promise((resolve) => setTimeout(resolve, 100));
+            r = await ask('tools/call', { name: 'reverse_api_status', arguments: {}, _meta: meta() });
+          }
+          assert.match(r.result.content[0].text, /\nFinished\./, JSON.stringify(r).slice(0, 300));
+        },
+        // The job ends with a client: the next poll says so, as status would.
+        done: async (ask, said) => {
+          assert.match(said.taskId, /^job-[0-9a-f-]{36}$/, 'a job id an MCP task can use is unguessable');
+          world.finish();
+          /** @type {any} */
+          let r = null;
+          for (let i = 0; i < 50 && r?.result?.status !== 'completed'; i++) {
+            r = await ask('tasks/get', { taskId: said.taskId, _meta: meta(true) });
+            if (r.result?.status !== 'completed') await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          assert.equal(r.result.status, 'completed', JSON.stringify(r));
+          assert.match(r.result.result.content[0].text, /Finished\./);
+          assert.equal(r.result.result.isError, undefined);
+        },
+      };
+    },
+    // ONE JOB AT A TIME, as before MCP tasks: the plain capture below starts
+    // a job and returns, and the capture as a task is refused while that job
+    // runs. The stand-in's first job ends at once, but "at once" is a process
+    // starting and writing, which a loaded runner can stretch past the next
+    // call. So the plain job is waited out, through the server's own status,
+    // which says Finished exactly when start stops counting the job.
+    settle: async (ask, plain) => {
+      const job = /Started (job-[0-9a-f-]{36})/.exec(plain.result.content[0].text)?.[1];
+      assert.ok(job, JSON.stringify(plain).slice(0, 300));
+      /** @type {any} */
+      let r = null;
+      for (let i = 0; i < 100 && !/\nFinished\./.test(r?.result?.content?.[0]?.text ?? ''); i++) {
+        if (r) await new Promise((resolve) => setTimeout(resolve, 100));
+        r = await ask('tools/call', { name: 'reverse_api_status', arguments: { job }, _meta: meta() });
+      }
+      assert.match(r.result.content[0].text, /\nFinished\./, JSON.stringify(r).slice(0, 300));
+    },
+    unknownTool: -32602,
+    slow: { name: 'reverse_api_runs', arguments: {} },
+    task: { name: 'reverse_api_capture', arguments: { goal: 'open roles' } },
   },
 ];
 
@@ -398,6 +485,7 @@ for (const s of SERVERS) {
       const { server, done } = await s.start(t);
       const plain = await server.ask('tools/call', { ...task, _meta: meta(false) });
       assert.equal(plain.result.resultType, 'complete', 'a handle for a request that did not declare MCP tasks');
+      await s.settle?.(server.ask, plain);
       const handle = await server.ask('tools/call', { ...task, _meta: meta(true) });
       assert.equal(handle.result.resultType, 'task', JSON.stringify(handle).slice(0, 300));
       assert.equal(handle.result.status, 'working');
@@ -427,6 +515,9 @@ for (const s of SERVERS) {
       // Answering the cancel with the task, and then letting the work's own
       // end overwrite it, told a client two different things.
       const { server, finish } = await s.start(t);
+      // Where the server's plain call begins something the MCP task's call
+      // would meet (one job at a time), it is begun and waited out first.
+      if (s.settle) await s.settle(server.ask, await server.ask('tools/call', { ...task, _meta: meta(false) }));
       const handle = await server.ask('tools/call', { ...task, _meta: meta(true) });
       assert.equal(handle.result.resultType, 'task', JSON.stringify(handle).slice(0, 300));
       const cancelled = await server.ask('tasks/cancel', { taskId: handle.result.taskId, _meta: meta(true) });

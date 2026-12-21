@@ -46,6 +46,7 @@ case "${mode}" in
   error) echo '{"event":"result","status":"error","run_id":"r9","error":"the site answered 403 to every request","error_kind":"network"}' ;;
   die) echo 'Traceback: the browser could not be launched' >&2; exit 1 ;;
   hang) exec sleep 60 ;;
+  linger) echo '{"event":"result","status":"ok","run_id":"r9","script_path":"/root/.reverse-api/runs/scripts/r9/api_client.py"}'; exec sleep 60 ;;
 esac
 `);
   chmodSync(path.join(bin, 'reverse-api-engineer'), 0o755);
@@ -64,12 +65,23 @@ esac
     waiting.set(id, resolve);
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
   });
+  /**
+   * Several requests in ONE write, so the server reads them in one chunk
+   * and begins each before any has finished, as a client's requests can
+   * arrive. @param {Array<{ method: string, params?: any }>} many
+   */
+  const together = (many) => {
+    const ids = many.map(() => next++);
+    const answers = ids.map((id) => new Promise((resolve) => waiting.set(id, resolve)));
+    child.stdin.write(many.map((m, i) => `${JSON.stringify({ jsonrpc: '2.0', id: ids[i], ...m })}\n`).join(''));
+    return Promise.all(answers);
+  };
   /** @param {string} name @param {any} [args] */
   const tool = async (name, args = {}) => /** @type {any} */ (await rpc('tools/call', { name, arguments: args })).result;
   await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
   child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
   const asks = () => readFileSync(asked, 'utf8').trim().split('\n');
-  return { rpc, tool, asks, work, close: () => child.kill() };
+  return { rpc, together, tool, asks, work, close: () => child.kill() };
 }
 
 /** Asks for status until the job has ended, as a session would. @param {any} s */
@@ -137,6 +149,102 @@ test('a second job is refused while one runs, and stop ends the one running', as
   // Started in the background, so it is asked a moment after the tool answers.
   for (let i = 0; i < 50 && s.asks().length < 2; i++) await new Promise((res) => setTimeout(res, 20));
   assert.equal(s.asks().at(-1), 'engineer r1 --prompt add pagination --json-stream --fresh');
+});
+
+test('a job that has written its result is over for every question, while its process winds down', async (t) => {
+  // status said Finished from the result line while start asked only whether
+  // the pid answered, so in that window a session told its job was done was
+  // refused the next one as "still running". One answer now.
+  const s = await server({ mode: 'linger' });
+  t.after(s.close);
+  const first = await s.tool('reverse_api_capture', { goal: 'prices' });
+  const job = /^Started (job-\S+):/.exec(first.content[0].text)?.[1];
+  assert.ok(job);
+  const done = await ended(s);
+  assert.match(done.content[0].text, /Finished\./);
+  const second = await s.tool('reverse_api_engineer', { run_id: 'r9', goal: 'add pagination' });
+  assert.ok(!second.isError, second.content[0].text);
+  assert.match(second.content[0].text, /^Started job-/);
+  // Both stand-ins sleep on after their result: end them rather than leave them.
+  await s.tool('reverse_api_stop');
+  await s.tool('reverse_api_stop', { job });
+});
+
+/** A modern request's `_meta`, from a client that declared MCP tasks. */
+const TASKS_META = {
+  'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+  'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/tasks': {} } },
+};
+
+test('two captures asked for at once are one job and one MCP task, never two handles for one job', async (t) => {
+  // Which job a capture's MCP task followed was read from a variable the
+  // last start wrote, after the start had been awaited: two captures at
+  // once both read the second job, and both were told they were following
+  // it. And neither start saw the other's job, which is not written until
+  // its process has started, so both ran: two browsers, two models' cost,
+  // which is what one at a time is for.
+  const s = await server({ mode: 'hang' });
+  // Whatever started is stopped, before the server is: the stand-in would
+  // sleep on for a minute. One hook, because hooks run in the order given.
+  t.after(async () => {
+    for (let i = 0; i < 3; i++) await s.tool('reverse_api_stop');
+    s.close();
+  });
+  const both = /** @type {any[]} */ (await s.together([1, 2].map((n) => ({ method: 'tools/call', params: { name: 'reverse_api_capture', arguments: { goal: `prices ${n}` }, _meta: TASKS_META } }))));
+  const handles = both.filter((r) => r.result?.resultType === 'task').map((r) => r.result.taskId);
+  assert.equal(new Set(handles).size, handles.length, `two handles for one job: ${JSON.stringify(handles)}`);
+  for (let i = 0; i < 50 && !existsSync(path.join(path.dirname(s.work), 'asked')); i++) await new Promise((res) => setTimeout(res, 20));
+  await new Promise((res) => setTimeout(res, 200));
+  assert.equal(s.asks().filter((a) => a.startsWith('agent ')).length, 1, 'two captures ran at once');
+  assert.equal(handles.length, 1, JSON.stringify(both).slice(0, 400));
+  const refused = both.find((r) => r.result?.resultType !== 'task');
+  assert.equal(refused.result.isError, true);
+  assert.match(refused.result.content[0].text, new RegExp(`^${handles[0]} is still running`));
+});
+
+test('an MCP task past its time ends, saying so, rather than being unknown', async (t) => {
+  // It was "no such task" three hours on, as if it had never been made.
+  // The job is real and its file is on the session's volume: the MCP task
+  // ends, and says what is known.
+  const s = await server();
+  t.after(s.close);
+  const dir = path.join(path.dirname(s.work), 'home', '.reverse-api', 'fleetwright-jobs');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(dir, { recursive: true });
+  const id = 'job-00000000-0000-4000-8000-000000000001';
+  // Started four hours ago, and its process is still there (this one's).
+  writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, kind: 'capture', pid: process.pid, started: new Date(Date.now() - 4 * 3_600_000).toISOString(), goal: 'prices' }));
+  writeFileSync(path.join(dir, `${id}.ndjson`), '{"event":"run_started","run_id":"r9"}\n');
+  const r = /** @type {any} */ (await s.rpc('tasks/get', { taskId: id, _meta: TASKS_META }));
+  assert.equal(r.result?.status, 'completed', JSON.stringify(r).slice(0, 300));
+  assert.match(r.result.result.content[0].text, new RegExp(`^This MCP task stopped following ${id} after three hours`));
+});
+
+test('an MCP task that has ended says the same from then on, whatever the job does after', async (t) => {
+  // Its answer was worked out again on every poll from the job as it then
+  // was: one still running three hours on ended saying this stopped
+  // following it, and when the job then finished, the same handle said
+  // "Finished", a second end. The first end is kept in the job's file, as a
+  // cancel's mark is, and answered as it was (SEP-2663: an end is final).
+  const s = await server();
+  t.after(s.close);
+  const dir = path.join(path.dirname(s.work), 'home', '.reverse-api', 'fleetwright-jobs');
+  const { appendFileSync, mkdirSync } = await import('node:fs');
+  mkdirSync(dir, { recursive: true });
+  const id = 'job-00000000-0000-4000-8000-000000000002';
+  // Started four hours ago, and its process is still there (this one's).
+  writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, kind: 'capture', pid: process.pid, started: new Date(Date.now() - 4 * 3_600_000).toISOString(), goal: 'prices' }));
+  writeFileSync(path.join(dir, `${id}.ndjson`), '{"event":"run_started","run_id":"r9"}\n');
+  const get = async () => /** @type {any} */ (await s.rpc('tasks/get', { taskId: id, _meta: TASKS_META })).result;
+  const first = await get();
+  assert.equal(first?.status, 'completed', JSON.stringify(first).slice(0, 300));
+  assert.match(first.result.content[0].text, new RegExp(`^This MCP task stopped following ${id} after three hours`));
+  // The job finishes after all.
+  appendFileSync(path.join(dir, `${id}.ndjson`), '{"event":"result","status":"ok","run_id":"r9","script_path":"/root/.reverse-api/runs/scripts/r9/api_client.py"}\n');
+  assert.match((await s.tool('reverse_api_status', { job: id })).content[0].text, /Finished\./);
+  const later = await get();
+  assert.equal(later.result.content[0].text, first.result.content[0].text);
+  assert.deepEqual(later, first);
 });
 
 test('earlier runs are read through the CLI\'s own JSON', async (t) => {
