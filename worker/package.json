@@ -18,6 +18,7 @@
     "@sentry/cloudflare": "11.27.0"
   },
   "overrides": {
-    "sharp": "0.35.6"
+    "sharp": "0.35.6",
+    "mime-types": "npm:@unabandoned/mime-types@^4.0.0"
   }
 }
