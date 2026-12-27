@@ -25,7 +25,7 @@
     "js-yaml": "5.6.0",
     "miniflare": "5.20261210.1",
     "typescript": "7.1.2",
-    "wrangler": "4.176.0"
+    "wrangler": "4.177.0"
   },
   "overrides": {
     "mime-types": "npm:@unabandoned/mime-types@^4.0.0"
