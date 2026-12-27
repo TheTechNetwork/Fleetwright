@@ -26,5 +26,8 @@
     "miniflare": "5.20261210.1",
     "typescript": "7.1.2",
     "wrangler": "4.176.0"
+  },
+  "overrides": {
+    "mime-types": "npm:@unabandoned/mime-types@^4.0.0"
   }
 }
