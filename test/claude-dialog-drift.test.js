@@ -13,11 +13,11 @@ test('a question with choices is a candidate; one DIALOGS lists, or one with no 
   // Three components as a minifier writes them, spelled out: one unlisted
   // dialog, the workspace trust dialog (DIALOGS names it), and a question
   // with nothing to choose.
-  assert.equal(DIALOGS[0].anchor, 'Accessing workspace:');
+  assert.equal(DIALOGS[0].anchor, 'Trust this folder?');
   const source = [
     'var x=1;',
     'function q(a){return h("box",null,"Switch to the new folder before continuing?","Yes, switch","No, stay here")}',
-    'function q(a){return h("box",null,"Accessing workspace:","Is this a project you created or one you trust?","Yes, I trust this folder")}',
+    'function q(a){return h("box",null,"Trust this folder?","Is this a project you created or one you trust?","Yes, I trust this folder")}',
     'function q(a){return h("box",null,"Something went wrong while loading the file?","Retry later")}',
   ].join('\n');
   const found = dialogClusters(source);

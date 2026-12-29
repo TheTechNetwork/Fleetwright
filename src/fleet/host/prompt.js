@@ -45,9 +45,9 @@ const KINDS = [
   },
   {
     kind: 'trust',
-    // TWO WORDINGS, AND THE OLD ONE ALONE MATCHED NOTHING TODAY. Captured from
-    // a real CLI 2.1.234 pane, the dialog now reads "Quick safety check: Is
-    // this a project you created or one you trust?" — so this matcher, and the
+    // THREE WORDINGS, AND THE OLDEST ALONE MATCHED NOTHING BY 2.1.234.
+    // Captured from a real CLI 2.1.234 pane, the dialog read "Quick safety
+    // check: Is this a project you created or one you trust?" — so this matcher, and the
     // watcher's AWAITING_RE beside it, had silently stopped recognising a
     // dialog that blocks a session until somebody answers it.
     //
@@ -55,6 +55,10 @@ const KINDS = [
     // options to answer from the app, and — because that pane also carries none
     // of the CLI's usual chrome — a session sitting on it was a RESTART
     // CANDIDATE, stopped and resumed straight back onto the same question.
+    //
+    // THREE, SINCE 2.1.358, which asks "Trust this folder?" and says neither
+    // of the others. With the question mark, because "Yes, I trust this
+    // folder" is an option and has been one all along.
     //
     // The old wording is kept rather than replaced. An older CLI is still a
     // CLI, and a matcher that only knows today's text is the thing that just
@@ -69,7 +73,7 @@ const KINDS = [
     // numbers, so there is nothing to answer, and a kind the published
     // vocabulary (openapi.json) does not list would be a new promise to every
     // client for a question the fleet cannot act on.
-    test: /Do you trust the files|Is this a project you created or one you trust/i,
+    test: /Do you trust the files|Is this a project you created or one you trust|Trust this folder\?/i,
     question: 'Do you trust the files in this folder?',
     // The dialog names the directory. The QUESTION above does not, and the
     // directory is not what we send.

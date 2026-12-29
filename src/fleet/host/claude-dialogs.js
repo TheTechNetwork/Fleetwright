@@ -53,7 +53,11 @@ import { AWAITING_RE } from './watcher.js';
 export const DIALOGS = [
   {
     name: 'the workspace trust dialog',
-    anchor: 'Accessing workspace:',
+    // Its title until some release after 2.1.352 was "Accessing workspace:",
+    // over "Quick safety check: Is this a project you created or one you
+    // trust?". 2.1.358 asks in the title and drops that sentence.
+    anchor: 'Trust this folder?',
+    exact: true,
     kind: 'trust',
     // Answerable on 2.1.234, which numbered "1. Yes, I trust this folder".
     // Since then it draws "No, exit" first, with no numbers.

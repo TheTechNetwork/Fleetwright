@@ -109,6 +109,11 @@ test('every screen captured from Claude Code reads as what it is, and only an em
     'claude-2.1.346-cd-move.txt': 'asking',
     'claude-2.1.346-cd-settings.txt': 'asking',
     'claude-2.1.346-worktree.txt': 'asking',
+    'claude-2.1.358-trust.txt': 'asking',
+    'claude-2.1.358-bash.txt': 'asking',
+    'claude-2.1.358-cd-move.txt': 'asking',
+    'claude-2.1.358-cd-settings.txt': 'asking',
+    'claude-2.1.358-worktree.txt': 'asking',
     // A box holding words, a shell still running behind it. Whether those
     // words are a person's or a suggestion the CLI drew cannot be told from
     // plain text, so a message WAITS: the safe way to be wrong.

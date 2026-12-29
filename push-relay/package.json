@@ -22,12 +22,12 @@
     "@seriousme/openapi-schema-validator": "2.12.0",
     "@types/node": "26.6.12",
     "ajv": "8.20.0",
-    "js-yaml": "5.6.0",
-    "miniflare": "5.20261210.1",
+    "js-yaml": "5.6.1",
+    "miniflare": "5.20261217.1",
     "typescript": "7.1.2",
-    "wrangler": "4.176.0"
+    "wrangler": "4.177.0"
   },
   "overrides": {
-    "mime-types": "npm:@unabandoned/mime-types@^4.0.0"
+    "mime-types": "npm:@unabandoned/mime-types@4.0.0"
   }
 }
