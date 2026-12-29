@@ -49,7 +49,7 @@ const DEFAULT_INTERVAL_MS = 20_000;
  *  long enough to wrap in a narrow pane and the title is one short line.
  *  scripts/claude-dialog-check.mjs fails when the pinned CLI retitles it. */
 export const AWAITING_RE =
-  /Resume from summary|Resume full session|Do you want to proceed|Do you trust the files|Is this a project you created or one you trust|Do you want to use this API key|Moving to a new directory:|Now in a new directory:|Claude Code wants to use a worktree of:/i;
+  /Resume from summary|Resume full session|Do you want to proceed|Do you trust the files|Is this a project you created or one you trust|Trust this folder\?|Do you want to use this API key|Moving to a new directory:|Now in a new directory:|Claude Code wants to use a worktree of:/i;
 
 /**
  * The CLI is drawing its own chrome, so it is not wedged.

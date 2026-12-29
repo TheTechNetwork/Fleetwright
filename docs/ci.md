@@ -648,7 +648,7 @@ every time:
 
 | dialog | noticed | answerable from a notification |
 |---|---|---|
-| workspace trust ("Accessing workspace:") | yes, asked as "Do you trust the files in this folder?" | **no** — its two choices are drawn without numbers, so there is nothing to send |
+| workspace trust ("Trust this folder?", "Accessing workspace:" before 2.1.358) | yes, asked as "Do you trust the files in this folder?" | **no** — its two choices are drawn without numbers, so there is nothing to send |
 | Remote Control's trust line | yes, the same question (not drawn by the check) | **no** — it takes `y` or `n` |
 | `/cd` ("Moving to a new directory:", "Now in a new directory:") | yes, as a session waiting, with no question of the fleet's own | **no** — no numbers, and no kind for it in the published vocabulary |
 | worktree ("Claude Code wants to use a worktree of:", from 2.1.341) | yes, as a session waiting, with no question of the fleet's own, though its hook last said working | **no** — no numbers, and its Yes trusts a whole repository for later sessions too |

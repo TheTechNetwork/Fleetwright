@@ -211,6 +211,9 @@ when that version is cut.
   that it happened (`docs/egress.md`, "Allowing a site from the phone";
   `docs/security.md` G21). A machine from before says how to allow the site
   on the machine instead. Needs the phones and the machine at protocol 31.
+- **A session stopped at Claude Code's new "Trust this folder?" question is
+  noticed.** Claude Code reworded it, so on a machine that had updated, such a
+  session waited and nobody was told.
 
 ## 0.4.17 — 2026-12-14
 

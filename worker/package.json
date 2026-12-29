@@ -9,7 +9,7 @@
     "test": "node --test test/*.test.js"
   },
   "devDependencies": {
-    "wrangler": "4.176.0"
+    "wrangler": "4.177.0"
   },
   "engines": {
     "node": ">=24"
@@ -19,6 +19,6 @@
   },
   "overrides": {
     "sharp": "0.35.6",
-    "mime-types": "npm:@unabandoned/mime-types@^4.0.0"
+    "mime-types": "npm:@unabandoned/mime-types@4.0.0"
   }
 }

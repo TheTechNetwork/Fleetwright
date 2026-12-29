@@ -7,7 +7,7 @@
 // it. What is tested here is which release that is, what
 // src/fleet/host/claude-dialogs.js makes of a screen, and the check itself
 // driving a CLI in tmux: a stand-in that draws screens captured from
-// Claude Code 2.1.346 (test/fixtures/claude-2.1.346-*.txt) by this check.
+// Claude Code 2.1.358 (test/fixtures/claude-2.1.358-*.txt) by this check.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,17 +17,26 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { DIALOGS, screenProblems, unlistedTrustQuestions } from '../src/fleet/host/claude-dialogs.js';
+import { readPrompt } from '../src/fleet/host/prompt.js';
 import { AWAITING_RE } from '../src/fleet/host/watcher.js';
 import { claudeCodeVersion, PINNED_IN } from '../scripts/claude-dialog-check.mjs';
 
 const tmux = spawnSync('tmux', ['-V']).status === 0;
 const here = new URL('..', import.meta.url).pathname;
 /** @param {string} name */
-const fixture = (name) => readFileSync(path.join(here, 'test/fixtures', `claude-2.1.346-${name}.txt`), 'utf8');
+const fixture = (name) => readFileSync(path.join(here, 'test/fixtures', `claude-2.1.358-${name}.txt`), 'utf8');
 /** @param {string} name */
 const dialog = (name) => /** @type {import('../src/fleet/host/claude-dialogs.js').Dialog} */ (DIALOGS.find((d) => d.name === name));
 
-/** What 2.1.346 drew, by dialog. */
+/**
+ * The trust dialog as 2.1.346 drew it: a title, and under it the question
+ * that 2.1.358 dropped. A host that installed Claude Code itself may run it.
+ */
+const TRUST_346 = readFileSync(path.join(here, 'test/fixtures/claude-2.1.346-trust.txt'), 'utf8');
+/** The entry that named it then. */
+const TITLED_346 = { ...dialog('the workspace trust dialog'), anchor: 'Accessing workspace:', exact: false };
+
+/** What 2.1.358 drew, by dialog. */
 const DRAWN = {
   'the workspace trust dialog': fixture('trust'),
   "/cd's move-directory dialog": fixture('cd-move'),
@@ -57,7 +66,7 @@ test('a pin that disagrees with the others is refused, by name', (t) => {
   assert.throws(() => claudeCodeVersion(root), /sandbox\/Containerfile 0\.0\.1/);
 });
 
-test('every dialog 2.1.346 drew is one the fleet notices and reads as what it is', () => {
+test('every dialog 2.1.358 drew is one the fleet notices and reads as what it is', () => {
   for (const [name, screen] of Object.entries(DRAWN)) {
     const { problems, notes } = screenProblems(dialog(name), screen);
     assert.deepEqual(problems, [], name);
@@ -69,12 +78,28 @@ test('every dialog 2.1.346 drew is one the fleet notices and reads as what it is
 test('a reworded trust question fails', () => {
   // The miss that started all of this: the question changed, the title did
   // not, and the watcher went blind to a dialog every new session opens on.
-  const reworded = DRAWN['the workspace trust dialog'].replace(
+  const reworded = TRUST_346.replace(
     'Quick safety check: Is this a project you created or one you trust?',
     'Before you start: do you know and trust what is in this folder?',
   );
-  const { problems } = screenProblems(dialog('the workspace trust dialog'), reworded);
+  const { problems } = screenProblems(TITLED_346, reworded);
   assert.ok(problems.some((p) => /^The workspace trust dialog is not read as a trust question/.test(p)), problems.join('\n'));
+  // And where the title is the question, as on 2.1.358, by the title.
+  const retitled = DRAWN['the workspace trust dialog'].replace('Trust this folder?', 'Do you know this folder?');
+  assert.doesNotMatch(retitled, AWAITING_RE);
+  assert.match(screenProblems(dialog('the workspace trust dialog'), retitled).problems.join('\n'), /“Trust this folder\?”\) is not on the screen[^]*Do you know this folder\?/);
+});
+
+test('the trust dialog is read on the pinned release and on the one before it was retitled', () => {
+  for (const [version, screen] of [['2.1.346', TRUST_346], ['2.1.358', DRAWN['the workspace trust dialog']]]) {
+    assert.match(screen, AWAITING_RE, version);
+    const read = readPrompt(screen);
+    assert.equal(read?.kind, 'trust', version);
+    assert.equal(read?.question, 'Do you trust the files in this folder?', version);
+  }
+  // The option every release has drawn is not the question: a screen left
+  // with only that is not a session waiting to be told about a folder.
+  assert.doesNotMatch('   Yes, I trust this folder', AWAITING_RE);
 });
 
 test('a dialog that is not on the screen fails, and says what is', () => {
@@ -113,23 +138,23 @@ test('a trust question in the binary that no screen and no listed dialog says fa
       '\0Opening a worktree:Is this a worktree you created or one you trust?Yes, open it',
     'latin1',
   );
-  const seen = [DRAWN['the workspace trust dialog'], DRAWN["/cd's move-directory dialog"]];
+  const seen = [TRUST_346, DRAWN["/cd's move-directory dialog"]];
   assert.deepEqual(unlistedTrustQuestions(pool, seen), ['Is this a worktree you created or one you trust?']);
 });
 
 /**
- * A `claude` that draws what 2.1.346 drew, from the fixtures beside it, the
+ * A `claude` that draws what 2.1.358 drew, from the fixtures beside it, the
  * way the real one gets there: the trust dialog in a folder its config does
  * not trust, and from its prompt, the /cd dialogs, the worktree one and the
  * Bash one.
  *
  * @param {string} dir
- * @param {{ trust?: string, quitAt?: string, words?: string[] }} [how]
+ * @param {{ move?: string, quitAt?: string, words?: string[] }} [how]
  */
 function standIn(dir, how = {}) {
   const words = how.words ?? ['Error: Workspace not trusted. Please run `claude` in ', 'Quick safety check: is this a project you created or one you trust?', 'Resuming the full session ', 'Resume from summary', 'Resume full session'];
-  writeFileSync(path.join(dir, 'trust.txt'), how.trust ?? DRAWN['the workspace trust dialog']);
-  writeFileSync(path.join(dir, 'cd-move.txt'), DRAWN["/cd's move-directory dialog"]);
+  writeFileSync(path.join(dir, 'trust.txt'), DRAWN['the workspace trust dialog']);
+  writeFileSync(path.join(dir, 'cd-move.txt'), how.move ?? DRAWN["/cd's move-directory dialog"]);
   writeFileSync(path.join(dir, 'cd-settings.txt'), DRAWN["/cd's project-settings dialog"]);
   writeFileSync(path.join(dir, 'worktree.txt'), DRAWN['the worktree dialog']);
   writeFileSync(path.join(dir, 'bash.txt'), DRAWN['the Bash permission dialog']);
@@ -141,7 +166,7 @@ function standIn(dir, how = {}) {
 # The strings a binary carries for the dialogs the check cannot draw:
 ${words.map((w) => `# ${w}`).join('\n')}
 here="$(dirname "$0")"
-[ "$1" = --version ] && { echo '2.1.346 (Claude Code)'; exit 0; }
+[ "$1" = --version ] && { echo '2.1.358 (Claude Code)'; exit 0; }
 draw() { printf '\\033[2J\\033[H'; cat "$here/$1.txt"; }
 grep -qF "\\"$PWD\\"" "$CLAUDE_CONFIG_DIR/.claude.json" || { draw trust; exec sleep 600; }
 draw prompt
@@ -191,11 +216,13 @@ test('the check fails a CLI that misdraws one dialog, never draws another, and h
   // project-settings dialog fails here rather than leaving it out.
   const dir = mkdtempSync(path.join(tmpdir(), 'claude-stand-in-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const trust = DRAWN['the workspace trust dialog'].replace('Is this a project you created or one you trust?', 'Do you know this folder?');
+  // Its title is there and its words are the permission dialog's. A title that
+  // is gone is the test above: the check waits two minutes for it.
+  const move = DRAWN["/cd's move-directory dialog"].replace("This session hasn't worked here before.", 'Do you want to proceed?');
   const words = ['Error: Workspace not trusted. Please run `claude` in ', 'Quick safety check: is this a project you created or one you trust?', 'Resuming the full session '];
-  const r = runCheck(standIn(dir, { trust, quitAt: 'cd-settings', words }));
+  const r = runCheck(standIn(dir, { move, quitAt: 'cd-settings', words }));
   assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
-  assert.match(r.stderr, /The workspace trust dialog is not read as a trust question/);
+  assert.match(r.stderr, /\/cd's move-directory dialog is read as a permission question/);
   assert.match(r.stderr, /\/cd's project-settings dialog \(“Now in a new directory:”\) is not on the screen[^]*Claude Code exited with 3/);
   assert.match(r.stderr, /The Bash permission dialog \(“Bash command”\) is not on the screen/);
   assert.match(r.stderr, /The resume dialog is not drawn by this check, and the words its matchers key on are gone from the binary: “Resume from summary”, “Resume full session”/);
