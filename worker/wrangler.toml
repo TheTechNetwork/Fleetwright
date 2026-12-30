@@ -201,6 +201,9 @@ compatibility_flags = ["nodejs_als"]
 #                                 tenant domain it answers its pages on and
 #                                 nothing else; the deploy sets it only with
 #                                 the repository variable FLEETWRIGHT_APEX_DEMO=1
+#   FLEETWRIGHT_EYEBALLED_KEY     NOT READ HERE: the demo Worker's. Unset → the
+#                                 product page counts no visits; the deploy
+#                                 sets it from the repository variable
 #   FLEETWRIGHT_NAME              unset → invitations are not sent, and the
 #   FLEETWRIGHT_INVITE_FROM       reply says which happened
 #   FLEETWRIGHT_APP_IOS/_ANDROID  unset → an invitation with no app links

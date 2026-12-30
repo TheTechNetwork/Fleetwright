@@ -561,6 +561,10 @@ jobs:
           # says so (worker/deploy-hosts.sh, docs/tenancy.md step 7): it takes
           # the name over.
           FLEETWRIGHT_APEX_DEMO: ${{ vars.FLEETWRIGHT_APEX_DEMO }}
+          # Counts visits to the product page with this Eyeballed project. A
+          # public key, and a repository VARIABLE, so a fork does not get it:
+          # unset is no counting (docs/coordinator-deploy.md).
+          FLEETWRIGHT_EYEBALLED_KEY: ${{ vars.FLEETWRIGHT_EYEBALLED_KEY }}
           # Both public: the App's client id, and whose repositories the
           # minting Worker may mint into: every one for a coordinator with one
           # fleet, and the legacy fleet's, whose row in the minter it seeds,
@@ -878,6 +882,11 @@ jobs:
           if [ "${FLEETWRIGHT_APEX_DEMO:-}" = 1 ] && [ -n "$tenant_zone" ]; then
             demo_vars=(--var "FLEETWRIGHT_PAGES_HOST:$tenant_zone")
             apex=", with the bare $tenant_zone as its Custom Domain"
+          fi
+          if [[ "${FLEETWRIGHT_EYEBALLED_KEY:-}" =~ ^pub_[0-9A-Z]{26}$ ]]; then
+            demo_vars+=(--var "FLEETWRIGHT_EYEBALLED_KEY:$FLEETWRIGHT_EYEBALLED_KEY")
+          elif [ -n "${FLEETWRIGHT_EYEBALLED_KEY:-}" ]; then
+            echo "::warning::FLEETWRIGHT_EYEBALLED_KEY is not an Eyeballed public key (pub_...), so the product page does not count its visits."
           fi
           if ! npx wrangler deploy --config "$demo_config" ${demo_vars[@]+"${demo_vars[@]}"}; then
             echo "::error::The demo Worker did not deploy${apex}. The coordinator did, and its secrets are synced next; this job fails at its end so it is not missed."
