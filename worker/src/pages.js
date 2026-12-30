@@ -129,7 +129,8 @@ fleet's admin adds a GitHub organization. GitHub confirms who you are and, for
 an organization, whether you own it. That sign-in goes to the minting Worker
 sealed, the coordinator cannot read it, and nothing of it is kept after the
 check.</p>
-<p>No advertising, no tracking and no analytics.</p>
+<p>No advertising, no tracking and no analytics, in the app or in either
+coordinator.</p>
 
 <h2>Deleting your data</h2>
 <p>Deleting the app removes the credential, the coordinator address and the email

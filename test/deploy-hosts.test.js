@@ -259,6 +259,19 @@ test('the bare fltwrt.com goes on the demo Worker only when the owner turns it o
   assert.deepEqual(varsOf(off.calls, 'fleetwright-demo'), []);
 });
 
+test('the demo Worker is told to count visits only for a key the owner set, and the coordinator never is', () => {
+  const KEY = 'pub_01MB25J2ASCQYENXJTEFDXRFZW';
+  const on = run('Deploy', { zones: BOTH_ZONES, env: { SIGNING_HOST: 'sign.fltwrt.com', FLEETWRIGHT_APEX_DEMO: '1', FLEETWRIGHT_EYEBALLED_KEY: KEY } });
+  assert.equal(on.status, 0, on.out);
+  assert.deepEqual(varsOf(on.calls, 'fleetwright-demo'), ['FLEETWRIGHT_PAGES_HOST:fltwrt.com', `FLEETWRIGHT_EYEBALLED_KEY:${KEY}`]);
+  assert.ok(!varsOf(on.calls, 'agent-fleet-coordinator').some((v) => v.includes('EYEBALLED')));
+  // A value that is no key is said, and the page is deployed without it.
+  const wrong = run('Deploy', { zones: BOTH_ZONES, env: { SIGNING_HOST: 'sign.fltwrt.com', FLEETWRIGHT_EYEBALLED_KEY: 'prj_01MB25J2ASCQYENXJTEFDXRFZW' } });
+  assert.equal(wrong.status, 0, wrong.out);
+  assert.deepEqual(varsOf(wrong.calls, 'fleetwright-demo'), []);
+  assert.match(wrong.out, /::warning::FLEETWRIGHT_EYEBALLED_KEY is not/);
+});
+
 test('a demo deploy that fails names the bare domain only when FLEETWRIGHT_APEX_DEMO is 1, as the deploy itself does', () => {
   const said = (/** @type {string} */ value) => {
     const r = run('Deploy', { zones: BOTH_ZONES, env: { SIGNING_HOST: 'sign.fltwrt.com', FLEETWRIGHT_APEX_DEMO: value, STUB_FAIL: 'fleetwright-demo' } });

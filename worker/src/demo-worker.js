@@ -53,6 +53,47 @@ const page = (html) =>
     },
   });
 
+// COUNTING VISITS, only where the owner's deploy sets a key.
+//
+// This repository is public and other people deploy it, so nothing is counted
+// unless FLEETWRIGHT_EYEBALLED_KEY is set, and no committed file sets it. The
+// product page alone gets the line: it is the one page here with no person, no
+// fleet and no field on it. Never the coordinator's pages: their titles and
+// addresses name sessions, and some addresses carry a sign-in's code.
+//
+// A key that is not one is no key: this value goes into the page's HTML.
+
+/** @param {{ FLEETWRIGHT_EYEBALLED_KEY?: string }} env */
+const visitsKey = (env) => {
+  const key = String(env.FLEETWRIGHT_EYEBALLED_KEY || '').trim();
+  return /^pub_[0-9A-Z]{26}$/.test(key) ? key : null;
+};
+
+/**
+ * The script sends the page's address with its query, so an address that
+ * carries anything but campaign tags is served without it.
+ *
+ * @param {URL} url
+ * @param {string | null} key
+ */
+const product = (url, key) =>
+  key && [...url.searchParams.keys()].every((name) => name.startsWith('utm_'))
+    ? DOCS.replace('</head>', `<script defer src="https://app.eyeballed.dev/script.js" data-key="${key}"></script></head>`)
+    : DOCS;
+
+// What the privacy page adds where, and only where, the page above counts.
+const COUNTED = `<h2>Our product page</h2>
+<p>The page that says what Fleetwright is, at the address you read this on,
+counts its visits. This is about that page only: not the app, not a
+coordinator, and not a copy of Fleetwright somebody else runs. It uses
+Eyeballed, an analytics service, which records that the page was opened, where
+on it people click, how far they scroll and how long they stay, the site they
+came from, and their browser, device type, language and country. Eyeballed
+tells visitors apart with a scrambled code that changes every day. It does not
+keep your internet address, and nothing is stored in your browser.</p>
+
+<h2>Source</h2>`;
+
 /** @param {Request} request */
 async function readJsonSafely(request) {
   try {
@@ -66,7 +107,7 @@ async function readJsonSafely(request) {
 export default {
   /**
    * @param {Request} request
-   * @param {{ DEMO_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> }, FLEETWRIGHT_PAGES_HOST?: string }} env
+   * @param {{ DEMO_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> }, FLEETWRIGHT_PAGES_HOST?: string, FLEETWRIGHT_EYEBALLED_KEY?: string }} env
    */
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -76,8 +117,8 @@ export default {
     // Unauthenticated by design and unauthenticated in fact: it says nothing
     // about any fleet, because this script cannot see one. No host names, no
     // session names, no counts — there is nobody to ask and nothing to ask.
-    if (url.pathname === '/' || url.pathname === '/docs') return page(DOCS);
-    if (url.pathname === '/privacy') return page(PRIVACY);
+    if (url.pathname === '/' || url.pathname === '/docs') return page(product(url, visitsKey(env)));
+    if (url.pathname === '/privacy') return page(visitsKey(env) ? PRIVACY.replace('<h2>Source</h2>', COUNTED) : PRIVACY);
 
     // THE BARE TENANT DOMAIN IS THE PAGES AND NOTHING ELSE (FLEETWRIGHT_PAGES_HOST,
     // set by the deploy only when the owner put the bare name on this Worker:

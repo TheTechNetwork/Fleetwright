@@ -366,6 +366,22 @@ Two smaller things fell out of it:
   does. Shipping the second to fix the first means a deploy that evicts every
   live Durable Object, for a typo.
 
+### Counting visits to the product page
+
+Off unless the repository **variable** `FLEETWRIGHT_EYEBALLED_KEY` holds the
+public key (`pub_…`) of an [Eyeballed](https://app.eyeballed.dev) project. The
+deploy hands it to the demo Worker, which then adds Eyeballed's one line to
+`/` and `/docs`, and a section to `/privacy` that says what is counted. No
+committed file sets it and a fork does not inherit it, so a copy reports
+nothing. To turn it off, delete the variable and deploy again.
+
+**Only that page.** The apps and the coordinators have no analytics, and the
+privacy page and both store listings say so. Do not add the line to a page of
+the coordinator or the console: the script sends a page's title and its address
+with the query, and those name sessions or carry a sign-in's code. For the same
+reason the product page is served without it when its address has a query other
+than campaign tags (`utm_…`). `test/product-page-visits.test.js` holds this.
+
 ### `/docs` on the coordinator is a redirect
 
 `FLEETWRIGHT_DOCS_URL` in `wrangler.production.toml` points `/docs` at the
