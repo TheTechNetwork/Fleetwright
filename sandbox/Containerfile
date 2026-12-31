@@ -247,7 +247,7 @@ RUN if [ "$WITH_ENGINES" = "1" ]; then \
 # scripts and leaves the browser and the engines cached.
 #
 # renovate: datasource=pypi depName=reverse-api-engineer
-ARG REVERSE_API_VERSION=0.19.0
+ARG REVERSE_API_VERSION=0.20.0
 RUN if [ "$WITH_CHROMIUM" = "1" ]; then \
       set -e; \
       apt-get update && apt-get install -y --no-install-recommends python3 python3-venv \
